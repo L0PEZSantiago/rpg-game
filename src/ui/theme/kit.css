@@ -459,6 +459,48 @@
   object-fit: contain;
 }
 
+/* ───────── Infobulle (directive v-tip) ───────── */
+.rpg-tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 20000; /* au-dessus de toutes les fenêtres, y compris héritées */
+  max-width: min(280px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  background: var(--parchment);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--ink),
+    0 0 0 calc(var(--px-ui) * 2) var(--copper),
+    0 calc(var(--px-ui) * 3) 0 calc(var(--px-ui) * 1) rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font: 600 0.88rem/1.25 var(--font-ui);
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  translate: 0 4px;
+  transition: opacity 90ms steps(3), translate 90ms steps(3), visibility 0s 90ms;
+}
+
+.rpg-tip--below {
+  translate: 0 -4px;
+}
+
+.rpg-tip.is-visible {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  transition: opacity 90ms steps(3), translate 90ms steps(3);
+}
+
+/* Manette : le focus doit toujours être visible */
+.using-gamepad :focus {
+  outline: calc(var(--px-ui) * 1.5) solid var(--gold-hi);
+  outline-offset: calc(var(--px-ui) * 1.5);
+}
+
 /* ───────── Animations partagées ───────── */
 @keyframes rpg-torch-flicker {
   0%,

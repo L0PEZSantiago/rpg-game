@@ -467,6 +467,58 @@ makeMedallion('medallion', P.copper, [P.wood[0], P.wood[1], P.wood[2], P.wood[3]
 makeMedallion('medallion-gold', P.gold, [P.wood[2], P.wood[3], P.wood[4], P.woodLite[1]])
 makeMedallion('medallion-stone', P.slate, [P.stone[0], P.stone[1], P.stone[2], P.stone[3]])
 
+/* ───────────── Socle du pad directionnel (disque 48², croix gravée) ───────────── */
+{
+  const s = 48
+  const b = new Bmp(s, s)
+  const c = (s - 1) / 2
+  const grain = makeNoise(71, s)
+  b.each((x, y) => {
+    const dx = x - c
+    const dy = y - c
+    const r = Math.hypot(dx, dy)
+    if (r > 23.6) return
+    const light = (-dx - dy) / (r || 1) / Math.SQRT2
+    let col
+    if (r > 22.6) col = P.copper.o
+    else if (r > 19.6) {
+      if (r > 21.6) col = light > 0.25 ? P.copper.h : light < -0.25 ? P.copper.s : P.copper.m
+      else if (r > 20.6) col = light > 0.5 ? P.copper.hh : light < -0.4 ? P.copper.s : P.copper.m
+      else col = light > 0.2 ? P.copper.s : light < -0.3 ? P.copper.h : P.copper.m
+    } else if (r > 18.6) col = P.outline
+    else {
+      const arm = Math.min(Math.abs(dx), Math.abs(dy))
+      const inCross = arm < 6.5
+      const hub = r < 6.5
+      const v = grain(x, y, 12) * 0.5 + (inCross ? 0.55 : 0.12) + (hub ? -0.2 : 0)
+      col = dither(P.stone.slice(0, 5), v, x, y, 0.8)
+      if (!hub && Math.abs(arm - 6.5) < 0.6) col = P.stone[0] // rainure de la croix
+    }
+    b.set(x, y, col)
+  })
+  b.save('pad-base')
+}
+
+/* ───────────── Pictos système ───────────── */
+{
+  // engrenage 16²
+  const b = new Bmp(16, 16)
+  const c = 7.5
+  b.each((x, y) => {
+    const dx = x - c
+    const dy = y - c
+    const r = Math.hypot(dx, dy)
+    const a = Math.atan2(dy, dx)
+    const tooth = Math.cos(a * 8) > 0.15
+    const outer = tooth ? 7.6 : 5.9
+    if (r > outer || r < 2.2) return
+    const edge = r > outer - 1 || r < 3.2
+    const light = (-dx - dy) / (r || 1) / Math.SQRT2
+    b.set(x, y, edge ? P.gold.o : light > 0.3 ? P.gold.hh : light < -0.3 ? P.gold.s : P.gold.h)
+  })
+  b.save('ic-gear')
+}
+
 /* ───────────── Tringle de rouleau (3-slice horizontal, h=8) ───────────── */
 {
   const cap = 7

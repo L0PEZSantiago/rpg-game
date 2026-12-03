@@ -17,6 +17,11 @@ import {
 import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
 import ItemMeta from './components/ItemMeta.vue'
 import TitleScreen from './ui/screens/TitleScreen.vue'
+import { GameHud, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, RpgSelect, VirtualPad } from './ui/components'
+import { useGameInput } from './ui/input/useGameInput'
+import { topOverlay } from './ui/input/spatialNav'
+import gearIcon from './ui/theme/gen/ic-gear.png'
+import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
   acceptQuest,
@@ -112,21 +117,6 @@ const run = ref(null)
 
 const npcOpen = ref(false)
 const questPanelOpen = ref(false)
-const questPanelDrag = reactive({
-  x: 0,
-  y: 0,
-  startX: 0,
-  startY: 0,
-  pointerX: 0,
-  pointerY: 0,
-  dragging: false,
-  moved: false,
-})
-const questPanelToggleStyle = computed(() => ({
-  left: questPanelOpen.value ? 'min(300px, 84vw)' : '0px',
-  top: `${questPanelDrag.y}px`,
-}))
-let suppressQuestPanelClick = false
 const craftFilter = ref('all')
 const infoMessage = ref('')
 const damageFlashActive = ref(false)
@@ -148,8 +138,10 @@ const skillsModalOpen = ref(false)
 const passivesModalOpen = ref(false)
 const inventoryModalOpen = ref(false)
 const characteristicsModalOpen = ref(false)
-const mobileActionMenuOpen = ref(false)
-const mobileEquipmentModalOpen = ref(false)
+/** Mobile : feuille « équipement & butin » (la colonne latérale du bureau). */
+const sideSheetOpen = ref(false)
+const systemMenuOpen = ref(false)
+const abandonArmed = ref(false)
 const selectedPassiveBranchId = ref('')
 const riddleModal = ref(null)
 const riddleFeedbackModal = ref(null)
@@ -343,12 +335,6 @@ const primaryInteractionTarget = computed(() => {
     return { type: 'lever', label: 'Actionner le levier' }
   }
   return null
-})
-const primaryInteractionLabel = computed(() => {
-  if (!run.value) {
-    return 'Interagir (E)'
-  }
-  return primaryInteractionTarget.value ? `E - ${primaryInteractionTarget.value.label}` : 'Aucun objet proche'
 })
 
 const leverOpenedWalls = reactive(new Set())
@@ -2772,7 +2758,7 @@ const mapGridStyle = computed(() => {
     '--grid-rows': activeMap.value.height,
     '--grid-gap': '2px',
     '--grid-pad': '6px',
-    gridTemplateColumns: `repeat(${activeMap.value.width}, minmax(24px, 1fr))`,
+    gridTemplateColumns: `repeat(${activeMap.value.width}, minmax(0, 1fr))`,
     backgroundImage: 'linear-gradient(145deg, rgba(7, 15, 20, 0.98), rgba(18, 10, 8, 0.98))',
   }
 })
@@ -3351,7 +3337,8 @@ function closeMetaModals() {
   skillsModalOpen.value = false
   passivesModalOpen.value = false
   characteristicsModalOpen.value = false
-  mobileEquipmentModalOpen.value = false
+  sideSheetOpen.value = false
+  systemMenuOpen.value = false
   riddleModal.value = null
   riddleFeedbackModal.value = null
   lootModal.value = null
@@ -5015,9 +5002,98 @@ function exportSqliteBase64() {
   }, 2400)
 }
 
+const CRAFT_FILTER_OPTIONS = [
+  { value: 'all', label: 'Tout' },
+  { value: 'consumable', label: 'Consommables', icon: '/assets/Icons/potion.png' },
+  { value: 'weapon', label: 'Armes', icon: '/assets/Icons/sword.png' },
+  { value: 'armor', label: 'Armures', icon: '/assets/Icons/armor.png' },
+  { value: 'trinket', label: 'Accessoires', icon: '/assets/Icons/anneau.png' },
+]
+
+const passiveBranchOptions = computed(() =>
+  passiveBranches.value.map((branch) => ({ value: branch.id, label: branch.name, hint: branch.description })),
+)
+
+const EQUIP_SLOTS = [
+  { id: 'weapon', label: 'Arme', icon: '/assets/Icons/sword.png' },
+  { id: 'armor', label: 'Armure', icon: '/assets/Icons/armor.png' },
+  { id: 'trinket', label: 'Anneau', icon: '/assets/Icons/anneau.png' },
+]
+
+const KEY_HINTS = [
+  { key: 'E', icon: '/assets/Icons/use_action.svg', label: 'Interagir' },
+  { key: 'I', icon: '/assets/Icons/backpack.png', label: 'Inventaire' },
+  { key: 'K', icon: '/assets/Icons/sword.png', label: 'Compétences' },
+  { key: 'P', icon: '/assets/Icons/skills.png', label: 'Passifs' },
+  { key: 'B', icon: '/assets/Icons/armor.png', label: 'Caractéristiques' },
+  { key: 'J', icon: '/assets/Icons/quest.png', label: 'Quêtes' },
+]
+
+const INTERACTION_ICONS = {
+  npc: '/assets/Icons/quest.png',
+  chest: '/assets/Icons/ui/key.png',
+  resource: '/assets/Icons/backpack.png',
+  lever: '/assets/Icons/levier-non-actionne.png',
+}
+
+/** Action contextuelle du bouton « E » : ce qui se trouve à portée du héros. */
+const primaryInteraction = computed(() => {
+  const target = primaryInteractionTarget.value
+  return target ? { label: target.label, icon: INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg' } : null
+})
+
+function openSystemMenu() {
+  abandonArmed.value = false
+  systemMenuOpen.value = true
+}
+
+function closeSystemMenu() {
+  systemMenuOpen.value = false
+  abandonArmed.value = false
+}
+
+const dockActions = computed(() => [
+  { id: 'inventory', icon: '/assets/Icons/backpack.png', label: 'Inventaire (I)', badge: newInventoryCount.value, run: () => { inventoryModalOpen.value = true } },
+  { id: 'skills', icon: '/assets/Icons/sword.png', label: 'Compétences (K)', badge: 0, run: () => { skillsModalOpen.value = true } },
+  { id: 'passives', icon: '/assets/Icons/skills.png', label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
+  { id: 'stats', icon: '/assets/Icons/armor.png', label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
+  { id: 'quests', icon: '/assets/Icons/quest.png', label: 'Quêtes (J)', badge: activeQuestsList.value.filter((quest) => quest.isComplete).length, active: questPanelOpen.value, run: () => { questPanelOpen.value = !questPanelOpen.value } },
+  { id: 'menu', icon: gearIcon, label: 'Menu (Échap)', badge: 0, run: openSystemMenu },
+])
+
+/** Sur mobile, la colonne latérale devient une feuille ouverte depuis le dock. */
+const mobileDockActions = computed(() => {
+  const actions = dockActions.value
+  const gear = { id: 'gear', icon: '/assets/Icons/dagger.png', label: 'Équipement & butin', badge: 0, active: sideSheetOpen.value, run: () => { sideSheetOpen.value = true } }
+  return [actions[0], gear, ...actions.slice(1)]
+})
+
+const gameInput = useGameInput({
+  move: (dx, dy) => handleMove(dx, dy),
+  canMove: () =>
+    Boolean(run.value) &&
+    !run.value.combat &&
+    !run.value.gameOver &&
+    !isInHub.value &&
+    !topOverlay(),
+  actions: {
+    interact: () => triggerPrimaryInteraction(),
+    inventory: () => { inventoryModalOpen.value = true },
+    skills: () => { skillsModalOpen.value = true },
+    passives: () => { passivesModalOpen.value = true },
+    stats: () => { characteristicsModalOpen.value = true },
+    quests: () => { questPanelOpen.value = !questPanelOpen.value },
+    menu: () => { if (run.value && !isInHub.value) openSystemMenu() },
+  },
+})
+
 function keyHandler(event) {
   const targetTag = event.target?.tagName?.toLowerCase()
   if (targetTag === 'input' || targetTag === 'select' || targetTag === 'textarea') {
+    return
+  }
+  // liste déroulante ouverte ou focalisée : ses touches (frappe, Échap) lui appartiennent
+  if (event.target?.closest?.('[role="combobox"], [role="listbox"]')) {
     return
   }
   if (!run.value || run.value.gameOver) {
@@ -5041,6 +5117,20 @@ function keyHandler(event) {
     }
     return
   }
+  if (key === 'escape') {
+    if (event.defaultPrevented) return
+    const overlay = topOverlay()
+    if (questPanelOpen.value) questPanelOpen.value = false
+    else if (sideSheetOpen.value) sideSheetOpen.value = false
+    else if (overlay?.matches('.overlay-meta')) overlay.click()
+    else if (!overlay && !isInHub.value) openSystemMenu()
+    return
+  }
+  if (key === 'j') {
+    event.preventDefault()
+    questPanelOpen.value = !questPanelOpen.value
+    return
+  }
   if (key === 'i') {
     event.preventDefault()
     inventoryModalOpen.value = !inventoryModalOpen.value
@@ -5062,22 +5152,7 @@ function keyHandler(event) {
     return
   }
   if (!run.value.combat) {
-    if (key === 'arrowup' || key === 'z') {
-      event.preventDefault()
-      handleMove(0, -1)
-    }
-    if (key === 'arrowdown' || key === 's') {
-      event.preventDefault()
-      handleMove(0, 1)
-    }
-    if (key === 'arrowleft' || key === 'q') {
-      event.preventDefault()
-      handleMove(-1, 0)
-    }
-    if (key === 'arrowright' || key === 'd') {
-      event.preventDefault()
-      handleMove(1, 0)
-    }
+    // Déplacements (flèches / ZQSD / WASD / manette / pad tactile) : voir useGameInput.
     if (key === 'e') {
       event.preventDefault()
       triggerPrimaryInteraction()
@@ -5148,95 +5223,7 @@ function handleMerchantItemTouch(item, event) {
   }
 }
 
-function clampQuestPanelTogglePosition(x, y) {
-  const margin = 8
-  const height = 54
-  const maxY = Math.max(margin, window.innerHeight - height - margin)
-  return {
-    x: 0,
-    y: Math.min(maxY, Math.max(margin, y)),
-  }
-}
-
-function saveQuestPanelTogglePosition() {
-  try {
-    localStorage.setItem('questPanelTogglePosition', JSON.stringify({ y: questPanelDrag.y }))
-  } catch {
-    // Ignore storage failures.
-  }
-}
-
-function restoreQuestPanelTogglePosition() {
-  let restored = null
-  try {
-    restored = JSON.parse(localStorage.getItem('questPanelTogglePosition') ?? 'null')
-  } catch {
-    restored = null
-  }
-  const fallbackY = Math.round((window.innerHeight || 720) * 0.7)
-  const position = clampQuestPanelTogglePosition(
-    0,
-    Number.isFinite(restored?.y) ? restored.y : fallbackY,
-  )
-  questPanelDrag.x = position.x
-  questPanelDrag.y = position.y
-}
-
-function onQuestPanelTogglePointerDown(event) {
-  if (event.button != null && event.button !== 0) {
-    return
-  }
-  questPanelDrag.dragging = true
-  questPanelDrag.moved = false
-  questPanelDrag.startX = questPanelDrag.x
-  questPanelDrag.startY = questPanelDrag.y
-  questPanelDrag.pointerX = event.clientX
-  questPanelDrag.pointerY = event.clientY
-  event.currentTarget?.setPointerCapture?.(event.pointerId)
-}
-
-function onQuestPanelTogglePointerMove(event) {
-  if (!questPanelDrag.dragging) {
-    return
-  }
-  const dy = event.clientY - questPanelDrag.pointerY
-  if (Math.abs(dy) > 4) {
-    questPanelDrag.moved = true
-  }
-  const position = clampQuestPanelTogglePosition(0, questPanelDrag.startY + dy)
-  questPanelDrag.x = 0
-  questPanelDrag.y = position.y
-}
-
-function onQuestPanelTogglePointerUp(event) {
-  if (!questPanelDrag.dragging) {
-    return
-  }
-  questPanelDrag.dragging = false
-  event.currentTarget?.releasePointerCapture?.(event.pointerId)
-  if (questPanelDrag.moved) {
-    suppressQuestPanelClick = true
-    saveQuestPanelTogglePosition()
-    window.setTimeout(() => { suppressQuestPanelClick = false }, 0)
-  }
-}
-
-function toggleQuestPanel() {
-  if (suppressQuestPanelClick) {
-    suppressQuestPanelClick = false
-    return
-  }
-  questPanelOpen.value = !questPanelOpen.value
-}
-
-function clampQuestPanelToggleToViewport() {
-  const position = clampQuestPanelTogglePosition(0, questPanelDrag.y)
-  questPanelDrag.x = 0
-  questPanelDrag.y = position.y
-}
 onMounted(async () => {
-  restoreQuestPanelTogglePosition()
-  window.addEventListener('resize', clampQuestPanelToggleToViewport)
   document.addEventListener('touchstart', onDocumentTouchStart, { passive: true })
   window.addEventListener('pointerdown', primeUiSounds, { once: true, passive: true })
   window.addEventListener('keydown', primeUiSounds, { once: true })
@@ -5261,7 +5248,6 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   clearInterval(tutoCoachTimer)
-  window.removeEventListener('resize', clampQuestPanelToggleToViewport)
   document.removeEventListener('touchstart', onDocumentTouchStart)
   window.removeEventListener('pointerdown', primeUiSounds)
   window.removeEventListener('keydown', primeUiSounds)
@@ -5497,7 +5483,7 @@ onBeforeUnmount(() => {
                   <template v-if="item.defense > 0">🛡️ {{ item.defense }}</template>
                   <span v-if="(item.enhancementLevel ?? 0) > 0" class="hub-enhance-badge">+{{ item.enhancementLevel }}</span>
                   <span v-if="(item.sockets?.length ?? 0) > 0" class="hub-socket-badge"
-                    :title="`${item.sockets.filter(Boolean).length}/${item.sockets.length} emplacements de pierre d'esprit`">
+                    v-tip="`${item.sockets.filter(Boolean).length}/${item.sockets.length} emplacements de pierre d'esprit`">
                     ⛋ {{ item.sockets.filter(Boolean).length }}/{{ item.sockets.length }}
                   </span>
                 </span>
@@ -5591,7 +5577,7 @@ onBeforeUnmount(() => {
                 <span class="hub-forge-item-label" :style="{ color: RARITIES[eq.rarity]?.color }">
                   {{ itemDisplayName(eq) }}
                 </span>
-                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" :title="itemQuality(eq).label" alt="" class="item-quality-icon" />
+                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" v-tip="itemQuality(eq).label" alt="" class="item-quality-icon" />
                 <span v-if="eq._isEquipped" class="hub-equipped-tag">équipé</span>
               </button>
               <p v-if="hubEquipmentItems.length === 0 && hubInventoryEquipment.length === 0" class="hub-empty">
@@ -5650,13 +5636,12 @@ onBeforeUnmount(() => {
               <p v-if="forgeUpgradeCost.successRate < 1" class="hub-forge-fail-warn">
                 Échec → rétrogradé d'un niveau (sauf protection)
               </p>
-              <label v-if="forgeUpgradeCost.successRate < 1" class="hub-forge-shard-toggle"
-                :class="{ disabled: (run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost }">
-                <input type="checkbox" v-model="forgeUseStabilityShard"
-                  :disabled="(run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost" />
+              <RpgCheckbox v-if="forgeUpgradeCost.successRate < 1" v-model="forgeUseStabilityShard" class="hub-forge-shard-toggle"
+                :class="{ disabled: (run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost }"
+                :disabled="(run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost">
                 <span class="material-icon material-icon-sm" :style="materialIconStyle('stability_shard')"></span>
                 Protéger contre la rétrogradation ({{ forgeStabilityShardCost }}× Éclat de stabilité, x{{ run.player.materials.stability_shard ?? 0 }} en stock)
-              </label>
+              </RpgCheckbox>
               <button class="hub-forge-btn" :disabled="!forgeUpgradeCost.canAfford" @click="handleForgeUpgrade">
                 Améliorer
               </button>
@@ -5864,18 +5849,10 @@ onBeforeUnmount(() => {
       </div>
     </section>
 
-    <section v-else class="game-screen">
-      <button type="button" class="quest-panel-toggle" :class="{ open: questPanelOpen, dragging: questPanelDrag.dragging }"
-        :style="questPanelToggleStyle"
-        @pointerdown="onQuestPanelTogglePointerDown"
-        @pointermove="onQuestPanelTogglePointerMove"
-        @pointerup="onQuestPanelTogglePointerUp"
-        @pointercancel="onQuestPanelTogglePointerUp"
-        @click="toggleQuestPanel">
-        <img src="/assets/Icons/quest.png" alt="" />
-        <span class="quest-panel-arrow">{{ questPanelOpen ? '‹' : '›' }}</span>
-      </button>
+    <section v-else class="game-screen gs" :class="{ 'gs--side-open': sideSheetOpen }">
+      <div v-if="questPanelOpen || sideSheetOpen" class="gs-veil" @click="questPanelOpen = false; sideSheetOpen = false"></div>
       <aside class="quest-panel" :class="{ open: questPanelOpen }">
+        <button type="button" class="rpg-modal__close quest-panel-close" aria-label="Fermer" @click="questPanelOpen = false"></button>
         <h2 class="quest-panel-title">Quêtes</h2>
         <div class="quest-panel-section">
           <h3>En cours</h3>
@@ -5902,45 +5879,33 @@ onBeforeUnmount(() => {
         </div>
       </aside>
 
-      <header class="hud">
-        <div class="hud-main">
-          <h1>{{ run.player.name }} - {{ classDisplayName(run.player.classId) }}</h1>
-          <p>Mode {{ run.metadata.difficulty }} | Niveau {{ run.player.level }}</p>
-        </div>
-        <div class="hud-stats">
-          <span class="hud-stat-pv">
-            <img src="/assets/Icons/heart.png" alt="" class="hud-stat-icon" />
-            PV {{ run.player.hp }} / {{ stats.maxHp }}
-          </span>
-          <span class="hud-stat-pv"><img src="/assets/Icons/mana_drop.svg" alt="" class="hud-stat-icon" /> Mana {{ run.player.mana }} / {{ stats.maxMana }}</span>
-          <span class="hud-stat-gold">
-            <img src="/assets/Icons/gold_coin.png" alt="" class="hud-stat-icon" />
-            Or {{ run.player.gold }}
-          </span>
-          <span>XP {{ run.player.xp }} / {{ run.player.nextXp }}</span>
-          <span>Points passifs {{ run.player.passivePoints }}</span>
-          <span v-if="(run.player.visionBoostSteps ?? 0) > 0" class="hud-stat-vision">
-            Torche {{ run.player.visionBoostSteps }} pas
-          </span>
-        </div>
-        <div class="hud-actions">
-          <button class="hud-icon-btn" @click="inventoryModalOpen = true">
-            <img src="/assets/Icons/backpack.png" alt="" />
-            <span>Inventaire</span>
-            <span v-if="newInventoryCount" class="new-badge">{{ newInventoryCount }}</span>
-          </button>
-          <button class="hud-btn-skills" @click="skillsModalOpen = true">Competences</button>
-          <button class="hud-icon-btn" @click="passivesModalOpen = true">
-            <img src="/assets/Icons/skills.png" alt="" />
-            <span>Passifs</span>
-            <span v-if="passivePointBadge > 0" class="new-badge">{{ passivePointBadge }}</span>
-          </button>
-          <button class="hud-icon-btn" @click="characteristicsModalOpen = true">
-            <img src="/assets/Icons/armor.png" alt="" />
-            <span>Caracteristiques</span>
-          </button>
-        </div>
-      </header>
+      <GameHud
+        :name="run.player.name"
+        :class-name="classDisplayName(run.player.classId)"
+        :level="run.player.level"
+        :hp="run.player.hp"
+        :max-hp="stats.maxHp"
+        :mana="run.player.mana"
+        :max-mana="stats.maxMana"
+        :xp="run.player.xp"
+        :next-xp="run.player.nextXp"
+        :gold="run.player.gold"
+        :torch-steps="run.player.visionBoostSteps ?? 0"
+        :portrait="playerPortrait"
+        :sprite-style="animatedSpriteStripStyle"
+      >
+        <RpgIconButton
+          v-for="entry in dockActions"
+          :key="entry.id"
+          class="gs-dock-item"
+          :class="`gs-dock-item--${entry.id}`"
+          :icon="entry.icon"
+          :label="entry.label"
+          :badge="entry.badge"
+          :active="entry.active"
+          @click="entry.run"
+        />
+      </GameHud>
 
       <Transition name="location-toast">
         <div v-if="locationToast" class="location-toast" aria-live="polite">
@@ -5949,237 +5914,11 @@ onBeforeUnmount(() => {
         </div>
       </Transition>
 
-      <div class="game-content">
-        <div class="desktop-columns columns">
-          <article class="card world-card">
-            <div class="world-header">
-              <h2>{{ activeMap.name }}</h2>
-              <p>Niveaux recommandes {{ activeMap.levelRange }}</p>
-            </div>
-
-            <div class="map-grid-shell" :style="mapGridStyle">
-              <div ref="mapGridRef" class="map-grid" :style="mapGridStyle">
-                <button v-for="cell in mapCells" :key="cell.id" class="tile-btn" :class="cellClass(cell)"
-                  @click="clickCell(cell)">
-                  <div v-if="cell.sprite?.bgSrc" class="tile-sprite tile-sprite-bg" :class="cell.sprite?.className"
-                    :style="{ backgroundImage: `url('${cell.sprite.bgSrc}')`, backgroundSize: cell.sprite.bgSize || 'cover', backgroundPosition: cell.sprite.bgPos || '0 0', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated' }">
-                  </div>
-                  <div v-else-if="cellIcon(cell)" class="tile-sprite" :class="cell.sprite?.className">
-                    <img class="tile-sprite-strip" :src="cellIcon(cell)" alt="sprite case"
-                      :style="cell.sprite?.staticFit ? { width: '100%', height: '100%', objectFit: 'contain' } : tileSpriteStripStyle(cell.sprite)" />
-                  </div>
-                  <span v-else class="tile-symbol">{{ cellLabel(cell) }}</span>
-                </button>
-              </div>
-              <template v-for="token in mapEnemyTokens" :key="token.id">
-                <div class="map-enemy-token" :class="{ walking: token.walking }" :style="mapEnemyTokenStyle(token)">
-                  <div class="tile-sprite enemy-sprite">
-                    <img class="tile-sprite-strip" :src="token.asset" alt="" :style="mapEnemyStripStyle(token)" />
-                  </div>
-                </div>
-              </template>
-              <div class="map-player-token" :class="{
-                walking: mapPlayerVisual.walking,
-                druid: run.player.classId === 'druid',
-              }" :style="mapPlayerStyle">
-                <div class="tile-sprite player-sprite">
-                  <img class="tile-sprite-strip" :src="mapPlayerSpriteSource" alt="joueur"
-                    :style="mapPlayerStripStyle" />
-                </div>
-              </div>
-              <Transition name="speech-bubble">
-                <div v-if="playerSpeechBubble" class="player-speech-bubble" :style="mapPlayerStyle">
-                  {{ playerSpeechBubble }}
-                </div>
-              </Transition>
-            </div>
-
-            <button type="button" class="torch-quick-btn" :disabled="!quickTorchItem" @click="handleQuickUseTorch">
-              <img src="/assets/Icons/torche-runique.png" alt="Utiliser une torche" />
-            </button>
-
-            <div v-if="!run.combat" class="move-buttons">
-              <button type="button" class="move-btn move-up" aria-label="Haut" @click="handleMove(0, -1)">↑</button>
-              <button type="button" class="move-btn move-left" aria-label="Gauche" @click="handleMove(-1, 0)">←</button>
-              <button type="button" class="move-btn move-right" aria-label="Droite" @click="handleMove(1, 0)">→</button>
-              <button type="button" class="move-btn move-down" aria-label="Bas" @click="handleMove(0, 1)">↓</button>
-            </div>
-
-            <p v-if="infoMessage" class="info-msg">{{ infoMessage }}</p>
-
-            <div class="legend">
-              <span class="legend-secret">Portail Violet = Salle secrete</span>
-              <span class="legend-exit">Portail Bleu = Nouvelle zone</span>
-              <span class="legend-return">Portail Rose = Salle précédente</span>
-              <span class="legend-lever">Levier = Passage secret</span>
-            </div>
-            <div class="legend-keys">
-              <span><kbd>Z</kbd> Haut</span>
-              <span><kbd>S</kbd> Bas</span>
-              <span><kbd>Q</kbd> Gauche</span>
-              <span><kbd>D</kbd> Droite</span>
-            </div>
-            <div class="legend-keys legend-keys-modals">
-              <span><kbd>I</kbd> Inventaire</span>
-              <span><kbd>K</kbd> Competences</span>
-              <span><kbd>P</kbd> Passifs</span>
-              <span><kbd>B</kbd> Caracteristiques</span>
-            </div>
-
-            <div class="controls">
-              <button class="control-btn" @click="openNpcPanel">Interagir PNJ (E)</button>
-              <button class="control-btn" @click="harvestAction">Recolter (F)</button>
-              <button class="control-btn" @click="openChestAction">Ouvrir coffre (C)</button>
-            </div>
-
-            <div class="quick-status">
-              <p v-if="currentResource">Ressource proche: {{ currentResource.type }} ({{ currentResource.charges }}
-                charges)</p>
-              <p v-if="currentChest">Coffre proche detecte.</p>
-              <p v-if="currentLever" class="lever-hint">
-                <span class="lever-icon">⚙</span> Levier à portée — appuyez sur E pour actionner
-              </p>
-            </div>
-          </article>
-
-          <article class="card side-card">
-            <h2>Équipement</h2>
-
-            <div class="equipment-grid">
-              <div class="equip-slot">
-                <h3>Arme</h3>
-                <div v-if="run.player.equipment.weapon" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.weapon.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.weapon)">
-                  <img :src="itemIcon(run.player.equipment.weapon)" :data-rarity="run.player.equipment.weapon?.rarity" alt="arme" />
-                  <div>
-                    <strong :style="{ color: rarityColor(run.player.equipment.weapon.rarity) }">
-                      {{ itemDisplayName(run.player.equipment.weapon) }}
-                    </strong>
-                    <p>ATK {{ run.player.equipment.weapon.attack ?? 0 }} DEF {{ run.player.equipment.weapon.defense ?? 0
-                    }}</p>
-                    <p v-if="itemQuality(run.player.equipment.weapon)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.weapon).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.weapon).label }}</p>
-                    <p v-for="bonus in itemAffixes(run.player.equipment.weapon)" :key="bonus" class="item-affix">{{
-                      bonus
-                    }}</p>
-                    <button @click="unequipAction('weapon')">Retirer</button>
-                  </div>
-                </div>
-                <p v-else>Aucune arme equipee.</p>
-              </div>
-
-              <div class="equip-slot">
-                <h3>Armure</h3>
-                <div v-if="run.player.equipment.armor" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.armor.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.armor)">
-                  <img :src="itemIcon(run.player.equipment.armor)" :data-rarity="run.player.equipment.armor?.rarity" alt="armure" />
-                  <div>
-                    <strong :style="{ color: rarityColor(run.player.equipment.armor.rarity) }">
-                      {{ itemDisplayName(run.player.equipment.armor) }}
-                    </strong>
-                    <p>ATK {{ run.player.equipment.armor.attack ?? 0 }} DEF {{ run.player.equipment.armor.defense ?? 0
-                    }}
-                    </p>
-                    <p v-if="itemQuality(run.player.equipment.armor)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.armor).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.armor).label }}</p>
-                    <p v-for="bonus in itemAffixes(run.player.equipment.armor)" :key="bonus" class="item-affix">{{ bonus
-                    }}</p>
-                    <button @click="unequipAction('armor')">Retirer</button>
-                  </div>
-                </div>
-                <p v-else>Aucune armure equipee.</p>
-              </div>
-
-              <div class="equip-slot">
-                <h3>Anneau</h3>
-                <div v-if="run.player.equipment.trinket" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.trinket.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.trinket)">
-                  <img :src="itemIcon(run.player.equipment.trinket)" :data-rarity="run.player.equipment.trinket?.rarity" alt="trinket" />
-                  <div>
-                    <strong :style="{ color: rarityColor(run.player.equipment.trinket.rarity) }">
-                      {{ itemDisplayName(run.player.equipment.trinket) }}
-                    </strong>
-                    <p>ATK {{ run.player.equipment.trinket.attack ?? 0 }} DEF {{ run.player.equipment.trinket.defense ??
-                      0
-                    }}</p>
-                    <p v-if="itemQuality(run.player.equipment.trinket)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.trinket).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.trinket).label }}</p>
-                    <p v-for="bonus in itemAffixes(run.player.equipment.trinket)" :key="bonus" class="item-affix">{{
-                      bonus
-                    }}</p>
-                    <button @click="unequipAction('trinket')">Retirer</button>
-                  </div>
-                </div>
-                <p v-else>Aucun anneau équipé.</p>
-              </div>
-            </div>
-
-
-            <div class="materials">
-              <h3>Materiaux</h3>
-              <ul>
-                <li v-for="(label, key) in MATERIAL_LABELS" :key="key" class="material-row">
-                  <span class="material-icon" :style="materialIconStyle(key)"></span>
-                  <span class="material-label">{{ label }}</span>
-                  <span class="material-qty">{{ run.player.materials[key] ?? 0 }}</span>
-                </li>
-              </ul>
-            </div>
-          </article>
-
-          <article class="card progress-card">
-            <div class="short-log">
-              <h3>Journal recent</h3>
-              <ul>
-                <li v-for="(entry, index) in run.eventLog.slice(0, 10)" :key="`recent-${index}-${entry}`">{{ entry }}
-                </li>
-              </ul>
-            </div>
-            <h2>Progression</h2>
-            <ul>
-              <li v-for="entry in progress.maps" :key="entry.mapId">
-                {{ MAPS[entry.mapId].name }}
-                : boss {{ entry.bossDefeated ? 'vaincu' : 'vivant' }},
-                ennemis {{ entry.remainingEnemies }},
-                coffres {{ entry.openedChests }}/{{ entry.totalChests }},
-                enigmes {{ entry.solvedRiddles }},
-                secret {{ entry.secretPortalRevealed ? 'revele' : 'cache' }}
-              </li>
-            </ul>
-            <p>Mythiques obtenus: {{ progress.mythicCount }}</p>
-            <p>Morts: {{ progress.totalDeaths }}</p>
-
-
-            <div class="exit-buttons">
-              <button class="secondary" @click="run = null; npcOpen = false; closeMetaModals()">Retour menu</button>
-              <button class="danger" @click="abandonAndDeleteSave">Abandonner run</button>
-            </div>
-          </article>
-        </div>
-      </div>
-
-      <div class="mobile-top-bar">
-        <div class="mobile-hud-stats">
-          <span class="mobile-hud-stat">
-            <img src="/assets/Icons/heart.png" alt="" class="mobile-hud-icon" />
-            {{ run.player.hp }}/{{ stats.maxHp }}
-          </span>
-          <span class="mobile-hud-stat">
-            <img src="/assets/Icons/mana_drop.svg" alt="" class="mobile-hud-icon" />
-            {{ run.player.mana }}/{{ stats.maxMana }}
-          </span>
-          <span class="mobile-hud-stat">
-            <img src="/assets/Icons/gold_coin.png" alt="" class="mobile-hud-icon" />
-            {{ run.player.gold }}
-          </span>
-          <span class="mobile-hud-stat">XP {{ run.player.xp }}/{{ run.player.nextXp }}</span>
-          <span v-if="(run.player.visionBoostSteps ?? 0) > 0" class="mobile-hud-stat hud-stat-vision">
-            <img src="/assets/Icons/torche-runique.png" alt="" class="mobile-hud-icon" />
-            {{ run.player.visionBoostSteps }}
-          </span>
-        </div>
-        <div class="mobile-top-bar-actions">
-          <button type="button" class="mobile-top-bar-btn"
-            @click="npcOpen = false; run = null; closeMetaModals()">Quitter</button>
-        </div>
-      </div>
-
-      <div class="mobile-map-section">
-        <article class="card world-card-mobile">
+      <div class="gs-body">
+        <div class="gs-stage">
+          <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': activeMap.width, '--grid-rows': activeMap.height }">
+            <header class="rpg-panel__title">{{ activeMap.name }}</header>
+            <span v-tip="'Niveaux recommandés'" class="gs-map__levels rpg-chip">Niv. {{ activeMap.levelRange }}</span>
           <div class="map-grid-shell" :style="mapGridStyle">
             <div ref="mapGridRef" class="map-grid" :style="mapGridStyle">
               <button v-for="cell in mapCells" :key="cell.id" class="tile-btn" :class="cellClass(cell)"
@@ -6206,7 +5945,8 @@ onBeforeUnmount(() => {
               druid: run.player.classId === 'druid',
             }" :style="mapPlayerStyle">
               <div class="tile-sprite player-sprite">
-                <img class="tile-sprite-strip" :src="mapPlayerSpriteSource" alt="joueur" :style="mapPlayerStripStyle" />
+                <img class="tile-sprite-strip" :src="mapPlayerSpriteSource" alt="joueur"
+                  :style="mapPlayerStripStyle" />
               </div>
             </div>
             <Transition name="speech-bubble">
@@ -6215,126 +5955,139 @@ onBeforeUnmount(() => {
               </div>
             </Transition>
           </div>
+            <p v-if="infoMessage" class="gs-info" role="status">{{ infoMessage }}</p>
+          </article>
 
-          <button type="button" class="torch-quick-btn" :disabled="!quickTorchItem" @click="handleQuickUseTorch">
-            <img src="/assets/Icons/torche-runique.png" alt="Utiliser une torche" />
-          </button>
-
-          <div v-if="!run.combat" class="mobile-control-panel">
-            <div class="move-buttons move-buttons-mobile">
-              <button type="button" class="move-btn move-up" aria-label="Haut" @click="handleMove(0, -1)">↑</button>
-              <button type="button" class="move-btn move-left" aria-label="Gauche" @click="handleMove(-1, 0)">←</button>
-              <button class="mobile-interact-btn" type="button" @click="triggerPrimaryInteraction">E</button>
-              <button type="button" class="move-btn move-right" aria-label="Droite" @click="handleMove(1, 0)">→</button>
-              <button type="button" class="move-btn move-down" aria-label="Bas" @click="handleMove(0, 1)">↓</button>
-            </div>
-            <div class="mobile-materials">
-              <div v-for="(label, key) in MATERIAL_LABELS" :key="key" class="mobile-material-row">
-                <span class="material-icon material-icon-sm" :style="materialIconStyle(key)"></span>
-                <span class="mobile-material-label">{{ label }}</span>
-                <span class="mobile-material-qty">{{ run.player.materials[key] ?? 0 }}</span>
-              </div>
+          <div v-if="!run.combat" class="gs-controls">
+            <VirtualPad class="gs-controls__pad" @press="gameInput.pressDirection" @release="gameInput.releaseDirection" />
+            <div class="gs-controls__actions">
+              <button
+                v-tip="'Allumer une torche'"
+                type="button"
+                class="rpg-ibtn gs-torch"
+                :disabled="!quickTorchItem"
+                @click="handleQuickUseTorch"
+              >
+                <img class="rpg-ibtn__icon" src="/assets/Icons/torche-runique.png" alt="" />
+              </button>
+              <button
+                v-tip="primaryInteraction ? `${primaryInteraction.label} (E)` : 'Rien à portée'"
+                type="button"
+                class="rpg-ibtn rpg-ibtn--lg gs-action"
+                :class="{ 'is-ready': primaryInteraction }"
+                :disabled="!primaryInteraction"
+                @click="triggerPrimaryInteraction"
+              >
+                <img class="rpg-ibtn__icon" :src="primaryInteraction?.icon ?? '/assets/Icons/use_action.svg'" alt="" />
+              </button>
             </div>
           </div>
-        </article>
-      </div>
-
-      <Transition name="bar-slide">
-        <div v-if="mobileActionMenuOpen" class="mobile-action-bar">
-          <button class="mobile-quick-btn" @click="skillsModalOpen = true; mobileActionMenuOpen = false">
-            <img src="/assets/Icons/sword.png" alt="" />
-            <span>Comp</span>
-          </button>
-          <button class="mobile-quick-btn" @click="passivesModalOpen = true; mobileActionMenuOpen = false">
-            <img src="/assets/Icons/skills.png" alt="" />
-            <span>Pass</span>
-            <span v-if="passivePointBadge > 0" class="mobile-badge">{{ passivePointBadge }}</span>
-          </button>
-          <button class="mobile-quick-btn" @click="characteristicsModalOpen = true; mobileActionMenuOpen = false">
-            <img src="/assets/Icons/armor.png" alt="" />
-            <span>Stats</span>
-          </button>
-          <button class="mobile-quick-btn" @click="mobileEquipmentModalOpen = true; mobileActionMenuOpen = false">
-            <img src="/assets/Icons/dagger.png" alt="" />
-            <span>Equip.</span>
-          </button>
-          <button class="mobile-quick-btn" @click="inventoryModalOpen = true; mobileActionMenuOpen = false">
-            <img src="/assets/Icons/backpack.png" alt="" />
-            <span>Inv</span>
-            <span v-if="newInventoryCount" class="mobile-badge">{{ newInventoryCount }}</span>
-          </button>
         </div>
-      </Transition>
-      <button type="button" class="mobile-menu-toggle" @click="mobileActionMenuOpen = !mobileActionMenuOpen">
-        <span class="mobile-menu-toggle-icon">{{ mobileActionMenuOpen ? '✕' : '☰' }}</span>
-        <span v-if="(newInventoryCount || passivePointBadge > 0) && !mobileActionMenuOpen"
-          class="mobile-badge mobile-toggle-badge">!</span>
-      </button>
 
-      <div v-if="mobileEquipmentModalOpen" class="mobile-equipment-modal-overlay"
-        @click.self="mobileEquipmentModalOpen = false">
-        <article class="mobile-equipment-modal">
-          <header class="mobile-equip-header">
-            <h2>Équipement</h2>
-            <button type="button" class="modal-close-btn" @click="mobileEquipmentModalOpen = false">✕</button>
-          </header>
-          <div class="equipment-grid">
-            <div class="equip-slot">
-              <h3>Arme</h3>
-              <div v-if="run.player.equipment.weapon" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.weapon.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.weapon)">
-                <img :src="itemIcon(run.player.equipment.weapon)" :data-rarity="run.player.equipment.weapon?.rarity" alt="arme" />
-                <div>
-                  <strong :style="{ color: rarityColor(run.player.equipment.weapon.rarity) }">{{
-                    itemDisplayName(run.player.equipment.weapon) }}</strong>
-                  <p>ATK {{ run.player.equipment.weapon.attack ?? 0 }} DEF {{ run.player.equipment.weapon.defense ?? 0
-                    }}</p>
-                  <p v-if="itemQuality(run.player.equipment.weapon)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.weapon).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.weapon).label }}</p>
-                  <p v-for="bonus in itemAffixes(run.player.equipment.weapon)" :key="bonus" class="item-affix">{{ bonus
-                    }}</p>
-                  <button @click="unequipAction('weapon')">Retirer</button>
-                </div>
-              </div>
-              <p v-else class="equip-empty">Aucune arme.</p>
+        <aside class="gs-side" aria-label="Équipement et butin">
+          <button type="button" class="rpg-modal__close gs-side__close" aria-label="Fermer" @click="sideSheetOpen = false"></button>
+
+          <section class="rpg-panel gs-card">
+            <header class="rpg-panel__title">Équipement</header>
+            <div class="gs-slots">
+              <button
+                v-for="slot in EQUIP_SLOTS"
+                :key="slot.id"
+                v-tip="run.player.equipment[slot.id] ? itemDisplayName(run.player.equipment[slot.id]) : `${slot.label} : vide`"
+                type="button"
+                class="gs-slot"
+                :class="{ 'is-empty': !run.player.equipment[slot.id], 'item-perfect': run.player.equipment[slot.id]?.quality === 'perfect' }"
+                :style="run.player.equipment[slot.id] ? { '--rarity': rarityColor(run.player.equipment[slot.id].rarity) } : null"
+                :disabled="!run.player.equipment[slot.id]"
+                @click="openItemDetail(run.player.equipment[slot.id])"
+              >
+                <img :src="run.player.equipment[slot.id] ? itemIcon(run.player.equipment[slot.id]) : slot.icon"
+                  :data-rarity="run.player.equipment[slot.id]?.rarity" alt="" />
+                <span v-if="run.player.equipment[slot.id]" class="gs-slot__stats">
+                  <b v-if="run.player.equipment[slot.id].attack">⚔{{ run.player.equipment[slot.id].attack }}</b>
+                  <b v-if="run.player.equipment[slot.id].defense">⛨{{ run.player.equipment[slot.id].defense }}</b>
+                </span>
+              </button>
             </div>
-            <div class="equip-slot">
-              <h3>Armure</h3>
-              <div v-if="run.player.equipment.armor" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.armor.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.armor)">
-                <img :src="itemIcon(run.player.equipment.armor)" :data-rarity="run.player.equipment.armor?.rarity" alt="armure" />
-                <div>
-                  <strong :style="{ color: rarityColor(run.player.equipment.armor.rarity) }">{{
-                    itemDisplayName(run.player.equipment.armor) }}</strong>
-                  <p>ATK {{ run.player.equipment.armor.attack ?? 0 }} DEF {{ run.player.equipment.armor.defense ?? 0 }}
-                  </p>
-                  <p v-if="itemQuality(run.player.equipment.armor)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.armor).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.armor).label }}</p>
-                  <p v-for="bonus in itemAffixes(run.player.equipment.armor)" :key="bonus" class="item-affix">{{ bonus
-                    }}</p>
-                  <button @click="unequipAction('armor')">Retirer</button>
-                </div>
-              </div>
-              <p v-else class="equip-empty">Aucune armure.</p>
-            </div>
-            <div class="equip-slot">
-              <h3>Bibelot</h3>
-              <div v-if="run.player.equipment.trinket" class="equip-item equip-item-clickable" :class="{ 'item-perfect': run.player.equipment.trinket.quality === 'perfect' }" @click="openItemDetail(run.player.equipment.trinket)">
-                <img :src="itemIcon(run.player.equipment.trinket)" :data-rarity="run.player.equipment.trinket?.rarity" alt="trinket" />
-                <div>
-                  <strong :style="{ color: rarityColor(run.player.equipment.trinket.rarity) }">{{
-                    itemDisplayName(run.player.equipment.trinket) }}</strong>
-                  <p>ATK {{ run.player.equipment.trinket.attack ?? 0 }} DEF {{ run.player.equipment.trinket.defense ?? 0
-                    }}
-                  </p>
-                  <p v-if="itemQuality(run.player.equipment.trinket)" class="item-quality-row"><img :src="itemQuality(run.player.equipment.trinket).icon" alt="" class="item-quality-icon" />{{ itemQuality(run.player.equipment.trinket).label }}</p>
-                  <p v-for="bonus in itemAffixes(run.player.equipment.trinket)" :key="bonus" class="item-affix">{{ bonus
-                    }}
-                  </p>
-                  <button @click="unequipAction('trinket')">Retirer</button>
-                </div>
-              </div>
-              <p v-else class="equip-empty">Aucun anneau.</p>
-            </div>
-          </div>
-        </article>
+          </section>
+
+          <section class="rpg-panel gs-card">
+            <header class="rpg-panel__title">Matériaux</header>
+            <ul class="gs-mats">
+              <li v-for="(label, key) in MATERIAL_LABELS" :key="key" v-tip="label" class="gs-mat"
+                :class="{ 'is-none': !(run.player.materials[key] > 0) }" tabindex="0">
+                <span class="material-icon" :style="materialIconStyle(key)"></span>
+                <span class="gs-mat__qty">{{ run.player.materials[key] ?? 0 }}</span>
+              </li>
+            </ul>
+          </section>
+
+          <section class="rpg-panel rpg-panel--scroll gs-card gs-journal">
+            <ul>
+              <li v-for="(entry, index) in run.eventLog.slice(0, 6)" :key="`recent-${index}-${entry}`">{{ entry }}</li>
+            </ul>
+          </section>
+        </aside>
       </div>
+
+      <nav class="gs-dock-mobile" aria-label="Menus">
+        <RpgIconButton
+          v-for="entry in mobileDockActions"
+          :key="entry.id"
+          :icon="entry.icon"
+          :label="entry.label"
+          :badge="entry.badge"
+          :active="entry.active"
+          tip-side="top"
+          @click="entry.run"
+        />
+      </nav>
+
+      <RpgModal :open="systemMenuOpen" title="Menu" width="600px" @close="closeSystemMenu">
+        <div class="gs-menu">
+          <section class="gs-menu__keys" aria-label="Commandes">
+            <div class="gs-keys gs-keys--move">
+              <kbd class="gs-key gs-key--up">Z</kbd>
+              <kbd class="gs-key">Q</kbd><kbd class="gs-key">S</kbd><kbd class="gs-key">D</kbd>
+            </div>
+            <ul class="gs-keylist">
+              <li v-for="entry in KEY_HINTS" :key="entry.key"><kbd class="gs-key">{{ entry.key }}</kbd><img :src="entry.icon" alt="" />{{ entry.label }}</li>
+            </ul>
+          </section>
+
+          <ul class="gs-legend" aria-label="Portails">
+            <li><i class="gs-portal gs-portal--exit"></i>Nouvelle zone</li>
+            <li><i class="gs-portal gs-portal--secret"></i>Salle secrète</li>
+            <li><i class="gs-portal gs-portal--return"></i>Salle précédente</li>
+            <li><img src="/assets/Icons/levier-non-actionne.png" alt="" />Passage secret</li>
+          </ul>
+
+          <section class="gs-progress" aria-label="Progression">
+            <div v-for="entry in progress.maps" :key="entry.mapId" class="gs-progress__row">
+              <strong>{{ MAPS[entry.mapId].name }}</strong>
+              <span v-tip="entry.bossDefeated ? 'Boss vaincu' : 'Boss en vie'" class="rpg-chip" :class="{ 'is-done': entry.bossDefeated }">
+                <img :src="entry.bossDefeated ? '/assets/Icons/quality_perfect.svg' : '/assets/Icons/ui/skull_red.png'" alt="" />
+              </span>
+              <span v-tip="'Ennemis restants'" class="rpg-chip"><img src="/assets/Icons/ui/skull.png" alt="" />{{ entry.remainingEnemies }}</span>
+              <span v-tip="'Coffres ouverts'" class="rpg-chip"><img src="/assets/Icons/ui/key.png" alt="" />{{ entry.openedChests }}/{{ entry.totalChests }}</span>
+              <span v-tip="'Énigmes résolues'" class="rpg-chip"><img src="/assets/Icons/ui/book.png" alt="" />{{ entry.solvedRiddles }}</span>
+              <span v-tip="entry.secretPortalRevealed ? 'Secret révélé' : 'Secret caché'" class="rpg-chip" :class="{ 'is-done': entry.secretPortalRevealed }">
+                <i class="gs-portal gs-portal--secret"></i>
+              </span>
+            </div>
+            <p class="gs-progress__totals">
+              <span v-tip="'Objets mythiques obtenus'" class="rpg-chip"><img src="/assets/Icons/quality_perfect.svg" alt="" />{{ progress.mythicCount }}</span>
+              <span v-tip="'Morts'" class="rpg-chip"><img src="/assets/Icons/ui/skull_red.png" alt="" />{{ progress.totalDeaths }}</span>
+            </p>
+          </section>
+        </div>
+        <template #actions>
+          <RpgButton v-if="!abandonArmed" variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="abandonArmed = true">Abandonner</RpgButton>
+          <RpgButton v-else variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
+          <RpgButton variant="slate" icon="/assets/Icons/ui/scroll.png" @click="closeSystemMenu(); run = null; npcOpen = false; closeMetaModals()">Écran-titre</RpgButton>
+          <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="closeSystemMenu">Reprendre</RpgButton>
+        </template>
+      </RpgModal>
 
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
         <div v-if="combatIntroActive && run.combat" class="combat-intro-overlay" @click="closeCombatIntro">
@@ -6388,7 +6141,7 @@ onBeforeUnmount(() => {
                     <span>Fin du tour</span>
                   </button>
                   <button class="mobile-menu-btn mobile-menu-flee" :disabled="run.combat.actor !== 'player'" @click="attemptFleeAction">
-                    <span>Fuir <span class="ic-ap" title="Points d'action"></span>2 ({{ fleeRate }}%)</span>
+                    <span>Fuir <span class="ic-ap" v-tip="'Points d’action'"></span>2 ({{ fleeRate }}%)</span>
                   </button>
                 </div>
 
@@ -6403,23 +6156,23 @@ onBeforeUnmount(() => {
                   </h3>
                   <div class="skills-grid">
                     <button v-for="(skill, index) in unlockedPlayerSkills" :key="skill.id"
-                      :disabled="!skillReady(skill)" :title="skill.description" @click="useSkillAction(skill.id)">
+                      :disabled="!skillReady(skill)" v-tip="skill.description" @click="useSkillAction(skill.id)">
                       <span class="skill-btn-name">{{ index + 1 }}. {{ skill.name }}</span>
                       <span class="skill-btn-cost">
-                        <span class="skill-cost-pill"><span class="ic-ap" title="Points d'action"></span>{{ skill.apCost }}</span>
-                        <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" title="Mana" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                        <span v-if="skill.cooldown > 0" class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" title="Temps de recharge" alt="Recharge" />{{ skill.cooldown }}</span>
+                        <span class="skill-cost-pill"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
+                        <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
+                        <span v-if="skill.cooldown > 0" class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }}</span>
                       </span>
                       <span v-if="(run.combat.playerCooldowns[skill.id] ?? 0) > 0" class="skill-btn-cd">
-                        <img class="ic-img" src="/assets/Icons/cooldown.svg" title="Temps de recharge" alt="Recharge" />{{ run.combat.playerCooldowns[skill.id] }}
+                        <img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ run.combat.playerCooldowns[skill.id] }}
                       </span>
                       <span v-else-if="skill.cooldown > 0" class="skill-btn-cd skill-btn-cd-ready">Prêt</span>
                       <small>
                         {{ skill.description }}
                         <span class="skill-cost-inline">
-                          <span class="skill-cost-pill"><span class="ic-ap" title="Points d'action"></span>{{ skill.apCost }}</span>
-                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" title="Mana" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" title="Temps de recharge" alt="Recharge" />{{ skill.cooldown }}</span>
+                          <span class="skill-cost-pill"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
+                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
+                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }}</span>
                         </span>
                       </small>
                     </button>
@@ -6439,14 +6192,14 @@ onBeforeUnmount(() => {
                     </h3>
                     <div class="combat-actions-row">
                       <button :disabled="!normalAttackReady()" @click="useNormalAttack">
-                        Attaque <span class="ic-ap" title="Points d'action"></span>2<kbd></kbd>
+                        Attaque <span class="ic-ap" v-tip="'Points d’action'"></span>2<kbd></kbd>
                       </button>
                       <div class="combat-endturn-flee-row">
                         <button data-tuto="endturn" :class="{ 'end-turn-btn': shouldEmphasizeEndTurn, 'tuto-highlight': tutorialHighlight === 'endturn' }"
                           :disabled="run.combat.actor !== 'player'" type="button" @click.prevent="endTurnAction">
                           Fin du tour
                         </button>
-                        <button class="combat-flee-desktop" :disabled="run.combat.actor !== 'player'" @click="attemptFleeAction">Fuir <span class="ic-ap" title="Points d'action"></span>2 ({{ fleeRate }}%)</button>
+                        <button class="combat-flee-desktop" :disabled="run.combat.actor !== 'player'" @click="attemptFleeAction">Fuir <span class="ic-ap" v-tip="'Points d’action'"></span>2 ({{ fleeRate }}%)</button>
                       </div>
                     </div>
                   </div>
@@ -6468,7 +6221,7 @@ onBeforeUnmount(() => {
                     <div class="potions-grid">
                       <button v-for="item in combatActiveConsumableGroup?.items ?? []" :key="item.id"
                         class="potions-grid-btn" :disabled="!canUseConsumable(item)"
-                        :title="consumableDisableReason(item)" @click="consumeItem(item.id)"
+                        v-tip="consumableDisableReason(item)" @click="consumeItem(item.id)"
                         @mouseenter="markInventoryItemSeen(item.id)">
                         <img :data-rarity="(item)?.rarity" class="potions-grid-icon" :src="itemIcon(item)" alt="" />
                         <span class="potions-grid-body">
@@ -6476,7 +6229,7 @@ onBeforeUnmount(() => {
                             item.quantity }}</span>
                           <span class="consumable-effect">{{ consumableDescription(item.effect, item) }}</span>
                         </span>
-                        <span class="potions-grid-cost"><span class="ic-ap" title="Points d'action"></span>2</span>
+                        <span class="potions-grid-cost"><span class="ic-ap" v-tip="'Points d’action'"></span>2</span>
                       </button>
                       <p v-if="!(combatActiveConsumableGroup?.items.length ?? 0)">Aucun objet dans cet onglet.</p>
                     </div>
@@ -6494,7 +6247,7 @@ onBeforeUnmount(() => {
             <button v-if="run.combat" class="combat-attack-standalone"
               :disabled="!normalAttackReady()" @click="useNormalAttack">
               <img src="/assets/Icons/sword.png" alt="" />
-              <span>Attaque <span class="ic-ap" title="Points d'action"></span>2</span>
+              <span>Attaque <span class="ic-ap" v-tip="'Points d’action'"></span>2</span>
             </button>
 
             <section class="combat-scene-panel">
@@ -6708,7 +6461,7 @@ onBeforeUnmount(() => {
                     <div class="row-actions">
                       <button v-if="item.kind === 'equipment'" @click="equipAction(item.id)">Equiper</button>
                       <button v-if="item.kind === 'consumable'" :disabled="!canUseConsumable(item)"
-                        :title="consumableDisableReason(item)" @click="consumeItem(item.id)">
+                        v-tip="consumableDisableReason(item)" @click="consumeItem(item.id)">
                         <img src="/assets/Icons/use_action.svg" alt="" class="use-btn-icon" />Utiliser
                       </button>
                       <button v-if="item.kind === 'equipment'" class="secondary" @click="recycleAction(item.id)">
@@ -6945,7 +6698,7 @@ onBeforeUnmount(() => {
                 <span class="hub-forge-item-label" :style="{ color: RARITIES[eq.rarity]?.color }">
                   {{ itemDisplayName(eq) }}
                 </span>
-                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" :title="itemQuality(eq).label" alt="" class="item-quality-icon" />
+                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" v-tip="itemQuality(eq).label" alt="" class="item-quality-icon" />
                 <span v-if="eq._isEquipped" class="hub-equipped-tag">équipé</span>
               </button>
               <p v-if="hubEquipmentItems.length === 0 && hubInventoryEquipment.length === 0" class="hub-empty">
@@ -7237,13 +6990,7 @@ onBeforeUnmount(() => {
             </template>
             <template v-if="currentNpc.role === 'craft'">
               <div class="craft-filter-row">
-                <select v-model="craftFilter" class="craft-filter-select">
-                  <option value="all">Tout</option>
-                  <option value="consumable">Consommables</option>
-                  <option value="weapon">Armes</option>
-                  <option value="armor">Armures</option>
-                  <option value="trinket">Accessoires</option>
-                </select>
+                <RpgSelect v-model="craftFilter" class="craft-filter-select" label="Filtrer les recettes" :options="CRAFT_FILTER_OPTIONS" />
               </div>
               <div class="craft-recipes-wrap">
                 <div class="craft-recipes-list">
@@ -7320,9 +7067,9 @@ onBeforeUnmount(() => {
               </div>
               <p class="skill-card-desc">{{ skill.description }}</p>
               <div class="skill-card-stats">
-                <span class="skill-stat"><span class="ic-ap" title="Points d'action"></span>{{ skill.apCost }}</span>
-                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/mana_drop.svg" title="Mana" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/cooldown.svg" title="Temps de recharge" alt="Recharge" />{{ skill.cooldown }} tour{{ skill.cooldown > 1 ? 's' : '' }}</span>
+                <span class="skill-stat"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
+                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
+                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }} tour{{ skill.cooldown > 1 ? 's' : '' }}</span>
                 <span class="skill-stat">Déblocage niv. {{ skill.unlockLevel }}</span>
               </div>
             </article>
@@ -7349,14 +7096,10 @@ onBeforeUnmount(() => {
             </p>
           </header>
           <template v-if="passiveBranches.length">
-            <label class="passive-branch-picker">
+            <div class="passive-branch-picker">
               <span>Arbre</span>
-              <select v-model="selectedPassiveBranchId">
-                <option v-for="branch in passiveBranches" :key="branch.id" :value="branch.id">
-                  {{ branch.name }}
-                </option>
-              </select>
-            </label>
+              <RpgSelect v-model="selectedPassiveBranchId" label="Arbre de passifs" :options="passiveBranchOptions" />
+            </div>
             <div v-if="selectedPassiveBranch" class="passive-branches passive-branches-single">
               <section class="passive-branch">
                 <h3 class="passive-branch-title">{{ selectedPassiveBranch.name }}</h3>
@@ -7717,8 +7460,6 @@ onBeforeUnmount(() => {
 }
 
 
-
-
 .card {
   border: calc(var(--px) * 5) solid transparent;
   border-image: var(--img-panel-wood) 8 fill / calc(var(--px) * 8) / 0 repeat;
@@ -7727,14 +7468,11 @@ onBeforeUnmount(() => {
 }
 
 
-
-
-
 .animated-avatar {
   border: 1px solid rgba(255, 203, 115, 0.45);
-  border-radius: 10px;
+  border-radius: 0;
   overflow: hidden;
-  background: rgba(8, 18, 25, 0.9);
+  background: rgba(22, 14, 9, 0.9);
   image-rendering: pixelated;
 }
 
@@ -7743,9 +7481,6 @@ onBeforeUnmount(() => {
   height: 100%;
   image-rendering: pixelated;
 }
-
-
-
 
 
 button {
@@ -7851,18 +7586,17 @@ button.danger {
 .db-error {
   margin: 10px 0;
   padding: 9px;
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(150, 28, 28, 0.35);
   border: 1px solid rgba(255, 91, 91, 0.5);
 }
 
-.progress-card ul,
 .inventory ul,
-.short-log ul,
 .meta-modal ul,
 .combat-log-panel ul {
   margin: 0;
-  padding-left: 16px;
+  padding-left: 0;
+  list-style: none;
   display: grid;
   gap: 6px;
 }
@@ -7889,7 +7623,7 @@ button.danger {
   flex-shrink: 0;
   display: block;
   image-rendering: pixelated;
-  border-radius: 3px;
+  border-radius: 0;
 }
 
 .material-icon-sm {
@@ -7911,76 +7645,6 @@ button.danger {
   text-align: right;
 }
 
-.hud {
-  display: grid;
-  grid-template-columns: 1.2fr 1fr auto;
-  gap: 10px;
-  border: 1px solid rgba(247, 207, 144, 0.35);
-  padding: 12px;
-  border-radius: 14px;
-  background: linear-gradient(150deg, rgba(8, 24, 31, 0.9), rgba(66, 28, 17, 0.88));
-  top: 10px;
-  z-index: 14;
-}
-
-.hud-main {
-  display: grid;
-  align-content: center;
-}
-
-.hud h1 {
-  margin: 0;
-  font-size: 2rem;
-  color: var(--gold-hi);
-  text-shadow: var(--shadow-text);
-}
-
-.hud-stats {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  align-content: center;
-  gap: 6px 10px;
-  font-size: 0.92rem;
-}
-
-.hud-stat-pv,
-.hud-stat-gold {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.hud-stat-icon {
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
-  vertical-align: middle;
-}
-
-.hud-stat-vision {
-  color: #e8d87a;
-  font-weight: 600;
-}
-
-.hud-actions {
-  display: grid;
-  gap: 6px;
-  align-content: center;
-}
-
-.hud-characteristics {
-  grid-column: 1 / -1;
-  border: 1px solid rgba(247, 207, 144, 0.27);
-  border-radius: 10px;
-  padding: 8px;
-  background: rgba(6, 14, 19, 0.72);
-}
-
-.hud-characteristics h3 {
-  margin: 0 0 6px;
-  font-size: 0.96rem;
-  letter-spacing: 0.02em;
-}
 
 .characteristics-grid {
   display: grid;
@@ -7990,9 +7654,9 @@ button.danger {
 
 .char-item {
   border: 1px solid rgba(244, 203, 135, 0.25);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 6px;
-  background: rgba(11, 26, 33, 0.72);
+  background: rgba(29, 19, 12, 0.72);
   display: grid;
   gap: 2px;
 }
@@ -8007,25 +7671,6 @@ button.danger {
   color: #f8efdb;
 }
 
-.hud-icon-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  position: relative;
-}
-
-.hud-icon-btn img {
-  width: 16px;
-  height: 16px;
-  image-rendering: pixelated;
-}
-
-.hud-btn-skills {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  text-align: left;
-}
 
 @keyframes new-badge-blink {
 
@@ -8060,72 +7705,12 @@ button.danger {
   animation: new-badge-blink 1.2s ease-in-out infinite;
 }
 
-.columns {
-  margin-top: 12px;
-  display: grid;
-  grid-template-columns: 1.2fr 1fr 1fr;
-  gap: 12px;
-}
-
-.desktop-columns {
-  display: grid;
-}
-
-.game-content {
-  margin-top: 12px;
-}
-
-.mobile-map-section {
-  display: none;
-  margin-top: 0;
-}
-
-.world-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-}
-
-.world-header h2 {
-  margin: 0;
-}
 
 .map-grid-shell {
   margin-top: 8px;
   position: relative;
 }
 
-.torch-quick-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 8px 0 0 auto;
-  width: 56px;
-  height: 56px;
-  padding: 8px;
-  border-radius: 50%;
-  border: 1px solid rgba(252, 208, 135, 0.4);
-  background: rgba(20, 35, 45, 0.85);
-  cursor: pointer;
-}
-
-.torch-quick-btn img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  image-rendering: pixelated;
-}
-
-.torch-quick-btn:hover:enabled {
-  background: rgba(35, 60, 75, 0.9);
-  border-color: rgba(252, 208, 135, 0.7);
-}
-
-.torch-quick-btn:disabled {
-  opacity: 0.35;
-  filter: grayscale(1);
-  cursor: not-allowed;
-}
 
 .quest-panel {
   position: fixed;
@@ -8133,7 +7718,7 @@ button.danger {
   bottom: 0;
   left: 0;
   width: min(300px, 84vw);
-  background: linear-gradient(160deg, rgba(11, 24, 30, 0.96), rgba(43, 20, 12, 0.92));
+  background: linear-gradient(160deg, rgba(26, 17, 11, 0.96), rgba(43, 20, 12, 0.92));
   border-right: 1px solid rgba(255, 217, 156, 0.22);
   box-shadow: 8px 0 28px rgba(0, 0, 0, 0.45);
   padding: 18px 16px;
@@ -8170,10 +7755,10 @@ button.danger {
   opacity: 0.6;
 }
 
-.quest-panel-claim { margin-top: 6px; width: 100%; padding: 8px; font-weight: 700; border-radius: 8px; border: 1px solid #ffe2a0; background: radial-gradient(circle at 35% 28%, #ffe3a3 0%, #e0a640 55%, #a86a16 100%); color: #2a1706; }
+.quest-panel-claim { margin-top: 6px; width: 100%; padding: 8px; font-weight: 700; border-radius: 0; border: 1px solid #ffe2a0; background: radial-gradient(circle at 35% 28%, #ffe3a3 0%, #e0a640 55%, #a86a16 100%); color: #2a1706; }
 .quest-panel-entry {
   border: 1px solid rgba(255, 217, 156, 0.18);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 8px 10px;
   margin-bottom: 8px;
   background: rgba(0, 0, 0, 0.2);
@@ -8207,43 +7792,10 @@ button.danger {
   opacity: 0.6;
 }
 
-.quest-panel-toggle {
-  position: fixed;
-  z-index: 46;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 8px;
-  border: 1px solid rgba(255, 217, 156, 0.4);
-  border-left: none;
-  border-radius: 0 10px 10px 0;
-  background: rgba(20, 35, 45, 0.85);
-  cursor: pointer;
-  touch-action: none;
-  user-select: none;
-  transition: left 0.25s ease, top 0.16s ease;
-}
-
-.quest-panel-toggle.dragging {
-  cursor: grabbing;
-  transition: none;
-}
-
-.quest-panel-toggle img {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  image-rendering: pixelated;
-}
-
-.quest-panel-arrow {
-  font-size: 1rem;
-  line-height: 1;
-}
 
 .quest-offer {
   border: 1px solid rgba(255, 217, 156, 0.18);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 8px 10px;
   margin-bottom: 8px;
   background: rgba(0, 0, 0, 0.2);
@@ -8519,7 +8071,7 @@ button.danger {
   font-weight: 600;
   line-height: 1.35;
   padding: 5px 9px;
-  border-radius: 9px;
+  border-radius: 0;
   max-width: 130px;
   min-width: 70px;
   text-align: center;
@@ -8619,296 +8171,13 @@ button.danger {
   border-color: rgba(255, 255, 255, 0.01);
 }
 
-.legend {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 8px;
-  font-size: 0.78rem;
-  margin-top: 6px;
-}
-
-.legend-keys {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  margin-top: 6px;
-  font-size: 0.8rem;
-  color: rgba(220, 207, 175, 0.9);
-}
-
-.legend-keys-modals {
-  margin-top: 4px;
-}
-
-.legend-keys span {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.legend-keys kbd {
-  display: inline-block;
-  padding: 2px 6px;
-  font-size: 0.75rem;
-  font-family: inherit;
-  border-radius: 4px;
-  border: 1px solid rgba(252, 208, 135, 0.4);
-  background: rgba(12, 22, 28, 0.8);
-  color: #e8dcc8;
-  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.3);
-}
-
-.legend-secret {
-  color: #b996ff;
-}
-
-.legend-exit {
-  color: #6db5ff;
-}
-
-.legend-return {
-  color: rgb(255, 93, 134);
-}
-
-.legend-lever {
-  color: #d4a832;
-}
-
-.lever-hint {
-  color: #d4a832;
-  font-size: 0.85rem;
-  font-weight: 600;
-  padding: 4px 8px;
-  border-radius: 4px;
-  background: rgba(212, 168, 50, 0.12);
-  border: 1px solid rgba(212, 168, 50, 0.3);
-}
-
-.lever-icon {
-  margin-right: 4px;
-}
-
-.controls {
-  margin-top: 8px;
-  display: grid;
-  gap: 6px;
-}
-
-.control-btn {
-  min-height: 44px;
-}
-
-.mobile-action-bar {
-  display: none;
-  width: calc(100vw - 16px);
-  position: fixed;
-  left: 8px;
-  right: 8px;
-  bottom: 8px;
-  padding: 8px 6px 10px;
-  background: rgba(4, 10, 16, 0.92);
-  border-top: 1px solid rgba(252, 208, 135, 0.18);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  z-index: 22;
-  box-sizing: border-box;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  gap: 4px;
-}
-
-.mobile-control-panel {
-  display: grid;
-  width: 100%;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: start;
-  padding: 8px;
-  padding-top: 10px;
-}
-
-.mobile-interact-btn {
-  align-self: start;
-}
-
-.mobile-interact-btn {
-  min-width: 60px;
-  min-height: 60px;
-  border-radius: 16px;
-  border: 1px solid rgba(252, 208, 135, 0.4);
-  background: linear-gradient(135deg, rgba(39, 92, 104, 0.9), rgba(30, 43, 61, 0.95));
-  color: #f7efda;
-  font-size: 1.2rem;
-  font-weight: 700;
-  display: grid;
-  place-items: center;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-}
-
-.mobile-action-bar .mobile-quick-btn {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  padding: 8px 4px;
-  border-radius: 10px;
-  border: 1px solid rgba(252, 208, 135, 0.25);
-  background: rgba(20, 40, 50, 0.7);
-  color: #e8dcc8;
-  font-size: 0.68rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 160ms ease;
-  text-align: center;
-  white-space: nowrap;
-  min-width: 0;
-  flex: 1 1 0;
-  max-width: 80px;
-  overflow: hidden;
-}
-
-.mobile-action-menu-wrapper {
-  position: relative;
-  flex: 1 1 0;
-  max-width: 80px;
-  min-width: 0;
-}
-
-.mobile-action-menu-wrapper .mobile-quick-btn {
-  width: 100%;
-  max-width: none;
-}
-
-.mobile-action-menu-dropdown {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px);
-  display: grid;
-  gap: 4px;
-  min-width: 132px;
-  padding: 6px;
-  border: 1px solid rgba(252, 208, 135, 0.34);
-  border-radius: 10px;
-  background: rgba(5, 13, 18, 0.96);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
-  z-index: 30;
-}
-
-.mobile-action-menu-dropdown button {
-  width: 100%;
-  padding: 8px 10px;
-  text-align: left;
-  font-size: 0.78rem;
-  border-radius: 7px;
-}
-
-.mobile-action-menu-dropdown button.danger {
-  background: linear-gradient(130deg, #6d241e, #8d3429);
-}
-
-.mobile-quick-btn img {
-  width: 22px;
-  height: 22px;
-  image-rendering: pixelated;
-  object-fit: contain;
-}
-
-.mobile-quick-btn span {
-  display: block;
-  line-height: 1.1;
-}
-
-.mobile-quick-btn:hover:enabled {
-  background: rgba(30, 55, 65, 0.85);
-  border-color: rgba(252, 208, 135, 0.4);
-  transform: scale(1.05);
-}
-
-.mobile-quick-btn-primary {
-  border-color: rgba(252, 208, 135, 0.5);
-  background: linear-gradient(135deg, rgba(39, 92, 104, 0.8), rgba(30, 43, 61, 0.8));
-  font-size: 0.95rem;
-  font-weight: 700;
-  padding: 5px 4px;
-}
-
-.mobile-quick-btn-primary:hover {
-  background: linear-gradient(135deg, rgba(50, 110, 125, 0.9), rgba(40, 55, 75, 0.9));
-}
-
-/* D-pad style: 4 flèches sous la carte */
-.move-buttons {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-rows: repeat(3, 1fr);
-  gap: 6px;
-  max-width: 200px;
-  margin: 12px auto 0;
-}
-
-.move-btn {
-  min-width: 52px;
-  min-height: 52px;
-  font-size: 1.6rem;
-  border-radius: 12px;
-  border: 2px solid rgba(247, 207, 144, 0.5);
-  background: linear-gradient(145deg, rgba(29, 96, 113, 0.9), rgba(31, 54, 74, 0.9));
-  color: #f8efdb;
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  transition: transform 0.1s, background 0.15s;
-}
-
-.move-btn:hover {
-  background: linear-gradient(145deg, rgba(35, 110, 130, 0.95), rgba(38, 65, 88, 0.95));
-  transform: scale(1.05);
-}
-
-.move-btn:active {
-  transform: scale(0.98);
-}
-
-.move-up {
-  grid-column: 2;
-  grid-row: 1;
-}
-
-.move-left {
-  grid-column: 1;
-  grid-row: 2;
-}
-
-.move-right {
-  grid-column: 3;
-  grid-row: 2;
-}
-
-.move-down {
-  grid-column: 2;
-  grid-row: 3;
-}
-
-.dir-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  max-width: 260px;
-}
-
-.quick-status {
-  margin-top: 8px;
-  font-size: 0.9rem;
-}
 
 .npc-box {
   margin-top: 10px;
   border: 1px solid rgba(251, 212, 145, 0.34);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 8px;
-  background: rgba(12, 23, 31, 0.74);
+  background: rgba(27, 18, 12, 0.74);
 }
 
 .npc-modal {
@@ -8928,12 +8197,6 @@ button.danger {
 
 .craft-filter-select {
   width: 100%;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(247, 204, 133, 0.36);
-  background: rgba(8, 18, 24, 0.92);
-  color: rgba(240, 230, 218, 0.96);
-  font-size: 0.85rem;
 }
 
 .npc-head {
@@ -8945,7 +8208,7 @@ button.danger {
   width: 52px;
   height: 52px;
   flex-shrink: 0;
-  border-radius: 9px;
+  border-radius: 0;
 }
 
 .npc-head-avatar .animated-avatar-strip {
@@ -8988,9 +8251,9 @@ button.danger {
   gap: 4px;
   justify-items: center;
   border: 1px solid rgba(244, 207, 142, 0.22);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 6px;
-  background: rgba(8, 17, 24, 0.7);
+  background: rgba(21, 13, 8, 0.7);
 }
 
 .npc-scene-unit small {
@@ -9012,9 +8275,9 @@ button.danger {
 
 .npc-scene-dialogue {
   border: 1px solid rgba(245, 208, 142, 0.24);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 8px;
-  background: rgba(9, 21, 28, 0.72);
+  background: rgba(24, 16, 10, 0.72);
 }
 
 .npc-scene-dialogue h2 {
@@ -9045,7 +8308,7 @@ button.danger {
   left: 0;
   right: 0;
   height: 32px;
-  background: linear-gradient(to bottom, transparent, rgba(10, 20, 28, 0.92));
+  background: linear-gradient(to bottom, transparent, rgba(25, 16, 10, 0.92));
   pointer-events: none;
   z-index: 1;
 }
@@ -9097,31 +8360,11 @@ button.danger {
   display: none;
 }
 
-.equipment-grid {
-  display: grid;
-  gap: 8px;
-}
 
-.equip-slot {
-  border: 1px solid rgba(241, 197, 128, 0.25);
-  border-radius: 10px;
-  padding: 8px;
-}
-
-.equip-slot h3 {
-  margin: 0 0 6px;
-}
-
-.equip-item {
-  display: flex;
-  gap: 8px;
-}
-
-.equip-item img,
 .item-icon {
   width: 28px;
   height: 28px;
-  border-radius: 6px;
+  border-radius: 0;
   object-fit: cover;
   image-rendering: pixelated;
   border: 1px solid rgba(255, 203, 131, 0.35);
@@ -9131,9 +8374,9 @@ button.danger {
   display: flex;
   gap: 8px;
   border: 1px solid rgba(241, 197, 128, 0.2);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 6px;
-  background: rgba(10, 18, 26, 0.5);
+  background: rgba(23, 15, 10, 0.5);
 }
 
 .item-main p {
@@ -9160,7 +8403,7 @@ button.danger {
 
 .shrine-gains { list-style: none; padding: 0; margin: 8px 0 14px; display: flex; flex-direction: column; gap: 4px; color: #bde7ff; font-weight: 600; }
 .hub-equip-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.hub-detail-btn { font-size: 0.85rem; font-weight: 600; padding: 8px 14px; min-height: 38px; border-radius: 8px; border: 1px solid rgba(255, 217, 156, 0.35); background: rgba(255, 217, 156, 0.08); color: #ffd99c; cursor: pointer; }
+.hub-detail-btn { font-size: 0.85rem; font-weight: 600; padding: 8px 14px; min-height: 38px; border-radius: 0; border: 1px solid rgba(255, 217, 156, 0.35); background: rgba(255, 217, 156, 0.08); color: #ffd99c; cursor: pointer; }
 .hub-detail-btn:hover { background: rgba(255, 217, 156, 0.16); }
 .hub-unequip-btn { border-color: rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.08); color: #ffb4a3; }
 img[data-rarity="legendary"] {
@@ -9179,8 +8422,8 @@ img[data-rarity="mythic"] {
   0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 110, 200, 0.12)) drop-shadow(0 0 3px rgba(255, 60, 170, 0.08)); }
   50% { filter: drop-shadow(0 0 4px rgba(255, 150, 220, 1)) drop-shadow(0 0 11px rgba(255, 60, 170, 0.95)); }
 }
-.equip-item-clickable, .hub-card-clickable { cursor: pointer; }
-.tuto-coach { position: fixed; z-index: 9500; width: min(360px, calc(100vw - 16px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 12px; background: linear-gradient(165deg, #241409, #150c06); border: 1px solid rgba(224, 166, 64, 0.7); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.7); color: #f3e6d6; }
+.hub-card-clickable { cursor: pointer; }
+.tuto-coach { position: fixed; z-index: 9500; width: min(360px, calc(100vw - 16px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 0; background: linear-gradient(165deg, #241409, #150c06); border: 1px solid rgba(224, 166, 64, 0.7); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.7); color: #f3e6d6; }
 .tuto-coach-arrow { position: absolute; left: var(--arrow-x); width: 16px; height: 16px; background: #241409; border: 1px solid rgba(224, 166, 64, 0.7); transform: translateX(-50%) rotate(45deg); }
 .tuto-coach.placement-below .tuto-coach-arrow { top: -9px; border-right: none; border-bottom: none; }
 .tuto-coach.placement-above .tuto-coach-arrow { bottom: -9px; border-left: none; border-top: none; background: #150c06; }
@@ -9192,13 +8435,7 @@ img[data-rarity="mythic"] {
 @keyframes tuto-highlight-pulse { 0%, 100% { outline-color: rgba(255, 212, 92, 0.55); } 50% { outline-color: #ffd45c; } }
 
 
-
-
-
-
-
-
-.ap-panel { margin-top: 8px; display: flex; box-sizing: border-box; width: 100%; align-items: center; justify-content: center; gap: 8px; padding: 7px 10px; border-radius: 12px; background: rgba(10, 30, 48, 0.75); border: 1px solid rgba(110, 200, 255, 0.45); }
+.ap-panel { margin-top: 8px; display: flex; box-sizing: border-box; width: 100%; align-items: center; justify-content: center; gap: 8px; padding: 7px 10px; border-radius: 0; background: rgba(38, 24, 15, 0.75); border: 1px solid rgba(110, 200, 255, 0.45); }
 .ap-panel.enemy { background: rgba(48, 28, 12, 0.75); border-color: rgba(255, 190, 100, 0.5); }
 .ap-pips { display: flex; flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: center; gap: 9px; padding: 3px 0; }
 .ap-pip { width: 15px; height: 15px; border-radius: 50%; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.18); transition: background 0.2s, box-shadow 0.2s; }
@@ -9212,7 +8449,7 @@ img[data-rarity="mythic"] {
   .hub-inv-actions { flex: 1 1 100%; }
   .hub-inv-actions .hub-action-btn { flex: 1 1 auto; padding: 9px 12px; }
 }
-.boss-charge-warning { margin: 4px 0 0; padding: 4px 8px; border-radius: 6px; background: rgba(255, 90, 60, 0.16); border: 1px solid rgba(255, 110, 80, 0.5); color: #ffb4a3; font-size: 0.78rem; animation: boss-charge-pulse 1s ease-in-out infinite; }
+.boss-charge-warning { margin: 4px 0 0; padding: 4px 8px; border-radius: 0; background: rgba(255, 90, 60, 0.16); border: 1px solid rgba(255, 110, 80, 0.5); color: #ffb4a3; font-size: 0.78rem; animation: boss-charge-pulse 1s ease-in-out infinite; }
 @keyframes boss-charge-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
 
 .idm-overlay {
@@ -9232,7 +8469,7 @@ img[data-rarity="mythic"] {
   max-height: calc(100vh - 32px);
   overflow-y: auto;
   padding: 20px 18px 18px;
-  border-radius: 14px;
+  border-radius: 0;
   background: linear-gradient(165deg, #241409 0%, #150c06 100%);
   border: 1px solid rgba(214, 140, 60, 0.55);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 200, 140, 0.12);
@@ -9291,7 +8528,7 @@ img[data-rarity="mythic"] {
   height: 60px;
   display: grid;
   place-items: center;
-  border-radius: 12px;
+  border-radius: 0;
   border: 2px solid;
   background: rgba(255, 255, 255, 0.04);
 }
@@ -9318,7 +8555,7 @@ img[data-rarity="mythic"] {
   align-items: center;
   gap: 2px;
   padding: 8px;
-  border-radius: 10px;
+  border-radius: 0;
   background: rgba(255, 190, 120, 0.07);
 }
 .idm-stat strong { font-size: 1.3rem; }
@@ -9329,10 +8566,10 @@ img[data-rarity="mythic"] {
 .idm-empty { margin: 0; font-size: 0.82rem; color: #7d8799; }
 .idm-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: #bde7ff; }
 .idm-list-muted { color: #8fa6b8; font-size: 0.8rem; }
-.idm-compare-section { padding: 12px; border-radius: 12px; background: rgba(255, 170, 80, 0.1); border: 1px solid rgba(255, 170, 80, 0.4); gap: 8px; }
+.idm-compare-section { padding: 12px; border-radius: 0; background: rgba(255, 170, 80, 0.1); border: 1px solid rgba(255, 170, 80, 0.4); gap: 8px; }
 .idm-compare-section h3 { color: #ffcf9a; font-size: 0.78rem; }
 .idm-compare { display: flex; flex-direction: column; gap: 8px; }
-.idm-compare-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(0, 0, 0, 0.3); border-left: 5px solid #8a7a6a; }
+.idm-compare-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 0; background: rgba(0, 0, 0, 0.3); border-left: 5px solid #8a7a6a; }
 .idm-compare-row.delta-up { border-left-color: #4fdc86; background: rgba(60, 200, 110, 0.14); }
 .idm-compare-row.delta-down { border-left-color: #ff6a5a; background: rgba(255, 90, 70, 0.14); }
 .idm-compare-label { font-size: 0.95rem; font-weight: 800; letter-spacing: 0.08em; color: #ffd9b0; }
@@ -9345,7 +8582,7 @@ img[data-rarity="mythic"] {
 .idm-compare-row.delta-flat .idm-delta { color: #c9b49a; }
 .idm-bonus-title { margin: 6px 0 0; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #ffcf9a; }
 .idm-bonus-compare { display: flex; flex-direction: column; gap: 4px; }
-.idm-bonus-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 8px; background: rgba(0, 0, 0, 0.22); border-left: 3px solid #8a7a6a; font-size: 0.82rem; }
+.idm-bonus-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 0; background: rgba(0, 0, 0, 0.22); border-left: 3px solid #8a7a6a; font-size: 0.82rem; }
 .idm-bonus-row.delta-up { border-left-color: #4fdc86; }
 .idm-bonus-row.delta-down { border-left-color: #ff6a5a; }
 .idm-bonus-label { color: #e6d2ba; }
@@ -9355,7 +8592,7 @@ img[data-rarity="mythic"] {
 .idm-bonus-row.delta-up .idm-bonus-delta { color: #6dffa0; }
 .idm-bonus-row.delta-down .idm-bonus-delta { color: #ff8a7a; }
 .idm-bonus-row.delta-flat .idm-bonus-delta { color: #c9b49a; }
-.idm-unequip { padding: 10px; border-radius: 10px; border: 1px solid rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.1); color: #ffb4a3; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+.idm-unequip { padding: 10px; border-radius: 0; border: 1px solid rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.1); color: #ffb4a3; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
 .item-quality-row {
   display: flex;
   align-items: center;
@@ -9379,9 +8616,9 @@ img[data-rarity="mythic"] {
 .item-compare-tooltip {
   width: min(304px, 84vw);
   border: 1px solid rgba(241, 199, 132, 0.5);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 8px;
-  background: linear-gradient(145deg, rgba(7, 20, 28, 0.96), rgba(26, 38, 55, 0.96));
+  background: linear-gradient(145deg, rgba(23, 15, 9, 0.96), rgba(49, 35, 26, 0.96));
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 }
 
@@ -9436,21 +8673,6 @@ img[data-rarity="mythic"] {
   color: #d2d8de;
 }
 
-.short-log {
-  margin-top: 12px;
-  border: 1px solid rgba(241, 197, 128, 0.2);
-  border-radius: 10px;
-  padding: 8px;
-  max-height: 220px;
-  overflow: auto;
-  background: rgba(8, 16, 22, 0.7);
-}
-
-.exit-buttons {
-  margin-top: 10px;
-  display: grid;
-  gap: 6px;
-}
 
 .overlay-combat,
 .overlay-meta,
@@ -9462,12 +8684,12 @@ img[data-rarity="mythic"] {
 }
 
 .overlay-combat {
-  background: rgba(1, 5, 10, 0.78);
+  background: rgba(7, 5, 3, 0.78);
   z-index: 160;
   transition: background 0.6s ease;
 }
 .overlay-combat[data-actor="player"] {
-  background: rgba(3, 8, 18, 0.92);
+  background: rgba(14, 9, 6, 0.92);
 }
 .overlay-combat[data-actor="enemy"] {
   background: rgba(30, 4, 4, 0.88);
@@ -9476,7 +8698,7 @@ img[data-rarity="mythic"] {
 .tuto-tip-bubble {
   background: rgba(255, 220, 100, 0.1);
   border: 1px solid rgba(255, 220, 100, 0.35);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 6px 10px;
   font-size: 0.78rem;
   color: #ffd166;
@@ -9505,7 +8727,7 @@ img[data-rarity="mythic"] {
   width: 72px;
   height: 72px;
   border: 1px solid rgba(247, 204, 133, 0.3);
-  border-radius: 8px;
+  border-radius: 0;
   background: rgba(0, 0, 0, 0.3);
 }
 .tuto-welcome-content {
@@ -9588,9 +8810,9 @@ img[data-rarity="mythic"] {
   bottom: 72px;
   right: 16px;
   max-width: 270px;
-  background: rgba(6, 16, 26, 0.96);
+  background: rgba(21, 13, 8, 0.96);
   border: 1px solid rgba(255, 220, 100, 0.38);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 10px 12px;
   z-index: 60;
   display: flex;
@@ -9670,7 +8892,7 @@ img[data-rarity="mythic"] {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  background: rgba(0, 2, 6, 0.85);
+  background: rgba(4, 3, 2, 0.85);
 }
 
 .combat-intro-modal {
@@ -9679,9 +8901,9 @@ img[data-rarity="mythic"] {
   align-items: center;
   gap: 20px;
   padding: 28px 36px;
-  border-radius: 16px;
+  border-radius: 0;
   border: 2px solid rgba(252, 208, 135, 0.5);
-  background: linear-gradient(165deg, rgba(12, 28, 38, 0.97), rgba(35, 18, 12, 0.95));
+  background: linear-gradient(165deg, rgba(33, 21, 13, 0.97), rgba(35, 18, 12, 0.95));
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.4), 0 24px 48px rgba(0, 0, 0, 0.6);
   cursor: pointer;
   animation: combat-intro-modal-in 0.4s ease-out;
@@ -9750,15 +8972,15 @@ img[data-rarity="mythic"] {
   min-height: 92vh;
   max-height: 92vh;
   overflow: auto;
-  border-radius: 14px;
+  border-radius: 0;
   border: 1px solid rgba(252, 208, 135, 0.4);
-  background: linear-gradient(152deg, rgba(5, 18, 24, 0.98), rgba(48, 16, 10, 0.95));
+  background: linear-gradient(152deg, rgba(19, 12, 8, 0.98), rgba(48, 16, 10, 0.95));
   padding: 14px;
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55);
   transition: background 0.6s ease, border-color 0.6s ease;
 }
 .combat-modal.turn-player {
-  background: linear-gradient(152deg, rgba(4, 10, 20, 0.98), rgba(6, 14, 30, 0.97));
+  background: linear-gradient(152deg, rgba(16, 10, 6, 0.98), rgba(24, 15, 10, 0.97));
   border-color: rgba(40, 70, 130, 0.35);
 }
 .combat-modal.turn-enemy {
@@ -9775,9 +8997,9 @@ img[data-rarity="mythic"] {
   grid-template-columns: 1fr;
   gap: 12px;
   padding: 10px;
-  border-radius: 12px;
+  border-radius: 0;
   border: 1px solid rgba(240, 196, 122, 0.25);
-  background: rgba(8, 18, 24, 0.65);
+  background: rgba(21, 13, 8, 0.65);
 }
 
 .combat-head-main {
@@ -9829,9 +9051,9 @@ img[data-rarity="mythic"] {
 .combat-dialogue-panel,
 .combat-log-panel {
   border: 1px solid rgba(240, 198, 123, 0.24);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 10px;
-  background: rgba(8, 18, 24, 0.65);
+  background: rgba(21, 13, 8, 0.65);
 }
 
 .combat-scene-panel {
@@ -9968,7 +9190,7 @@ img[data-rarity="mythic"] {
   margin-top: 0;
   vertical-align: middle;
   padding: 1px 5px;
-  border-radius: 4px;
+  border-radius: 0;
   font-size: 0.65rem;
   font-weight: 700;
   background: rgba(180, 60, 40, 0.55);
@@ -10086,14 +9308,14 @@ img[data-rarity="mythic"] {
 
 .consumable-tab.active {
   border-color: rgba(250, 216, 138, 0.82);
-  background: linear-gradient(136deg, rgba(26, 106, 128, 0.92), rgba(26, 65, 94, 0.92));
+  background: linear-gradient(136deg, rgba(26, 106, 128, 0.92), rgba(79, 51, 32, 0.92));
 }
 
 
 .battle-stage {
   position: relative;
   min-height: 380px;
-  border-radius: 12px;
+  border-radius: 0;
   overflow: hidden;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -10112,7 +9334,7 @@ img[data-rarity="mythic"] {
   inset: 0;
   background:
     radial-gradient(circle at 50% 115%, rgba(255, 213, 139, 0.2), transparent 52%),
-    linear-gradient(180deg, rgba(8, 15, 20, 0.24), rgba(6, 12, 16, 0.74));
+    linear-gradient(180deg, rgba(18, 12, 8, 0.24), rgba(14, 9, 6, 0.74));
   z-index: 0;
 }
 
@@ -10131,7 +9353,7 @@ img[data-rarity="mythic"] {
   padding: 4px 11px;
   border-radius: 999px;
   border: 1px solid rgba(248, 211, 140, 0.34);
-  background: rgba(5, 13, 18, 0.66);
+  background: rgba(15, 10, 6, 0.66);
   font-size: 0.8rem;
   color: #f1deba;
 }
@@ -10179,9 +9401,9 @@ img[data-rarity="mythic"] {
   overflow: hidden;
   width: min(100%, 246px);
   border: 1px solid rgba(241, 199, 123, 0.32);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 8px;
-  background: rgba(6, 14, 19, 0.76);
+  background: rgba(16, 11, 7, 0.76);
 }
 
 .battle-unit.active .battle-unit-hud {
@@ -10210,7 +9432,7 @@ img[data-rarity="mythic"] {
   border-radius: 999px;
   overflow: hidden;
   border: 1px solid rgba(223, 194, 144, 0.34);
-  background: rgba(8, 12, 17, 0.85);
+  background: rgba(15, 11, 8, 0.85);
 }
 
 .battle-bar span {
@@ -10240,7 +9462,7 @@ img[data-rarity="mythic"] {
   font-size: 0.68rem;
   font-weight: 700;
   padding: 2px 6px;
-  border-radius: 8px;
+  border-radius: 0;
   letter-spacing: 0.02em;
 }
 
@@ -10720,9 +9942,9 @@ img[data-rarity="mythic"] {
 
 .harvest-result-modal {
   width: min(90vw, 340px);
-  border-radius: 12px;
+  border-radius: 0;
   border: 1px solid rgba(247, 204, 133, 0.38);
-  background: linear-gradient(150deg, rgba(13, 30, 38, 0.98), rgba(51, 20, 15, 0.96));
+  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
   padding: 16px;
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
 }
@@ -10758,7 +9980,7 @@ img[data-rarity="mythic"] {
   display: block;
   margin: 0 auto;
   padding: 6px 20px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 1px solid rgba(247, 204, 133, 0.5);
   background: rgba(60, 35, 20, 0.9);
   color: #e8d4a8;
@@ -10836,7 +10058,7 @@ img[data-rarity="mythic"] {
 
 .inventory-tab.active {
   border-color: rgba(252, 220, 150, 0.85);
-  background: linear-gradient(136deg, rgba(29, 96, 113, 0.92), rgba(31, 54, 74, 0.9));
+  background: linear-gradient(136deg, rgba(93, 60, 38, 0.92), rgba(65, 45, 31, 0.9));
 }
 
 .new-dot {
@@ -10941,7 +10163,7 @@ img[data-rarity="mythic"] {
   padding: 6px 10px;
   background: rgba(112,216,240,0.14);
   border: 1px solid rgba(112,216,240,0.4);
-  border-radius: 8px;
+  border-radius: 0;
   font-size: 0.82rem;
   color: #70d8f0;
   text-align: center;
@@ -10967,7 +10189,7 @@ img[data-rarity="mythic"] {
   border-radius: 999px;
   padding: 0.35rem 0.75rem;
   font-size: 0.9rem;
-  background: rgba(16, 35, 44, 0.6);
+  background: rgba(39, 25, 17, 0.6);
   color: rgba(255, 248, 235, 0.95);
 }
 
@@ -10993,8 +10215,8 @@ img[data-rarity="mythic"] {
   margin: 0;
   padding: 0.5rem 0.75rem;
   list-style: none;
-  border-radius: 8px;
-  background: rgba(12, 28, 36, 0.5);
+  border-radius: 0;
+  background: rgba(31, 20, 13, 0.5);
   border: 1px solid rgba(247, 204, 133, 0.2);
   display: flex;
   flex-direction: column;
@@ -11085,9 +10307,9 @@ img[data-rarity="mythic"] {
   width: min(95vw, 1200px);
   max-height: 90vh;
   overflow: auto;
-  background: linear-gradient(150deg, rgba(13, 30, 38, 0.98), rgba(51, 20, 15, 0.96));
+  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
   border: 1px solid rgba(247, 204, 133, 0.4);
-  border-radius: 12px;
+  border-radius: 0;
   color: rgba(240, 230, 218, 0.95);
 }
 
@@ -11131,7 +10353,7 @@ img[data-rarity="mythic"] {
   font-size: 1.1rem;
   line-height: 1;
   border-color: rgba(247, 204, 133, 0.45);
-  background: rgba(8, 18, 24, 0.72);
+  background: rgba(21, 13, 8, 0.72);
 }
 
 .passive-innate-line {
@@ -11152,15 +10374,6 @@ img[data-rarity="mythic"] {
   color: rgba(247, 204, 133, 0.92);
 }
 
-.passive-branch-picker select {
-  width: 100%;
-  border-radius: 8px;
-  border: 1px solid rgba(247, 204, 133, 0.36);
-  background: rgba(8, 18, 24, 0.92);
-  color: rgba(240, 230, 218, 0.96);
-  padding: 8px 10px;
-}
-
 .passive-branches {
   margin: 12px 0;
   display: grid;
@@ -11174,9 +10387,9 @@ img[data-rarity="mythic"] {
 
 .passive-branch {
   border: 1px solid rgba(247, 204, 133, 0.28);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 10px 12px;
-  background: rgba(13, 30, 38, 0.5);
+  background: rgba(33, 22, 14, 0.5);
 }
 
 .passive-branch-title,
@@ -11201,9 +10414,9 @@ img[data-rarity="mythic"] {
 
 .passive-node {
   border: 1px solid rgba(238, 198, 130, 0.35);
-  border-radius: 9px;
+  border-radius: 0;
   padding: 10px 12px;
-  background: rgba(11, 22, 29, 0.75);
+  background: rgba(25, 17, 11, 0.75);
   position: relative;
 }
 
@@ -11277,7 +10490,7 @@ img[data-rarity="mythic"] {
 
 .passive-node.major {
   border-color: rgba(255, 208, 122, 0.5);
-  background: linear-gradient(132deg, rgba(35, 60, 88, 0.78), rgba(70, 38, 17, 0.85));
+  background: linear-gradient(132deg, rgba(77, 52, 36, 0.78), rgba(70, 38, 17, 0.85));
 }
 
 /* Bouton Débloquer: pleine largeur, centré, espacé */
@@ -11290,7 +10503,7 @@ img[data-rarity="mythic"] {
   font-weight: 600;
   text-align: center;
   cursor: pointer;
-  border-radius: 6px;
+  border-radius: 0;
   border: 1px solid rgba(247, 204, 133, 0.5);
   background: rgba(247, 204, 133, 0.12);
   color: rgba(247, 204, 133, 1);
@@ -11382,9 +10595,9 @@ img[data-rarity="mythic"] {
   width: min(92vw, 780px);
   max-height: 90vh;
   overflow: auto;
-  background: linear-gradient(150deg, rgba(13, 30, 38, 0.98), rgba(51, 20, 15, 0.96));
+  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
   border: 1px solid rgba(247, 204, 133, 0.4);
-  border-radius: 12px;
+  border-radius: 0;
   color: rgba(240, 230, 218, 0.95);
 }
 
@@ -11417,7 +10630,7 @@ img[data-rarity="mythic"] {
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
+  border-radius: 0;
   border: 1px solid rgba(255, 255, 255, 0.14);
   background: rgba(255, 255, 255, 0.06);
   color: #c8b99a;
@@ -11517,9 +10730,9 @@ img[data-rarity="mythic"] {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  background: rgba(10, 16, 22, 0.82);
+  background: rgba(19, 14, 10, 0.82);
   border: 1px solid rgba(240, 198, 123, 0.35);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 8px 18px 9px;
   pointer-events: none;
   backdrop-filter: blur(4px);
@@ -11549,11 +10762,6 @@ img[data-rarity="mythic"] {
 }
 
 
-
-
-
-
-
 .skills-catalog {
   display: flex;
   flex-direction: column;
@@ -11562,9 +10770,9 @@ img[data-rarity="mythic"] {
 
 .skill-card {
   border: 1px solid rgba(238, 198, 130, 0.3);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 0.85rem 1rem;
-  background: rgba(11, 22, 29, 0.7);
+  background: rgba(25, 17, 11, 0.7);
   transition: border-color 0.2s, background 0.2s;
 }
 
@@ -11589,7 +10797,7 @@ img[data-rarity="mythic"] {
 .skill-badge {
   font-size: 0.72rem;
   padding: 0.2rem 0.5rem;
-  border-radius: 6px;
+  border-radius: 0;
   font-weight: 600;
 }
 
@@ -11631,9 +10839,9 @@ img[data-rarity="mythic"] {
 
 .meta-modal li {
   border: 1px solid rgba(244, 203, 138, 0.22);
-  border-radius: 8px;
+  border-radius: 0;
   padding: 8px;
-  background: rgba(11, 20, 27, 0.56);
+  background: rgba(24, 16, 11, 0.56);
 }
 
 .riddle-options {
@@ -11659,26 +10867,19 @@ img[data-rarity="mythic"] {
 }
 
 .overlay-end {
-  background: rgba(2, 5, 9, 0.72);
+  background: rgba(7, 5, 3, 0.72);
   z-index: 70;
 }
 
 .end-card {
   width: min(90vw, 430px);
   padding: 20px;
-  border-radius: 14px;
+  border-radius: 0;
   border: 1px solid rgba(255, 203, 126, 0.45);
-  background: linear-gradient(145deg, rgba(21, 37, 43, 0.95), rgba(58, 22, 15, 0.95));
+  background: linear-gradient(145deg, rgba(38, 28, 21, 0.95), rgba(58, 22, 15, 0.95));
   text-align: center;
 }
 
-.info-msg {
-  margin-top: 8px;
-  padding: 8px;
-  border-radius: 9px;
-  background: rgba(18, 83, 98, 0.35);
-  border: 1px solid rgba(127, 215, 238, 0.4);
-}
 
 @keyframes map-player-idle {
 
@@ -11705,51 +10906,7 @@ img[data-rarity="mythic"] {
 }
 
 @media (max-width: 1200px) {
-  .columns {
-    grid-template-columns: 1fr;
-  }
 
-
-  .hud {
-    grid-template-columns: 1fr;
-  }
-
-  .hud-actions {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
-  }
-
-  .hud-actions .hud-icon-btn,
-  .hud-actions .hud-btn-skills {
-    min-height: 52px;
-    padding: 12px 14px;
-    font-size: 1rem;
-    justify-content: flex-start;
-  }
-
-  .hud-actions .hud-icon-btn img {
-    width: 22px;
-    height: 22px;
-  }
-
-  .controls .control-btn {
-    min-height: 52px;
-    padding: 14px 18px;
-    font-size: 1.05rem;
-  }
-
-  .move-buttons {
-    max-width: 240px;
-    margin: 14px auto 0;
-    gap: 8px;
-  }
-
-  .move-btn {
-    min-width: 64px;
-    min-height: 64px;
-    font-size: 2rem;
-  }
 
   .characteristics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -11788,10 +10945,6 @@ img[data-rarity="mythic"] {
     gap: 4px;
   }
 
-  .passive-branch-picker select {
-    padding: 5px 8px;
-    font-size: 0.82rem;
-  }
 
   .passive-branches {
     margin: 8px 0;
@@ -11880,7 +11033,7 @@ img[data-rarity="mythic"] {
 
   .combat-modal-head {
     padding: 6px 8px;
-    border-radius: 8px;
+    border-radius: 0;
   }
 
   .combat-head-main {
@@ -11997,7 +11150,6 @@ img[data-rarity="mythic"] {
     align-content: center;
   }
 
-  .mobile-menu-attack   { grid-area: attack; }
   .mobile-menu-skills   { grid-area: skills; }
   .mobile-menu-inventory { grid-area: inventory; }
   .mobile-menu-endturn  { grid-area: endturn; }
@@ -12013,7 +11165,7 @@ img[data-rarity="mythic"] {
     padding: 12px 8px;
     font-size: 0.92rem;
     font-weight: 600;
-    border-radius: 10px;
+    border-radius: 0;
     width: 100%;
     line-height: 1.2;
   }
@@ -12054,8 +11206,8 @@ img[data-rarity="mythic"] {
     flex-shrink: 0;
     width: fit-content;
     padding: 8px 18px;
-    border-radius: 8px;
-    background: rgba(30, 50, 80, 0.55);
+    border-radius: 0;
+    background: rgba(70, 47, 31, 0.55);
     border: 1px solid rgba(100, 150, 220, 0.45);
     color: #90bfff;
     font-size: 1.1rem;
@@ -12121,7 +11273,7 @@ img[data-rarity="mythic"] {
     flex-shrink: 0;
     font-size: 0.9rem;
     font-weight: 600;
-    border-radius: 10px;
+    border-radius: 0;
   }
 
   /* --- Sous-panneau : Actions --- */
@@ -12161,7 +11313,7 @@ img[data-rarity="mythic"] {
     min-height: 62px;
     font-size: 0.95rem;
     font-weight: 600;
-    border-radius: 10px;
+    border-radius: 0;
     width: 100%;
   }
   .combat-actions-panel[data-mobile-panel="actions"] .panel-title {
@@ -12200,10 +11352,10 @@ img[data-rarity="mythic"] {
     left: 0;
     right: 0;
     height: 52px;
-    background: linear-gradient(to bottom, transparent, rgba(10, 18, 26, 0.92));
+    background: linear-gradient(to bottom, transparent, rgba(23, 15, 10, 0.92));
     pointer-events: none;
     z-index: 2;
-    border-radius: 0 0 8px 8px;
+    border-radius: 0;
   }
   .combat-actions-panel[data-mobile-panel="inventory"] .panel-title {
     display: none;
@@ -12250,7 +11402,7 @@ img[data-rarity="mythic"] {
     padding: 8px 10px;
     gap: 8px;
     flex-shrink: 0;
-    border-radius: 8px;
+    border-radius: 0;
   }
   .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid-icon {
     width: 24px;
@@ -12282,7 +11434,7 @@ img[data-rarity="mythic"] {
     align-items: end;
     gap: 5px;
     padding: 6px;
-    border-radius: 8px;
+    border-radius: 0;
   }
 
   .battle-scene-topline {
@@ -12299,7 +11451,7 @@ img[data-rarity="mythic"] {
     width: 100%;
     max-width: 178px;
     padding: 5px;
-    border-radius: 7px;
+    border-radius: 0;
   }
 
   .battle-unit-hud strong {
@@ -12356,156 +11508,12 @@ img[data-rarity="mythic"] {
     padding-bottom: 4px;
   }
 
-  .legend {
-    grid-template-columns: 1fr;
-  }
 
   /* Mobile layout restructure */
   .layout {
     padding: 10px 10px 90px;
   }
 
-  .hud {
-    display: none;
-  }
-
-  .desktop-columns {
-    display: none;
-  }
-
-  .mobile-map-section {
-    display: block;
-    margin: 0;
-    padding: 0 8px;
-    width: 100vw;
-    margin-left: calc(50% - 50vw);
-    padding-top: 44px;
-    box-sizing: border-box;
-  }
-
-  .world-card-mobile {
-    margin: 0;
-    padding: 0;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .world-card-mobile {
-    margin: 0 0 70px;
-    padding: 0;
-    border: none;
-    background: transparent;
-    box-shadow: none;
-    overflow: hidden;
-    width: 100%;
-  }
-
-  .world-card-mobile .map-grid-shell {
-    margin: 0;
-    border: none;
-    border-radius: 0;
-    background: linear-gradient(145deg, rgba(7, 15, 20, 0.98), rgba(18, 10, 8, 0.98));
-    padding-bottom: 0;
-    margin-bottom: 10px;
-    overflow: hidden;
-    width: 100%;
-    max-width: 100%;
-  }
-
-  .world-card-mobile .map-grid {
-    min-width: 0;
-    width: 100%;
-    max-width: 100%;
-    box-sizing: border-box;
-    grid-template-columns: repeat(var(--grid-cols), minmax(0, 1fr)) !important;
-    padding: 6px;
-  }
-
-  .world-card-mobile .tile-btn {
-    min-width: 0;
-    min-height: 0;
-    width: 100%;
-    height: auto;
-    aspect-ratio: 1;
-    box-sizing: border-box;
-  }
-
-  .mobile-control-panel {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    width: 100%;
-    gap: 4px;
-    margin: 0;
-    padding: 16px 8px 4px;
-    position: relative;
-  }
-
-  .mobile-interact-btn {
-    grid-column: 2 / 3;
-    grid-row: 2 / 3;
-    width: 72px;
-    height: 72px;
-    min-width: 72px;
-    min-height: 72px;
-    border-radius: 50%;
-    border: 1px solid rgba(252, 208, 135, 0.55);
-    background: linear-gradient(135deg, rgba(39, 92, 104, 0.9), rgba(30, 43, 61, 0.95));
-    color: #f7efda;
-    font-size: 1.2rem;
-    font-weight: 700;
-    display: grid;
-    place-items: center;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    cursor: pointer;
-  }
-
-  .mobile-menu-toggle {
-    position: fixed;
-    bottom: 10px;
-    right: 10px;
-    z-index: 24;
-    width: 52px;
-    height: 52px;
-    border-radius: 50%;
-    background: rgba(10, 22, 30, 0.95);
-    border: 1px solid rgba(252, 208, 135, 0.4);
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    padding: 0;
-  }
-
-  .mobile-menu-toggle-icon {
-    font-size: 1.3rem;
-    color: #f3d98a;
-    line-height: 1;
-  }
-
-  .mobile-toggle-badge {
-    top: 4px;
-    right: 4px;
-  }
-
-  .mobile-action-bar {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    width: 100%;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    padding: 10px 12px 18px;
-    padding-right: 72px;
-    gap: 4px;
-    overflow: visible;
-    border-radius: 20px 20px 0 0;
-    border-top: 1px solid rgba(252, 208, 135, 0.25);
-    box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.45);
-  }
 
   /* Transition slide depuis le bas */
   .bar-slide-enter-active {
@@ -12522,250 +11530,12 @@ img[data-rarity="mythic"] {
     opacity: 0;
   }
 
-  .controls {
-    display: none;
-  }
 
-  .legend,
-  .legend-keys,
-  .legend-keys-modals,
-  .quick-status {
-    display: none;
-  }
-
-  .move-buttons-mobile {
-    display: grid;
-    position: relative;
-    z-index: 3;
-    width: max-content;
-    grid-template-columns: repeat(3, 72px);
-    grid-template-rows: repeat(3, 72px);
-    gap: 10px;
-    padding: 0;
-    margin: 0;
-    justify-items: center;
-  }
-
-  .move-buttons-mobile .move-up {
-    grid-column: 2 / 3;
-    grid-row: 1 / 2;
-  }
-
-  .move-buttons-mobile .move-left {
-    grid-column: 1 / 2;
-    grid-row: 2 / 3;
-  }
-
-  .move-buttons-mobile .move-right {
-    grid-column: 3 / 4;
-    grid-row: 2 / 3;
-  }
-
-  .move-buttons-mobile .move-down {
-    grid-column: 2 / 3;
-    grid-row: 3 / 4;
-  }
-
-  .move-buttons-mobile .move-btn {
-    width: 72px;
-    height: 72px;
-    min-width: 72px;
-    min-height: 72px;
-    font-size: 1.55rem;
-    border-radius: 12px;
-    padding: 0;
-  }
-
-  .mobile-materials {
-    width: 320px;
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 3px 12px;
-    padding: 8px 6px 4px;
-    border-top: 1px solid rgba(255, 255, 255, 0.07);
-    margin-top: 4px;
-  }
-
-  .mobile-material-row {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-
-  .mobile-material-label {
-    flex: 1;
-    font-size: 0.68rem;
-    color: #aaa;
-  }
-
-  .mobile-material-qty {
-    font-size: 0.72rem;
-    font-weight: 700;
-    color: #e8d48b;
-    min-width: 18px;
-    text-align: right;
-  }
 }
 
-/* ── Mobile top bar (Quitter / Abandonner) ── */
-.mobile-top-bar {
-  display: none;
-}
 
 @media (max-width: 900px) {
-  .mobile-top-bar {
-    display: flex;
-    position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    z-index: 24;
-    padding: 6px 10px;
-    gap: 8px;
-    background: rgba(4, 10, 16, 0.93);
-    border-bottom: 1px solid rgba(252, 208, 135, 0.18);
-    justify-content: space-between;
-    align-items: center;
-    height: 44px;
-    box-sizing: border-box;
-  }
 
-  .mobile-hud-stats {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px 14px;
-    flex-shrink: 1;
-    min-width: 0;
-  }
-
-  .mobile-hud-stat {
-    display: flex;
-    align-items: center;
-    gap: 3px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    color: #e8dcc8;
-    white-space: nowrap;
-  }
-
-  .mobile-hud-icon {
-    width: 14px;
-    height: 14px;
-    object-fit: contain;
-    flex-shrink: 0;
-  }
-
-  .mobile-top-bar-actions {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-shrink: 0;
-  }
-
-  .mobile-top-bar-btn {
-    padding: 4px 14px;
-    border-radius: 8px;
-    font-size: 0.72rem;
-    font-weight: 600;
-    border: 1px solid rgba(252, 208, 135, 0.3);
-    background: rgba(25, 50, 65, 0.85);
-    color: #e8dcc8;
-    cursor: pointer;
-  }
-
-  .mobile-top-bar-btn.danger {
-    background: linear-gradient(130deg, #6d241e, #8d3429);
-    border-color: rgba(200, 80, 60, 0.5);
-    color: #ffd5cc;
-  }
-}
-
-/* ── Mobile badge ── */
-.mobile-badge {
-  position: absolute;
-  top: 3px;
-  right: 3px;
-  background: #e04a1f;
-  color: #fff;
-  font-size: 0.55rem;
-  font-weight: 700;
-  border-radius: 8px;
-  padding: 1px 4px;
-  line-height: 1.2;
-  pointer-events: none;
-  animation: new-badge-blink 1.2s ease-in-out infinite;
-}
-
-.mobile-quick-btn {
-  position: relative;
-}
-
-/* ── Mobile equipment modal ── */
-.mobile-equipment-modal-overlay {
-  display: none;
-}
-
-@media (max-width: 900px) {
-  .mobile-equipment-modal-overlay {
-    display: flex;
-    position: fixed;
-    inset: 0;
-    z-index: 40;
-    background: rgba(0, 0, 0, 0.72);
-    align-items: center;
-    justify-content: center;
-    padding: 16px;
-  }
-
-  .mobile-equipment-modal {
-    width: 100%;
-    max-width: 480px;
-    max-height: 80vh;
-    overflow-y: auto;
-    background: rgba(5, 13, 20, 0.97);
-    border: 1px solid rgba(252, 208, 135, 0.28);
-    border-radius: 18px;
-    padding: 16px 16px 20px;
-    box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
-  }
-
-  .mobile-equip-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    margin-bottom: 12px;
-  }
-
-  .mobile-equip-header h2 {
-    margin: 0;
-    font-size: 1rem;
-    color: #f3d98a;
-  }
-
-  .mobile-equip-header .modal-close-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 32px;
-    width: 32px;
-    height: 32px;
-    padding: 0;
-    margin: 0;
-    border-radius: 8px;
-    font-size: 0.9rem;
-    background: rgba(255, 255, 255, 0.07);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    color: #c8b99a;
-    cursor: pointer;
-  }
-
-  .equip-empty {
-    font-size: 0.75rem;
-    color: #8a7f6e;
-    font-style: italic;
-    margin: 4px 0 0;
-  }
 
   .meta-modal {
     width: min(calc(100vw - 32px), 700px);
@@ -12783,7 +11553,7 @@ img[data-rarity="mythic"] {
   align-items: center;
   gap: 8px;
   padding: 20px 28px;
-  border-radius: 12px;
+  border-radius: 0;
   text-align: center;
   pointer-events: none;
   min-width: 240px;
@@ -12911,7 +11681,7 @@ img[data-rarity="mythic"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: 0;
   border: 2px solid currentColor;
   background: rgba(0,0,0,0.3);
 }
@@ -12972,7 +11742,7 @@ img[data-rarity="mythic"] {
 .merchant-item-icon {
   width: 36px;
   height: 36px;
-  border-radius: 6px;
+  border-radius: 0;
   object-fit: cover;
   image-rendering: pixelated;
   border: 1px solid rgba(255, 203, 131, 0.35);
@@ -12986,8 +11756,8 @@ img[data-rarity="mythic"] {
   bottom: 90px;
   left: 50%;
   transform: translateX(-50%);
-  background: rgba(14, 10, 24, 0.94);
-  border-radius: 10px;
+  background: rgba(21, 15, 10, 0.94);
+  border-radius: 0;
   padding: 12px 16px;
   display: flex;
   align-items: center;
@@ -13045,7 +11815,7 @@ img[data-rarity="mythic"] {
   gap: 12px;
   padding: 10px 12px;
   background: rgba(255,255,255,0.04);
-  border-radius: 8px;
+  border-radius: 0;
   border: 1px solid #3a3020;
 }
 .merchant-item-sold {
@@ -13079,7 +11849,7 @@ img[data-rarity="mythic"] {
   font-size: 0.82rem;
   background: rgba(90, 70, 20, 0.7);
   border: 1px solid #7a6030;
-  border-radius: 6px;
+  border-radius: 0;
   color: #f0d890;
   cursor: pointer;
   white-space: nowrap;
@@ -13121,7 +11891,7 @@ img[data-rarity="mythic"] {
   row-gap: 2px;
   align-items: center;
   padding: 14px 16px;
-  border-radius: 10px;
+  border-radius: 0;
   border: 1px solid rgba(255,217,156,0.22);
   background: rgba(255,255,255,0.04);
   cursor: pointer;
@@ -13190,7 +11960,7 @@ img[data-rarity="mythic"] {
   background: linear-gradient(135deg, #8b5e14, #d4a020);
   color: #1a0e00;
   border: 1px solid rgba(255,217,156,0.5);
-  border-radius: 10px;
+  border-radius: 0;
   font-size: 0.95rem;
   font-weight: 700;
   cursor: pointer;
@@ -13211,7 +11981,7 @@ img[data-rarity="mythic"] {
   background: transparent;
   color: rgba(255,217,156,0.5);
   border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 8px;
+  border-radius: 0;
   cursor: pointer;
   font-size: 0.88rem;
   font-weight: 600;
@@ -13220,7 +11990,7 @@ img[data-rarity="mythic"] {
 }
 .hub-tab-btn:hover { background: rgba(255,217,156,0.08); color: #fcd596; }
 .hub-tab-btn.active {
-  background: linear-gradient(140deg, rgba(11,24,30,0.9), rgba(53,28,10,0.85));
+  background: linear-gradient(140deg, rgba(26, 17, 11,0.9), rgba(53,28,10,0.85));
   color: #fcd596;
   border-color: rgba(255,217,156,0.42);
 }
@@ -13252,7 +12022,7 @@ img[data-rarity="mythic"] {
   padding: 3px 10px;
   background: rgba(255,217,156,0.08);
   border: 1px solid rgba(255,217,156,0.2);
-  border-radius: 20px;
+  border-radius: 0;
   font-size: 0.82rem;
   color: #e8dcc8;
 }
@@ -13260,7 +12030,7 @@ img[data-rarity="mythic"] {
 .hub-enhance-badge {
   background: #c89a20;
   color: #1a0e00;
-  border-radius: 4px;
+  border-radius: 0;
   padding: 1px 6px;
   font-size: 0.68rem;
   font-weight: 700;
@@ -13269,7 +12039,7 @@ img[data-rarity="mythic"] {
   background: rgba(112,216,240,0.18);
   color: #70d8f0;
   border: 1px solid rgba(112,216,240,0.4);
-  border-radius: 4px;
+  border-radius: 0;
   padding: 1px 6px;
   font-size: 0.68rem;
   font-weight: 700;
@@ -13285,7 +12055,7 @@ img[data-rarity="mythic"] {
   color: #fcd596;
   background: rgba(255,217,156,0.12);
   border: 1px solid rgba(255,217,156,0.3);
-  border-radius: 4px;
+  border-radius: 0;
   padding: 1px 6px;
 }
 
@@ -13306,8 +12076,8 @@ img[data-rarity="mythic"] {
   width: 56px;
   height: 72px;
   overflow: hidden;
-  border-radius: 6px;
-  background: rgba(8,18,25,0.9);
+  border-radius: 0;
+  background: rgba(22, 14, 9,0.9);
   flex-shrink: 0;
   image-rendering: pixelated;
 }
@@ -13354,7 +12124,7 @@ img[data-rarity="mythic"] {
 }
 .hub-vital-bar {
   height: 100%;
-  border-radius: 4px;
+  border-radius: 0;
   transition: width 0.3s;
 }
 .hub-bar-hp { background: linear-gradient(90deg, #c84040, #e05050); }
@@ -13453,7 +12223,7 @@ img[data-rarity="mythic"] {
   padding: 6px 14px;
   background: transparent;
   border: 1px solid rgba(255, 200, 120, 0.25);
-  border-radius: 6px;
+  border-radius: 0;
   color: rgba(255, 220, 160, 0.6);
   font-size: 0.82rem;
   cursor: pointer;
@@ -13607,7 +12377,7 @@ img[src$="anneau.png"] {
 .hub-craft-cost-pill {
   font-size: 0.75rem;
   padding: 2px 8px;
-  border-radius: 8px;
+  border-radius: 0;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -13634,7 +12404,7 @@ img[src$="anneau.png"] {
   padding: 7px 16px;
   background: linear-gradient(135deg, #5a3a10, #3a1e08);
   border: 1px solid rgba(252, 196, 95, 0.4);
-  border-radius: 6px;
+  border-radius: 0;
   color: #fcd596;
   font-size: 0.83rem;
   font-weight: 700;
@@ -13670,7 +12440,7 @@ img[src$="anneau.png"] {
 .hub-action-btn {
   padding: 5px 11px;
   border: 1px solid transparent;
-  border-radius: 7px;
+  border-radius: 0;
   font-size: 0.76rem;
   cursor: pointer;
   font-weight: 600;
@@ -13718,7 +12488,7 @@ img[src$="anneau.png"] {
   padding: 8px 10px;
   background: transparent;
   border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 8px;
+  border-radius: 0;
   cursor: pointer;
   font-size: 0.82rem;
   text-align: left;
@@ -13744,14 +12514,14 @@ img[src$="anneau.png"] {
   font-style: italic;
 }
 .hub-forge-item-header { display: flex; align-items: center; gap: 12px; }
-.hub-forge-detail-icon { width: 48px; height: 48px; object-fit: contain; border-radius: 6px; image-rendering: pixelated; }
+.hub-forge-detail-icon { width: 48px; height: 48px; object-fit: contain; border-radius: 0; image-rendering: pixelated; }
 .hub-forge-item-name { font-size: 1rem; font-weight: 700; }
 .hub-forge-item-rarity { font-size: 0.78rem; }
 .hub-forge-stats { display: flex; gap: 8px; flex-wrap: wrap; }
 .hub-forge-levels { display: flex; gap: 6px; flex-wrap: wrap; }
 .hub-forge-level-pip {
   padding: 4px 12px;
-  border-radius: 6px;
+  border-radius: 0;
   font-size: 0.78rem;
   font-weight: 700;
   background: rgba(255,255,255,0.04);
@@ -13766,7 +12536,7 @@ img[src$="anneau.png"] {
 }
 .hub-forge-cost-block {
   border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 10px;
+  border-radius: 0;
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
@@ -13787,7 +12557,7 @@ img[src$="anneau.png"] {
   font-size: 0.8rem;
   font-weight: 700;
   padding: 3px 10px;
-  border-radius: 5px;
+  border-radius: 0;
   display: inline-block;
   align-self: flex-start;
 }
@@ -13812,7 +12582,7 @@ img[src$="anneau.png"] {
   flex-wrap: wrap;
   padding: 6px 8px;
   border: 1px dashed rgba(255,217,156,0.25);
-  border-radius: 8px;
+  border-radius: 0;
 }
 .hub-socket-icon { width: 26px; height: 26px; object-fit: contain; }
 .hub-socket-label { font-weight: 700; color: #fcd596; font-size: 0.8rem; }
@@ -13822,7 +12592,7 @@ img[src$="anneau.png"] {
   background: rgba(0,0,0,0.35);
   color: #fcd596;
   border: 1px solid rgba(255,217,156,0.3);
-  border-radius: 6px;
+  border-radius: 0;
   padding: 3px 6px;
   font-size: 0.76rem;
 }
@@ -13858,7 +12628,7 @@ img[src$="anneau.png"] {
   gap: 6px;
   padding: 6px 8px;
   border: 1px solid rgba(255,217,156,0.25);
-  border-radius: 8px;
+  border-radius: 0;
   background: rgba(255,255,255,0.03);
   cursor: grab;
   max-width: 220px;
@@ -13883,7 +12653,7 @@ img[src$="anneau.png"] {
   background: linear-gradient(135deg, #5a2a08, #8b4a14);
   color: #fcd596;
   border: 1px solid rgba(255,180,60,0.35);
-  border-radius: 8px;
+  border-radius: 0;
   font-size: 0.9rem;
   font-weight: 700;
   cursor: pointer;
@@ -13898,7 +12668,7 @@ img[src$="anneau.png"] {
 
 .hub-forge-result {
   padding: 10px 14px;
-  border-radius: 8px;
+  border-radius: 0;
   font-size: 0.9rem;
   font-weight: 700;
   text-align: center;
@@ -13920,51 +12690,117 @@ img[src$="anneau.png"] {
   .hub-header { flex-direction: column; align-items: flex-start; }
 }
 
-/* ── Boutons de déplacement / interaction (design) ───────────────────────── */
-.move-btn {
-  position: relative;
-  font-size: 0 !important;
-  border-radius: 18px !important;
-  border: 1px solid rgba(240, 200, 130, 0.5) !important;
-  background: linear-gradient(160deg, #2b3d49 0%, #142029 100%) !important;
-  box-shadow: 0 4px 0 #0a1117, 0 8px 16px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16) !important;
-  transition: transform 0.08s, box-shadow 0.08s, border-color 0.15s !important;
+
+
+/* ═════════ v2 — habillage pixel-art des fenêtres héritées ═════════
+   (combat, intro de combat, passifs, hub : en attendant leur extraction) */
+.combat-modal,
+.combat-intro-modal,
+.passive-tree-modal {
+  border: calc(var(--px) * 8) solid transparent;
+  border-image: var(--img-panel-ornate) 12 fill / calc(var(--px) * 12) / 0 repeat;
+  background: none;
+  box-shadow: none;
 }
-.move-btn::before {
-  content: '';
-  width: 30px;
-  height: 30px;
-  background: center / contain no-repeat;
-  filter: drop-shadow(0 0 4px rgba(245, 220, 174, 0.45));
+
+.combat-modal {
+  padding: 4px 6px;
 }
-.move-btn.move-up::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5dcae' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='5,15 12,8 19,15'/></svg>"); }
-.move-btn.move-down::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5dcae' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='5,9 12,16 19,9'/></svg>"); }
-.move-btn.move-left::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5dcae' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='15,5 8,12 15,19'/></svg>"); }
-.move-btn.move-right::before { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23f5dcae' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'><polyline points='9,5 16,12 9,19'/></svg>"); }
-.move-btn:hover { border-color: rgba(255, 224, 160, 0.85) !important; transform: none !important; }
-.move-btn:active {
-  transform: translateY(3px) !important;
-  box-shadow: 0 1px 0 #0a1117, 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 2px 6px rgba(0, 0, 0, 0.4) !important;
+
+.combat-modal-head,
+.combat-log-panel,
+.passive-branch,
+.passive-node,
+.battle-unit-hud,
+.ap-panel {
+  border: calc(var(--px-ui) * 4) solid transparent;
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  background: none;
 }
-.mobile-interact-btn {
-  border: 2px solid #ffe2a0 !important;
-  background: radial-gradient(circle at 35% 28%, #ffe3a3 0%, #e0a640 55%, #a86a16 100%) !important;
-  color: #2a1706 !important;
-  font-weight: 800 !important;
-  font-size: 1.5rem !important;
-  text-shadow: 0 1px 0 rgba(255, 240, 200, 0.6);
-  box-shadow: 0 4px 0 #6d430c, 0 8px 18px rgba(0, 0, 0, 0.55), inset 0 2px 0 rgba(255, 255, 255, 0.35) !important;
-  transition: transform 0.08s, box-shadow 0.08s;
+
+.battle-unit.active .battle-unit-hud {
+  box-shadow: 0 0 0 var(--px-ui) var(--gold), 0 0 14px rgba(255, 190, 80, 0.45);
 }
-.mobile-interact-btn:active {
-  transform: translateY(3px);
-  box-shadow: 0 1px 0 #6d430c, 0 3px 8px rgba(0, 0, 0, 0.5), inset 0 2px 6px rgba(0, 0, 0, 0.3) !important;
+
+.battle-bar {
+  height: calc(var(--px-ui) * 6);
+  border: var(--px-ui) solid var(--wood-900);
+  border-radius: 0;
+  background: #120a06;
+  box-shadow: inset 0 var(--px-ui) 0 rgba(0, 0, 0, 0.6);
 }
-.torch-quick-btn {
-  border: 1px solid rgba(240, 200, 130, 0.55) !important;
-  background: linear-gradient(160deg, #2b3d49 0%, #142029 100%) !important;
-  box-shadow: 0 3px 0 #0a1117, 0 6px 14px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  transition: transform 0.08s, box-shadow 0.08s;
+
+.turn-pill {
+  border: 0;
+  border-radius: 0;
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 5);
+  background: var(--gold);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--wood-900),
+    inset var(--px-ui) var(--px-ui) 0 var(--gold-glint);
+  color: #3a1d08;
 }
-.torch-quick-btn:active:enabled { transform: translateY(2px); box-shadow: 0 1px 0 #0a1117, inset 0 2px 5px rgba(0, 0, 0, 0.4); }
+
+.overlay-combat[data-actor="enemy"] .turn-pill {
+  background: var(--danger);
+  box-shadow:
+    0 0 0 var(--px-ui) #2a0705,
+    inset var(--px-ui) var(--px-ui) 0 #f39a78;
+  color: #fff;
+}
+
+.passive-unlock-btn,
+.hub-tab-btn {
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5) calc(var(--px-ui) * 5);
+  border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  text-shadow: var(--shadow-text);
+}
+
+.passive-unlock-btn:enabled,
+.hub-tab-btn.active {
+  border-image-source: var(--img-btn-gold);
+  color: #3a1d08;
+  text-shadow: 0 var(--px-ui) 0 rgba(255, 240, 184, 0.55);
+}
+
+.passive-unlock-btn:active:enabled {
+  border-image-source: var(--img-btn-gold-down);
+  border-width: calc(var(--px-ui) * 5) calc(var(--px-ui) * 5) calc(var(--px-ui) * 3);
+}
+
+/* sceau de cire : bouton de fermeture des fenêtres héritées */
+.modal-x-btn,
+.modal-x-btn:hover,
+.passive-close-btn,
+.passive-close-btn:hover,
+.idm-close,
+.idm-close:hover,
+.harvest-result-close,
+.harvest-result-close:hover {
+  width: calc(var(--px-ui) * 16);
+  height: calc(var(--px-ui) * 16);
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--img-seal-close) center / 100% 100% no-repeat;
+  box-shadow: none;
+  color: transparent;
+  font-size: 0;
+  image-rendering: pixelated;
+  transition: rotate 160ms steps(4), filter 90ms steps(2);
+}
+
+.modal-x-btn:hover,
+.passive-close-btn:hover,
+.idm-close:hover,
+.harvest-result-close:hover {
+  filter: brightness(1.2);
+  rotate: 90deg;
+}
 </style>
