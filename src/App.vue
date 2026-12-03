@@ -16,6 +16,7 @@ import {
 } from './game/data'
 import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
 import ItemMeta from './components/ItemMeta.vue'
+import TitleScreen from './ui/screens/TitleScreen.vue'
 import {
   PASSIVE_RESET_RULES,
   acceptQuest,
@@ -174,8 +175,6 @@ let merchantArrivalAutoCloseTimer = null
 const portalConfirmModal = ref(null)
 const tutorialIntroModal = ref(false)
 const tutorialEndModal = ref(false)
-const tutorialWarnModal = ref(false)
-const newGameWarnModal = ref(false)
 const shrineBlessingModal = ref(null)
 const itemDetailModal = ref(null)
 const locationToast = ref('')
@@ -237,7 +236,6 @@ const difficultyOptions = Object.values(DIFFICULTY_CONFIG)
 const selectedClass = computed(() =>
   CLASS_DEFINITIONS.find((entry) => entry.id === creation.classId) ?? CLASS_DEFINITIONS[0],
 )
-const selectedClassInnate = computed(() => selectedClass.value?.innatePassive ?? null)
 const selectedClassSprite = computed(() => {
   const source = selectedClass.value?.portrait ?? ''
   return spriteSetForSource(source).idle || source
@@ -3535,14 +3533,6 @@ function showLocationToast(mapName) {
   locationToastTimer = setTimeout(() => { locationToast.value = '' }, 3500)
 }
 
-function handleStartNewGameClick() {
-  if (hasSave.value) {
-    newGameWarnModal.value = true
-  } else {
-    startNewGame()
-  }
-}
-
 function startNewGame() {
   run.value = createRun({
     name: creation.name,
@@ -5323,99 +5313,28 @@ onBeforeUnmount(() => {
       <h1>Chargement du moteur RPG...</h1>
     </section>
 
-    <section v-else-if="!run" class="menu-screen">
-      <header class="menu-header">
-        <h1>Chroniques du Voile Brise</h1>
-        <p>{{ MAIN_LORE }}</p>
-      </header>
-
-      <div v-if="dbError" class="db-error">{{ dbError }}</div>
-
-      <div class="menu-grid">
-        <article class="card setup-card">
-          <h2>Nouvelle Campagne</h2>
-          <label>
-            Nom du hero
-            <input v-model="creation.name" type="text" maxlength="24" />
-          </label>
-          <div class="class-picker-field">
-            <span>Classe</span>
-            <div class="class-picker">
-              <button v-for="entry in CLASS_DEFINITIONS" :key="entry.id" type="button" class="class-pick"
-                :class="{ active: creation.classId === entry.id }" @click="creation.classId = entry.id">
-                <img :src="`/assets/Icons/class_${entry.id}.svg`" alt="" class="class-pick-icon" />
-                <span class="class-pick-name">{{ entry.name }}</span>
-              </button>
-            </div>
-            <small class="class-pick-fantasy">{{ selectedClass.fantasy }}</small>
-          </div>
-          <label>
-            Difficulte
-            <select v-model="creation.difficulty">
-              <option v-for="entry in difficultyOptions" :key="entry.id" :value="entry.id">
-                {{ entry.label }}
-              </option>
-            </select>
-          </label>
-
-          <div class="class-preview">
-            <div class="animated-avatar class-preview-avatar">
-              <img class="animated-avatar-strip" :src="selectedClassSprite" alt="classe"
-                :style="animatedSpriteStripStyle(selectedClassSprite, 4, 1)" />
-            </div>
-            <div>
-              <strong>{{ selectedClass.name }}</strong>
-              <p>{{ selectedClass.intro }}</p>
-              <p v-if="selectedClassInnate" class="innate-passive">
-                Passif de base: <strong>{{ selectedClassInnate.name }}</strong> - {{ selectedClassInnate.description }}
-              </p>
-            </div>
-          </div>
-
-          <button class="primary" @click="handleStartNewGameClick">Lancer la campagne</button>
-          <button class="secondary" :disabled="!hasSave" @click="continueSavedGame">Continuer sauvegarde</button>
-          <button class="danger" :disabled="!hasSave" @click="abandonAndDeleteSave">Effacer sauvegarde</button>
-          <button class="tutorial-btn" @click="tutorialWarnModal = true">Jouer le tutoriel</button>
-          <p v-if="saveTimestamp" class="save-ts">Derniere sauvegarde: {{ saveTimestamp }}</p>
-        </article>
-
-        <div v-if="tutorialWarnModal" class="overlay-meta" @click="tutorialWarnModal = false">
-          <article class="meta-modal tutorial-warn-modal" @click.stop>
-            <h3>⚠ Attention</h3>
-            <p>Commencer le tutoriel <strong>effacera ta sauvegarde en cours</strong>. Cette action est irréversible.</p>
-            <div class="tutorial-warn-actions">
-              <button class="secondary" @click="tutorialWarnModal = false">Annuler</button>
-              <button class="danger" @click="tutorialWarnModal = false; startTutorial()">Lancer le tutoriel</button>
-            </div>
-          </article>
-        </div>
-
-        <div v-if="newGameWarnModal" class="overlay-meta" @click="newGameWarnModal = false">
-          <article class="meta-modal tutorial-warn-modal" @click.stop>
-            <h3>⚠ Attention</h3>
-            <p>Lancer une nouvelle campagne <strong>effacera ta sauvegarde en cours</strong>. Cette action est irréversible.</p>
-            <div class="tutorial-warn-actions">
-              <button class="secondary" @click="newGameWarnModal = false">Annuler</button>
-              <button class="danger" @click="newGameWarnModal = false; startNewGame()">Lancer la campagne</button>
-            </div>
-          </article>
-        </div>
-
-        <article class="card history-card">
-          <h2>Historique des Runs</h2>
-          <ul v-if="runHistory.length" class="history-list">
-            <li v-for="entry in runHistory" :key="`${entry.createdAt}-${entry.result}`">
-              <strong>{{ entry.result }}</strong>
-              <span>{{ entry.difficulty }} / {{ classDisplayName(entry.classId) }} / niv. {{ entry.level }}</span>
-              <small>{{ entry.createdAt }}</small>
-            </li>
-          </ul>
-          <p v-else>Aucun run archive pour le moment.</p>
-          <button class="secondary" @click="exportSqliteBase64">Copier export SQLite (base64)</button>
-          <p v-if="exportMessage" class="export-message">{{ exportMessage }}</p>
-        </article>
-      </div>
-    </section>
+    <TitleScreen
+      v-else-if="!run"
+      v-model:name="creation.name"
+      v-model:class-id="creation.classId"
+      v-model:difficulty="creation.difficulty"
+      :lore="MAIN_LORE"
+      :classes="CLASS_DEFINITIONS"
+      :difficulties="difficultyOptions"
+      :class-sprite="selectedClassSprite"
+      :sprite-style="animatedSpriteStripStyle"
+      :class-label="classDisplayName"
+      :has-save="hasSave"
+      :save-timestamp="saveTimestamp"
+      :run-history="runHistory"
+      :db-error="dbError"
+      :export-message="exportMessage"
+      @start="startNewGame"
+      @continue="continueSavedGame"
+      @erase="abandonAndDeleteSave"
+      @tutorial="startTutorial"
+      @export="exportSqliteBase64"
+    />
 
     <section v-else-if="isInHub" class="hub-screen">
       <!-- En-tête hub -->
@@ -7783,17 +7702,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-:global(body) {
-  margin: 0;
-  min-height: 100vh;
-  font-family: 'Palatino Linotype', 'Book Antiqua', Palatino, serif;
-  background:
-    radial-gradient(circle at 10% 12%, rgba(16, 93, 106, 0.22), transparent 34%),
-    radial-gradient(circle at 78% 18%, rgba(170, 72, 34, 0.2), transparent 36%),
-    linear-gradient(150deg, #070c11 5%, #10222b 52%, #2b1712 100%);
-  color: #f5f0dc;
-}
-
+/* Fond, typographie et couleurs de base : voir src/ui/theme (tokens.css, base.css). */
 .layout {
   min-height: 100vh;
   padding: 20px;
@@ -7802,72 +7711,24 @@ onBeforeUnmount(() => {
 }
 
 .loading-screen,
-.menu-screen,
 .game-screen {
   max-width: 1500px;
   margin: 0 auto;
 }
 
-.menu-header {
-  padding: 18px 20px;
-  border: 1px solid rgba(251, 205, 144, 0.34);
-  background: linear-gradient(130deg, rgba(23, 38, 45, 0.8), rgba(53, 24, 14, 0.8));
-  border-radius: 14px;
-  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.42);
-}
 
-.menu-header h1 {
-  margin: 0 0 10px;
-  font-size: 2rem;
-  letter-spacing: 0.07em;
-}
 
-.menu-grid {
-  margin-top: 14px;
-  display: grid;
-  grid-template-columns: 1.5fr 1fr;
-  gap: 14px;
-}
 
 .card {
-  border: 1px solid rgba(255, 217, 156, 0.22);
-  border-radius: 14px;
-  padding: 14px;
-  background: linear-gradient(140deg, rgba(11, 24, 30, 0.85), rgba(43, 20, 12, 0.76));
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
+  border: calc(var(--px) * 5) solid transparent;
+  border-image: var(--img-panel-wood) 8 fill / calc(var(--px) * 8) / 0 repeat;
+  padding: 8px 10px;
+  box-shadow: 0 calc(var(--px) * 2) 0 rgba(0, 0, 0, 0.4);
 }
 
-.setup-card label {
-  display: grid;
-  gap: 4px;
-  margin-bottom: 10px;
-}
 
-.setup-card>button {
-  display: block;
-  width: 100%;
-  padding: 11px 14px;
-  font-size: 0.95rem;
-  margin-top: 8px;
-}
 
-.setup-card input,
-.setup-card select {
-  width: 100%;
-  box-sizing: border-box;
-  border-radius: 8px;
-  border: 1px solid rgba(229, 205, 168, 0.4);
-  background: rgba(9, 19, 26, 0.9);
-  color: #f5f0dc;
-  padding: 8px;
-}
 
-.class-preview {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  margin: 10px 0;
-}
 
 .animated-avatar {
   border: 1px solid rgba(255, 203, 115, 0.45);
@@ -7883,36 +7744,33 @@ onBeforeUnmount(() => {
   image-rendering: pixelated;
 }
 
-.class-preview-avatar {
-  width: 66px;
-  height: 66px;
-}
-
-.class-preview-avatar .animated-avatar-strip {
-  width: 400%;
-}
 
 
-.innate-passive {
-  margin: 6px 0 0;
-  font-size: 0.84rem;
-  color: #ffe0a7;
-}
+
 
 button {
-  border: 1px solid rgba(252, 213, 150, 0.5);
-  border-radius: 9px;
+  border: 2px solid var(--wood-900);
+  border-radius: 2px;
   padding: 7px 10px;
-  background: rgba(19, 48, 56, 0.8);
-  color: #f4edd8;
+  background: var(--wood-500);
+  box-shadow:
+    inset 0 2px 0 var(--wood-400),
+    inset 0 -3px 0 var(--wood-700);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  font-weight: 600;
   cursor: pointer;
-  transition: transform 120ms ease, background 120ms ease;
+  transition: filter 90ms steps(2);
   touch-action: manipulation;
 }
 
 button:hover:enabled {
-  transform: translateY(-1px);
-  background: rgba(35, 69, 78, 0.95);
+  filter: brightness(1.18);
+}
+
+button:active:enabled {
+  filter: brightness(0.92);
 }
 
 button:disabled {
@@ -7920,17 +7778,38 @@ button:disabled {
   cursor: not-allowed;
 }
 
+button.primary,
+button.secondary,
+button.danger {
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5) calc(var(--px-ui) * 5);
+  border-image: var(--btn-img) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-weight: 700;
+  text-shadow: var(--shadow-text);
+}
+
+button.primary:active:enabled,
+button.secondary:active:enabled,
+button.danger:active:enabled {
+  border-image-source: var(--btn-img-down);
+  border-width: calc(var(--px-ui) * 5) calc(var(--px-ui) * 5) calc(var(--px-ui) * 3);
+}
+
 button.primary {
-  background: linear-gradient(130deg, #0a6f76, #164e75);
+  --btn-img: var(--img-btn-gold);
+  --btn-img-down: var(--img-btn-gold-down);
+  color: #3a1d08;
+  text-shadow: 0 var(--px-ui) 0 rgba(255, 240, 184, 0.55);
 }
 
 button.secondary {
-  background: linear-gradient(130deg, #3f4d57, #24343d);
+  --btn-img: var(--img-btn-slate);
+  --btn-img-down: var(--img-btn-slate-down);
 }
 
-button.tutorial-btn {
-  background: linear-gradient(130deg, #3d6a22, #1f4012);
-}
 
 .modal-close-btn {
   display: block;
@@ -7965,7 +7844,8 @@ button.tutorial-btn {
 }
 
 button.danger {
-  background: linear-gradient(130deg, #8a3427, #622319);
+  --btn-img: var(--img-btn-red);
+  --btn-img-down: var(--img-btn-red-down);
 }
 
 .db-error {
@@ -7976,7 +7856,6 @@ button.danger {
   border: 1px solid rgba(255, 91, 91, 0.5);
 }
 
-.history-list,
 .progress-card ul,
 .inventory ul,
 .short-log ul,
@@ -8051,9 +7930,9 @@ button.danger {
 
 .hud h1 {
   margin: 0;
-  font-size: 1.45rem;
-  text-transform: uppercase;
-  letter-spacing: 0.07em;
+  font-size: 2rem;
+  color: var(--gold-hi);
+  text-shadow: var(--shadow-text);
 }
 
 .hud-stats {
@@ -9311,14 +9190,14 @@ img[data-rarity="mythic"] {
 .tuto-coach-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .tuto-highlight { outline: 2px solid #ffd45c !important; outline-offset: 2px; box-shadow: 0 0 0 4px rgba(255, 212, 92, 0.25), 0 0 16px rgba(255, 212, 92, 0.6) !important; animation: tuto-highlight-pulse 1.1s ease-in-out infinite; position: relative; z-index: 2; }
 @keyframes tuto-highlight-pulse { 0%, 100% { outline-color: rgba(255, 212, 92, 0.55); } 50% { outline-color: #ffd45c; } }
-.class-picker-field { display: flex; flex-direction: column; gap: 6px; }
-.class-picker { display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); gap: 8px; }
-.class-pick { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 10px 6px; border-radius: 10px; border: 1px solid rgba(255, 217, 156, 0.2); background: rgba(255, 217, 156, 0.05); color: #e8dcc8; cursor: pointer; transition: border-color 0.15s, background 0.15s, transform 0.1s; }
-.class-pick:hover { border-color: rgba(255, 217, 156, 0.5); transform: translateY(-1px); }
-.class-pick.active { border-color: #e0a640; background: rgba(224, 166, 64, 0.16); box-shadow: 0 0 10px rgba(224, 166, 64, 0.3); }
-.class-pick-icon { width: 34px; height: 34px; object-fit: contain; }
-.class-pick-name { font-size: 0.78rem; font-weight: 600; }
-.class-pick-fantasy { opacity: 0.7; font-size: 0.78rem; }
+
+
+
+
+
+
+
+
 .ap-panel { margin-top: 8px; display: flex; box-sizing: border-box; width: 100%; align-items: center; justify-content: center; gap: 8px; padding: 7px 10px; border-radius: 12px; background: rgba(10, 30, 48, 0.75); border: 1px solid rgba(110, 200, 255, 0.45); }
 .ap-panel.enemy { background: rgba(48, 28, 12, 0.75); border-color: rgba(255, 190, 100, 0.5); }
 .ap-pips { display: flex; flex: 1; min-width: 0; flex-wrap: nowrap; justify-content: center; gap: 9px; padding: 3px 0; }
@@ -10818,7 +10697,7 @@ img[data-rarity="mythic"] {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(2, 8, 13, 0.72);
+  background: radial-gradient(ellipse at center, rgba(40, 20, 8, 0.6), rgba(0, 0, 0, 0.88));
   z-index: 55;
   padding: 24px 16px;
   box-sizing: border-box;
@@ -10830,10 +10709,9 @@ img[data-rarity="mythic"] {
   overflow: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
-  border-radius: 12px;
-  border: 1px solid rgba(247, 204, 133, 0.38);
-  background: linear-gradient(150deg, rgba(13, 30, 38, 0.96), rgba(51, 20, 15, 0.95));
-  padding: 14px;
+  border: calc(var(--px) * 8) solid transparent;
+  border-image: var(--img-panel-ornate) 12 fill / calc(var(--px) * 12) / 0 repeat;
+  padding: 6px 8px;
 }
 
 .meta-modal::-webkit-scrollbar {
@@ -11671,32 +11549,10 @@ img[data-rarity="mythic"] {
 }
 
 
-.tutorial-warn-modal {
-  width: min(340px, calc(100vw - 32px));
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  text-align: center;
-}
-.tutorial-warn-modal h3 {
-  margin: 0;
-  font-size: 1rem;
-  color: #f0c67a;
-}
-.tutorial-warn-modal p {
-  margin: 0;
-  font-size: 0.88rem;
-  line-height: 1.55;
-}
-.tutorial-warn-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: center;
-}
-.tutorial-warn-actions button {
-  flex: 1;
-  max-width: 150px;
-}
+
+
+
+
 
 .skills-catalog {
   display: flex;
@@ -11853,9 +11709,6 @@ img[data-rarity="mythic"] {
     grid-template-columns: 1fr;
   }
 
-  .menu-grid {
-    grid-template-columns: 1fr;
-  }
 
   .hud {
     grid-template-columns: 1fr;

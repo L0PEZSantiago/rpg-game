@@ -1,0 +1,105 @@
+/* Socle global : fond de grotte, typographie, barres de défilement, focus. */
+html {
+  background: #0a0808;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  font-family: var(--font-ui);
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--text);
+  image-rendering: pixelated;
+  -webkit-tap-highlight-color: transparent;
+  background: transparent;
+}
+
+/* Fond de grotte fixe (pseudo-élément : pas de repaint au défilement sur mobile) */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    radial-gradient(ellipse 120% 90% at 50% 40%, transparent 35%, rgba(0, 0, 0, 0.78) 100%),
+    radial-gradient(circle at 8% 18%, var(--torch-glow), transparent 32%),
+    radial-gradient(circle at 92% 22%, var(--torch-glow), transparent 30%),
+    var(--img-tex-cave);
+  background-size: auto, auto, auto, calc(96px * 3) calc(96px * 3);
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--font-heading);
+  font-weight: 400;
+  letter-spacing: 0.02em;
+  line-height: 1.05;
+}
+
+h1 {
+  font-family: var(--font-display);
+}
+
+/* La gothique reste réservée aux grands titres : en petit corps elle devient illisible. */
+h3,
+h4 {
+  font-family: var(--font-ui);
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+::selection {
+  background: var(--gold);
+  color: var(--wood-900);
+}
+
+:focus-visible {
+  outline: var(--px-ui) solid var(--gold-hi);
+  outline-offset: var(--px-ui);
+}
+
+/* Barres de défilement : rail de bois, curseur de cuivre */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--copper) var(--wood-800);
+}
+
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--wood-800);
+  box-shadow: inset 0 0 0 2px var(--wood-900);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--copper);
+  border: 2px solid var(--wood-900);
+  box-shadow: inset 2px 2px 0 var(--copper-hi), inset -2px -2px 0 var(--copper-lo);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--copper-hi);
+}
+
+::-webkit-scrollbar-corner {
+  background: var(--wood-900);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

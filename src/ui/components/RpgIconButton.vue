@@ -1,0 +1,68 @@
+<script setup>
+/**
+ * Médaillon cliquable : une icône, pas de texte visible.
+ * `label` est obligatoire (nom accessible + infobulle au survol / focus).
+ */
+defineProps({
+  icon: { type: String, required: true },
+  label: { type: String, required: true },
+  active: { type: Boolean, default: false },
+  badge: { type: [Number, String], default: 0 },
+  size: { type: String, default: 'md' },
+  tipSide: { type: String, default: 'bottom' },
+})
+</script>
+
+<template>
+  <button
+    type="button"
+    class="rpg-ibtn"
+    :class="[size === 'lg' && 'rpg-ibtn--lg', active && 'is-active']"
+    :aria-label="label"
+    :aria-pressed="active || undefined"
+  >
+    <img class="rpg-ibtn__icon" :src="icon" alt="" />
+    <span v-if="badge" class="rpg-badge">{{ badge }}</span>
+    <span class="rpg-ibtn__tip" :class="`rpg-ibtn__tip--${tipSide}`" aria-hidden="true">{{ label }}</span>
+  </button>
+</template>
+
+<style>
+.rpg-ibtn__tip {
+  position: absolute;
+  left: 50%;
+  z-index: var(--z-popover);
+  translate: -50% 0;
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 4);
+  background: var(--parchment);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--wood-900),
+    0 calc(var(--px-ui) * 3) 0 rgba(0, 0, 0, 0.35);
+  color: var(--ink);
+  font: 600 0.8rem/1.3 var(--font-ui);
+  text-shadow: none;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 100ms steps(2);
+}
+
+.rpg-ibtn__tip--bottom {
+  top: calc(100% + var(--px-ui) * 3);
+}
+
+.rpg-ibtn__tip--top {
+  bottom: calc(100% + var(--px-ui) * 3);
+}
+
+@media (hover: hover) {
+  .rpg-ibtn:hover .rpg-ibtn__tip {
+    opacity: 1;
+    transition-delay: 350ms;
+  }
+}
+
+.rpg-ibtn:focus-visible .rpg-ibtn__tip {
+  opacity: 1;
+}
+</style>

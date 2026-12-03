@@ -1,0 +1,114 @@
+/*
+ * Jetons de design — RPG médiéval / dark fantasy 2D.
+ * Source unique des couleurs, typos, échelles et images de cadre.
+ * Les PNG de ./gen sont produits par `node scripts/gen-ui-assets.mjs`.
+ */
+:root {
+  /* Échelle du pixel-art : 1 pixel d'asset = --px (cadres) / --px-ui (contrôles) */
+  --px: 3px;
+  --px-ui: 2px;
+
+  /* Parchemin & encre */
+  --parchment-hi: #efd9a8;
+  --parchment: #dcb97c;
+  --parchment-lo: #b98a4e;
+  --ink: #2f1b0e;
+  --ink-soft: #5c3a1e;
+  --ink-accent: #7a2410;
+
+  /* Bois sombre */
+  --wood-900: #170c07;
+  --wood-800: #24150d;
+  --wood-700: #2f1c11;
+  --wood-600: #3b2416;
+  --wood-500: #573a24;
+  --wood-400: #7c5233;
+
+  /* Cuivre, or */
+  --copper-lo: #6b3514;
+  --copper: #a55a22;
+  --copper-hi: #d98b3a;
+  --gold-lo: #96591a;
+  --gold: #e2a93f;
+  --gold-hi: #f6cd6c;
+  --gold-glint: #fff0b8;
+
+  /* Pierre */
+  --stone-900: #0c0e12;
+  --stone-700: #1d2027;
+  --stone-500: #363b46;
+  --stone-300: #687080;
+
+  /* Texte sur fond sombre */
+  --text: #f3e3bd;
+  --text-dim: #c4a877;
+  --text-faint: #8c7350;
+
+  /* Sémantique */
+  --hp: #d8372f;
+  --hp-hi: #ff7a6b;
+  --hp-lo: #7d1714;
+  --mana: #3b7fe0;
+  --mana-hi: #84c4ff;
+  --mana-lo: #1b3f8f;
+  --xp: #8fc43a;
+  --xp-hi: #d3f08a;
+  --xp-lo: #4a7318;
+  --ap: #f0a020;
+  --danger: #c9482f;
+  --ember: #ff9a3c;
+  --torch-glow: rgba(255, 150, 60, 0.16);
+
+  /* Typographie */
+  --font-display: 'Jacquard 24', 'Jacquard 12', 'Palatino Linotype', serif;
+  --font-heading: 'Jacquard 12', 'Jacquard 24', 'Palatino Linotype', serif;
+  --font-ui: 'Grenze', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+
+  /* Ombres « pixel » (décalages nets, pas de flou) */
+  --shadow-text: 0 var(--px-ui) 0 rgba(0, 0, 0, 0.55);
+  --shadow-panel: 0 calc(var(--px) * 2) 0 rgba(0, 0, 0, 0.45), 0 18px 40px rgba(0, 0, 0, 0.55);
+  --glow-torch: 0 0 18px rgba(255, 170, 70, 0.35);
+
+  /* Couches */
+  --z-hud: 40;
+  --z-overlay: 60;
+  --z-popover: 90;
+  --z-toast: 100;
+
+  /* Cadres 9-slice */
+  --img-panel-parchment: url('./gen/panel-parchment.png');
+  --img-panel-wood: url('./gen/panel-wood.png');
+  --img-panel-ornate: url('./gen/panel-wood-ornate.png');
+  --img-panel-stone: url('./gen/panel-stone.png');
+  --img-panel-inset: url('./gen/panel-inset.png');
+  --img-panel-scroll: url('./gen/panel-scroll.png');
+  --img-btn-wood: url('./gen/btn-wood.png');
+  --img-btn-wood-down: url('./gen/btn-wood-down.png');
+  --img-btn-gold: url('./gen/btn-gold.png');
+  --img-btn-gold-down: url('./gen/btn-gold-down.png');
+  --img-btn-red: url('./gen/btn-red.png');
+  --img-btn-red-down: url('./gen/btn-red-down.png');
+  --img-btn-green: url('./gen/btn-green.png');
+  --img-btn-green-down: url('./gen/btn-green-down.png');
+  --img-btn-slate: url('./gen/btn-slate.png');
+  --img-btn-slate-down: url('./gen/btn-slate-down.png');
+  --img-medallion: url('./gen/medallion.png');
+  --img-medallion-gold: url('./gen/medallion-gold.png');
+  --img-medallion-stone: url('./gen/medallion-stone.png');
+  --img-scroll-rod: url('./gen/scroll-rod.png');
+  --img-divider: url('./gen/divider.png');
+  --img-chevron: url('./gen/ic-chevron.png');
+  --img-chevron-ink: url('./gen/ic-chevron-ink.png');
+  --img-check: url('./gen/ic-check.png');
+  --img-seal-close: url('./gen/ic-seal-close.png');
+  --img-tex-cave: url('./gen/tex-cave.png');
+  --img-tex-parchment: url('./gen/tex-parchment.png');
+  --img-tex-wood: url('./gen/tex-wood.png');
+}
+
+/* Écrans compacts : cadres plus fins pour laisser la place au contenu */
+@media (max-width: 760px) {
+  :root {
+    --px: 2px;
+  }
+}

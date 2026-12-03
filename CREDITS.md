@@ -27,3 +27,14 @@ libre, attribution requise). Elles ont été recolorées pour ce projet.
 | `assets/Icons/class_necromancer.svg` | Skull Crack | Lorc |
 | `assets/Icons/class_bard.svg` | Lyre | Lorc |
 | `assets/Icons/cooldown.svg` | Stopwatch | Lorc |
+
+## Interface v2 (thème RPG médiéval)
+
+- **Cadres, boutons, médaillons, textures** (`src/ui/theme/gen/*.png`) : créés pour ce
+  projet, générés procéduralement par `scripts/gen-ui-assets.mjs` (`npm run gen:ui`).
+- **Polices** auto-hébergées via [Fontsource](https://fontsource.org), sous licence
+  [SIL Open Font License 1.1](https://openfontlicense.org) :
+  - *Jacquard 24* et *Jacquard 12* — The Soft Type Project Authors, Sarah Cadigan-Fried (titres)
+  - *Grenze* — The Grenze Project Authors, Omnibus-Type (texte d'interface)
+- **Icônes d'interface** (`assets/Icons/ui/*.png`) : copies renommées du
+  *Kyrise's 16x16 RPG Icon Pack* déjà présent dans `assets/`.
