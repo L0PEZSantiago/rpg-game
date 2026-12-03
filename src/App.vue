@@ -21,6 +21,7 @@ import { GameHud, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, RpgSelect, Vi
 import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
 import gearIcon from './ui/theme/gen/ic-gear.png'
+import CaveCanvas from './ui/cave/CaveCanvas.vue'
 import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
@@ -194,7 +195,6 @@ const inventoryTooltip = reactive({
 const openedChestFx = ref(null)
 const mapAnimTick = ref(0)
 const mapAnimTimer = ref(null)
-const mapGridRef = ref(null)
 const mapPlayerMotionTimer = ref(null)
 const mapPlayerVisual = reactive({
   x: 0,
@@ -202,8 +202,6 @@ const mapPlayerVisual = reactive({
   walking: false,
   facing: 'down',
 })
-const mapPlayerFrame = ref(0)
-const mapPlayerFrameTimer = ref(null)
 const mapEnemyVisuals = reactive({})
 const mapEnemyFrame = reactive({})
 const mapEnemyMoveTimer = ref(null)
@@ -1363,8 +1361,8 @@ function materialIconStyle(key) {
 
 const MAP_RESOURCE_SPRITES = {
   tree: { src: '/assets/Environment/Props/Static/tree.png', frames: 1, staticFit: true },
-  ore: { src: '/assets/Environment/Props/Static/Rocks.png', frames: 1, bgSize: '380%', bgPos: '0% 0%' },
-  herb: { src: '/assets/Environment/Props/Static/Vegetation.png', frames: 1, bgSize: '830%', bgPos: '0% 14%' },
+  ore: { src: '/assets/Environment/Props/Static/Rocks.png', frames: 1, crop: [96, 14, 32, 50] },
+  herb: { src: '/assets/Environment/Props/Static/Vegetation.png', frames: 1, crop: [0, 0, 32, 32] },
 }
 
 const BACKGROUND_MUSIC = {
@@ -2585,15 +2583,6 @@ watch(
 )
 
 watch(
-  () => mapPlayerVisual.walking,
-  () => {
-    mapPlayerFrame.value = 0
-    restartMapPlayerFrameTicker()
-  },
-  { immediate: true },
-)
-
-watch(
   () => openedChestFx.value,
   (fx) => {
     if (!fx) {
@@ -2749,43 +2738,20 @@ watch(
   { immediate: true },
 )
 
-const mapGridStyle = computed(() => {
-  if (!activeMap.value) {
-    return {}
-  }
-  return {
-    '--grid-cols': activeMap.value.width,
-    '--grid-rows': activeMap.value.height,
-    '--grid-gap': '2px',
-    '--grid-pad': '6px',
-    gridTemplateColumns: `repeat(${activeMap.value.width}, minmax(0, 1fr))`,
-    backgroundImage: 'linear-gradient(145deg, rgba(7, 15, 20, 0.98), rgba(18, 10, 8, 0.98))',
-  }
-})
+/** Héros tel que le dessine la grotte (CaveCanvas interpole le déplacement). */
+const cavePlayer = computed(() => ({
+  x: mapPlayerVisual.x,
+  y: mapPlayerVisual.y,
+  walking: mapPlayerVisual.walking,
+  idleSrc: MAP_PLAYER_SPRITES.idle,
+  walkSrc: MAP_PLAYER_SPRITES.walk,
+}))
 
-const mapPlayerStyle = computed(() => {
-  if (!activeMap.value) {
-    return {}
-  }
-  return {
-    '--player-x': mapPlayerVisual.x,
-    '--player-y': mapPlayerVisual.y,
-  }
-})
-
-const mapPlayerSpriteSource = computed(() => {
-  return mapPlayerVisual.walking ? MAP_PLAYER_SPRITES.walk : MAP_PLAYER_SPRITES.idle
-})
-const mapPlayerSpriteFrames = computed(() => {
-  return mapPlayerVisual.walking ? 6 : 4
-})
-const mapPlayerStripStyle = computed(() => {
-  const frames = Math.max(1, mapPlayerSpriteFrames.value)
-  const frame = mapPlayerFrame.value % frames
-  return {
-    width: `${frames * 100}%`,
-    transform: `translateX(-${frame * (100 / frames)}%)`,
-  }
+/** Halo de la torche : un peu plus large que la zone révélée par le moteur. */
+const caveLightRadius = computed(() => {
+  const boosted = (run.value?.player?.visionBoostSteps ?? 0) > 0
+  if (run.value?.metadata?.difficulty === 'hardcore') return boosted ? 2.9 : 1.9
+  return boosted ? 4.1 : 3.1
 })
 
 const mapEnemyTokens = computed(() => {
@@ -2809,23 +2775,16 @@ const mapEnemyTokens = computed(() => {
     }))
 })
 
-function mapEnemyTokenStyle(token) {
-  return {
-    '--enemy-x': token.visualX,
-    '--enemy-y': token.visualY,
-  }
-}
-
-function mapEnemyStripStyle(token) {
-  const frames = Math.max(1, spriteFrameCountForSource(token.asset, 4))
-  const frame = token.walking
-    ? (mapEnemyFrame[token.id] ?? 0) % frames
-    : Math.floor(mapAnimTick.value / 2) % frames
-  return {
-    width: `${frames * 100}%`,
-    transform: `translateX(-${frame * (100 / frames)}%)`,
-  }
-}
+const caveEnemies = computed(() =>
+  mapEnemyTokens.value.map((token) => ({
+    id: token.id,
+    src: token.asset,
+    frames: spriteFrameCountForSource(token.asset, 4),
+    x: token.visualX,
+    y: token.visualY,
+    walking: token.walking,
+  })),
+)
 
 function animateEnemyMove(enemy, nx, ny) {
   const key = enemy.id
@@ -2943,15 +2902,6 @@ function animatedSpriteStripStyle(source, fallbackFrames = 4, pace = 1) {
   }
 }
 
-function tileSpriteStripStyle(sprite) {
-  const frames = Math.max(1, sprite?.frames ?? 1)
-  const frame = Math.max(0, sprite?.frame ?? (mapAnimTick.value % frames))
-  return {
-    width: `${frames * 100}%`,
-    transform: `translateX(-${(frame % frames) * (100 / frames)}%)`,
-  }
-}
-
 function buildMapCellSprite(cell) {
   if (!cell.discovered) {
     return null
@@ -2986,20 +2936,10 @@ function buildMapCellSprite(cell) {
   }
   if (cell.resource) {
     const resSpr = MAP_RESOURCE_SPRITES[cell.resource.type] ?? { src: '/assets/Environment/Props/Animated/Pan_03-Sheet.png', frames: 12 }
-    if (resSpr.bgSize) {
-      return {
-        src: null,
-        bgSrc: resSpr.src,
-        bgSize: resSpr.bgSize,
-        bgPos: resSpr.bgPos,
-        frames: 1,
-        className: 'entity-resource',
-      }
-    }
     return {
       src: resSpr.src,
       frames: resSpr.frames,
-      staticFit: resSpr.staticFit,
+      crop: resSpr.crop,
       className: 'entity-resource',
     }
   }
@@ -3226,35 +3166,6 @@ function itemAffixes(item) {
   return affixes
 }
 
-function cellIcon(cell) {
-  return cell?.sprite?.src ?? ''
-}
-
-function cellLabel(cell) {
-  if (!cell.discovered) {
-    return ''
-  }
-  if (cell.chest) {
-    return 'C'
-  }
-  if (cell.trap) {
-    return '!'
-  }
-  if (cell.resource) {
-    return 'R'
-  }
-  if (cell.hasPortal) {
-    return 'S'
-  }
-  if (cell.hasBackPortal) {
-    return 'B'
-  }
-  if (cell.isExit) {
-    return 'B'
-  }
-  return ''
-}
-
 function combatLogClasses(entry) {
   const text = entry.toLowerCase()
   const playerName = run.value?.player?.name?.toLowerCase?.() ?? ''
@@ -3284,28 +3195,6 @@ function combatLogClasses(entry) {
       text.includes('renforcee') ||
       text.includes('prépare') ||
       text.includes('prochain combat'),
-  }
-}
-
-function cellClass(cell) {
-  return {
-    tile: true,
-    fog: !cell.discovered,
-    wall: cell.tile === '#',
-    water: cell.tile === '~',
-    floor: cell.tile === '.',
-    agro: cell.inAgro,
-    player: cell.player,
-    enemy: Boolean(cell.enemy),
-    npc: Boolean(cell.npc),
-    resource: Boolean(cell.resource),
-    chest: Boolean(cell.chest || cell.chestFxFrame != null),
-    trap: Boolean(cell.trap),
-    exit: cell.isExit,
-    secret: cell.hasPortal,
-    back: cell.hasBackPortal,
-    lever: Boolean(cell.lever),
-    'just-opened': cell.justOpened,
   }
 }
 
@@ -3452,17 +3341,6 @@ function animateMapPlayerMove(from, to) {
     mapPlayerVisual.walking = false
     mapPlayerMotionTimer.value = null
   }, 190)
-}
-
-function restartMapPlayerFrameTicker() {
-  if (mapPlayerFrameTimer.value) {
-    window.clearInterval(mapPlayerFrameTimer.value)
-    mapPlayerFrameTimer.value = null
-  }
-  const frameMax = mapPlayerVisual.walking ? 6 : 4
-  mapPlayerFrameTimer.value = window.setInterval(() => {
-    mapPlayerFrame.value = (mapPlayerFrame.value + 1) % frameMax
-  }, mapPlayerVisual.walking ? 90 : 170)
 }
 
 function ensureMapAnimTicker() {
@@ -5239,7 +5117,6 @@ onMounted(async () => {
   }
   window.addEventListener('keydown', keyHandler)
   ensureMapAnimTicker()
-  restartMapPlayerFrameTicker()
   syncMapPlayerToRun()
   merchantMoveInterval = setInterval(() => {
     if (run.value && !run.value.combat) stepWanderingNpcs(run.value)
@@ -5278,10 +5155,6 @@ onBeforeUnmount(() => {
   if (mapAnimTimer.value) {
     window.clearInterval(mapAnimTimer.value)
     mapAnimTimer.value = null
-  }
-  if (mapPlayerFrameTimer.value) {
-    window.clearInterval(mapPlayerFrameTimer.value)
-    mapPlayerFrameTimer.value = null
   }
   stopNpcDialogueAnimation()
   clearLootModalTimer()
@@ -5919,42 +5792,20 @@ onBeforeUnmount(() => {
           <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': activeMap.width, '--grid-rows': activeMap.height }">
             <header class="rpg-panel__title">{{ activeMap.name }}</header>
             <span v-tip="'Niveaux recommandés'" class="gs-map__levels rpg-chip">Niv. {{ activeMap.levelRange }}</span>
-          <div class="map-grid-shell" :style="mapGridStyle">
-            <div ref="mapGridRef" class="map-grid" :style="mapGridStyle">
-              <button v-for="cell in mapCells" :key="cell.id" class="tile-btn" :class="cellClass(cell)"
-                @click="clickCell(cell)">
-                <div v-if="cell.sprite?.bgSrc" class="tile-sprite tile-sprite-bg" :class="cell.sprite?.className"
-                  :style="{ backgroundImage: `url('${cell.sprite.bgSrc}')`, backgroundSize: cell.sprite.bgSize || 'cover', backgroundPosition: cell.sprite.bgPos || '0 0', backgroundRepeat: 'no-repeat', imageRendering: 'pixelated' }">
-                </div>
-                <div v-else-if="cellIcon(cell)" class="tile-sprite" :class="cell.sprite?.className">
-                  <img class="tile-sprite-strip" :src="cellIcon(cell)" alt="sprite case"
-                    :style="cell.sprite?.staticFit ? { width: '100%', height: '100%', objectFit: 'contain' } : tileSpriteStripStyle(cell.sprite)" />
-                </div>
-                <span v-else class="tile-symbol">{{ cellLabel(cell) }}</span>
-              </button>
-            </div>
-            <template v-for="token in mapEnemyTokens" :key="token.id">
-              <div class="map-enemy-token" :class="{ walking: token.walking }" :style="mapEnemyTokenStyle(token)">
-                <div class="tile-sprite enemy-sprite">
-                  <img class="tile-sprite-strip" :src="token.asset" alt="" :style="mapEnemyStripStyle(token)" />
-                </div>
-              </div>
-            </template>
-            <div class="map-player-token" :class="{
-              walking: mapPlayerVisual.walking,
-              druid: run.player.classId === 'druid',
-            }" :style="mapPlayerStyle">
-              <div class="tile-sprite player-sprite">
-                <img class="tile-sprite-strip" :src="mapPlayerSpriteSource" alt="joueur"
-                  :style="mapPlayerStripStyle" />
-              </div>
-            </div>
-            <Transition name="speech-bubble">
-              <div v-if="playerSpeechBubble" class="player-speech-bubble" :style="mapPlayerStyle">
-                {{ playerSpeechBubble }}
-              </div>
-            </Transition>
-          </div>
+          <CaveCanvas
+            :map-id="activeMap.id"
+            :cols="activeMap.width"
+            :rows="activeMap.height"
+            :cells="mapCells"
+            :player="cavePlayer"
+            :enemies="caveEnemies"
+            :light-radius="caveLightRadius"
+            :torch-lit="(run.player.visionBoostSteps ?? 0) > 0"
+            :paused="Boolean(run.combat)"
+            :speech="playerSpeechBubble"
+            :label="`Carte : ${activeMap.name}`"
+            @cell-click="clickCell"
+          />
             <p v-if="infoMessage" class="gs-info" role="status">{{ infoMessage }}</p>
           </article>
 
@@ -7706,12 +7557,6 @@ button.danger {
 }
 
 
-.map-grid-shell {
-  margin-top: 8px;
-  position: relative;
-}
-
-
 .quest-panel {
   position: fixed;
   top: 0;
@@ -7822,76 +7667,6 @@ button.danger {
   font-weight: 400;
 }
 
-.map-grid {
-  display: grid;
-  gap: var(--grid-gap);
-  padding: var(--grid-pad);
-  border-radius: 12px;
-  border: 1px solid rgba(239, 199, 131, 0.32);
-  background-size: 170px 170px;
-}
-
-.tile-btn {
-  height: 28px;
-  min-width: 24px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: 4px;
-  padding: 0;
-  font-size: 0.67rem;
-  background: rgba(23, 43, 39, 0.95);
-  display: grid;
-  place-items: center;
-  overflow: hidden;
-}
-
-.tile-sprite {
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  image-rendering: pixelated;
-}
-
-.tile-sprite-strip {
-  display: block;
-  height: 100%;
-  image-rendering: pixelated;
-  transform-origin: left top;
-}
-
-.tile-sprite.entity-portal.secret {
-  filter: hue-rotate(220deg) saturate(1.35) brightness(1.08);
-}
-
-.tile-sprite.entity-portal.exit {
-  filter: saturate(1.1) brightness(1.06);
-}
-
-.tile-sprite.entity-portal.camp {
-  filter: hue-rotate(80deg) saturate(1.3) brightness(1.08);
-}
-
-.tile-sprite.entity-portal.return {
-  filter: hue-rotate(300deg) saturate(1.7) brightness(1.1) drop-shadow(0 0 5px rgba(255, 93, 134, 0.65));
-}
-
-.tile-sprite.entity-chest.opening {
-  filter: brightness(1.12);
-}
-
-.tile-sprite.entity-shrine {
-  filter: drop-shadow(0 0 6px rgba(199, 217, 245, 0.85));
-  animation: shrine-glow 2.4s ease-in-out infinite;
-}
-
-@keyframes shrine-glow {
-  0%, 100% { opacity: 0.85; }
-  50% { opacity: 1; }
-}
-
-.tile-sprite.entity-trap {
-  opacity: 0.4;
-  filter: grayscale(0.25) drop-shadow(0 0 2px rgba(0, 0, 0, 0.5));
-}
 
 .damage-flash {
   position: fixed;
@@ -7911,111 +7686,6 @@ button.danger {
   100% { opacity: 0; }
 }
 
-.map-enemy-token {
-  position: absolute;
-  z-index: 5;
-  pointer-events: none;
-  width: calc((100% - (var(--grid-pad) * 2) - ((var(--grid-cols) - 1) * var(--grid-gap))) / var(--grid-cols));
-  height: calc((100% - (var(--grid-pad) * 2) - ((var(--grid-rows) - 1) * var(--grid-gap))) / var(--grid-rows));
-  left: calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-cols) - 1) * var(--grid-gap))) / var(--grid-cols) + var(--grid-gap)) * var(--enemy-x)));
-  top: calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-rows) - 1) * var(--grid-gap))) / var(--grid-rows) + var(--grid-gap)) * var(--enemy-y)));
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.5));
-  animation: map-enemy-idle 1.6s ease-in-out infinite;
-}
-
-.map-enemy-token.walking {
-  animation: map-enemy-walk 280ms ease-in-out infinite;
-}
-
-.map-enemy-token .enemy-sprite {
-  width: 100%;
-  height: 100%;
-}
-
-@keyframes map-enemy-idle {
-
-  0%,
-  100% {
-    transform: scale(1.1) translateY(0);
-  }
-
-  50% {
-    transform: scale(1.1) translateY(-1px);
-  }
-}
-
-@keyframes map-enemy-walk {
-
-  0%,
-  100% {
-    transform: scale(1.1) translateY(0);
-  }
-
-  50% {
-    transform: scale(1.1) translateY(-2px);
-  }
-}
-
-.map-player-token {
-  position: absolute;
-  z-index: 6;
-  pointer-events: none;
-  width: calc((100% - (var(--grid-pad) * 2) - ((var(--grid-cols) - 1) * var(--grid-gap))) / var(--grid-cols));
-  height: calc((100% - (var(--grid-pad) * 2) - ((var(--grid-rows) - 1) * var(--grid-gap))) / var(--grid-rows));
-  left: calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-cols) - 1) * var(--grid-gap))) / var(--grid-cols) + var(--grid-gap)) * var(--player-x)));
-  top: calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-rows) - 1) * var(--grid-gap))) / var(--grid-rows) + var(--grid-gap)) * var(--player-y)));
-  transition: left 190ms linear, top 190ms linear;
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.55));
-  animation: map-player-idle 1.7s ease-in-out infinite;
-}
-
-.map-player-token.walking {
-  animation: map-player-walk 320ms ease-in-out infinite;
-}
-
-.player-sprite {
-  width: 100%;
-  height: 100%;
-  transform-origin: center center;
-}
-
-.map-player-token .player-sprite {
-  transform: scale(1.8);
-  transform-origin: center 65%;
-}
-
-.tile-symbol {
-  font-weight: 700;
-  font-size: 0.68rem;
-  color: #f6efda;
-}
-
-.tile-btn.wall {
-  background: rgba(74, 52, 37, 0.98);
-}
-
-.tile-btn.water {
-  background: rgba(74, 52, 37, 0.98);
-}
-
-.tile-btn.just-opened {
-  animation: wall-reveal 1.6s ease-out forwards;
-}
-
-@keyframes wall-reveal {
-  0%   { background-color: #d4a832; filter: brightness(2.4); }
-  30%  { background-color: #8b6020; filter: brightness(1.6); }
-  100% { background-color: rgba(28, 22, 14, 0.92); filter: brightness(1); }
-}
-
-.tile-btn.lever {
-  background: rgba(55, 40, 20, 0.96);
-}
-
-.tile-sprite-bg {
-  width: 100%;
-  height: 100%;
-}
 
 .entity-lever {
   filter: drop-shadow(0 0 3px rgba(220, 160, 40, 0.7));
@@ -8024,9 +7694,6 @@ button.danger {
   transform: scale(1.6);
 }
 
-.tile-btn:has(.entity-lever) {
-  overflow: visible;
-}
 
 .entity-lever.activated {
   filter: drop-shadow(0 0 5px rgba(80, 220, 80, 0.9));
@@ -8056,95 +7723,6 @@ button.danger {
   animation: lever-reset-shake 0.6s ease-out;
 }
 
-/* ── Bulle de dialogue joueur ──────────────────────────────────────────── */
-.player-speech-bubble {
-  position: absolute;
-  z-index: 12;
-  pointer-events: none;
-  /* Alignée sur le token joueur via les mêmes CSS vars, décalée vers le haut */
-  left: calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-cols) - 1) * var(--grid-gap))) / var(--grid-cols) + var(--grid-gap)) * var(--player-x)));
-  top:  calc(var(--grid-pad) + (((100% - (var(--grid-pad) * 2) - ((var(--grid-rows) - 1) * var(--grid-gap))) / var(--grid-rows) + var(--grid-gap)) * var(--player-y)) - 58px);
-  transform: translateX(-12%);
-  background: rgba(245, 238, 210, 0.97);
-  color: #1a1208;
-  font-size: 0.58rem;
-  font-weight: 600;
-  line-height: 1.35;
-  padding: 5px 9px;
-  border-radius: 0;
-  max-width: 130px;
-  min-width: 70px;
-  text-align: center;
-  white-space: normal;
-  box-shadow: 0 2px 10px rgba(0,0,0,0.55), 0 0 0 1px rgba(0,0,0,0.2);
-}
-.player-speech-bubble::after {
-  content: '';
-  position: absolute;
-  bottom: -7px;
-  left: 18px;
-  width: 0;
-  height: 0;
-  border: 7px solid transparent;
-  border-top: 7px solid rgba(245, 238, 210, 0.97);
-  border-bottom: none;
-}
-
-.speech-bubble-enter-active { animation: speech-pop 0.22s ease-out; }
-.speech-bubble-leave-active { transition: opacity 0.4s ease; }
-.speech-bubble-leave-to    { opacity: 0; }
-
-@keyframes speech-pop {
-  from { transform: translateX(-12%) scale(0.65); opacity: 0; }
-  to   { transform: translateX(-12%) scale(1);    opacity: 1; }
-}
-
-/* Portée d’agro : cases adjacentes aux ennemis (combat au passage) */
-.tile-btn.agro {
-  position: relative;
-  box-shadow: inset 0 0 0 1.8px rgba(214, 5, 5, 0.25);
-}
-
-.tile-btn.agro::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(ellipse 60% 60% at 50% 50%, rgba(180, 90, 70, 0.08), transparent 70%);
-  pointer-events: none;
-}
-
-.tile-btn.player {
-  background: rgba(12, 70, 76, 0.98);
-}
-
-.tile-btn.enemy {
-  background: rgba(118, 41, 28, 0.98);
-}
-
-.tile-btn.npc {
-  background: rgba(118, 91, 43, 0.98);
-}
-
-.tile-btn.resource {
-  background: rgba(28, 92, 58, 0.18);
-}
-
-.tile-btn.chest {
-  background: rgba(132, 100, 34, 0.98);
-}
-
-.tile-btn.exit {
-  background: rgba(45, 76, 137, 0.98);
-}
-
-.tile-btn.secret {
-  background: rgba(84, 51, 137, 0.98);
-}
-
-.tile-btn.back {
-  background: rgba(255, 93, 134, 0.98);
-}
 
 .uncommon {
   color: rgb(78, 186, 116);
@@ -8164,11 +7742,6 @@ button.danger {
 
 .mythic {
   color: rgb(255, 93, 134);
-}
-
-.tile-btn.fog {
-  background: rgba(4, 8, 12, 0.99);
-  border-color: rgba(255, 255, 255, 0.01);
 }
 
 
@@ -10881,30 +10454,6 @@ img[data-rarity="mythic"] {
 }
 
 
-@keyframes map-player-idle {
-
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-
-  50% {
-    transform: translateY(-1px);
-  }
-}
-
-@keyframes map-player-walk {
-
-  0%,
-  100% {
-    transform: translateY(0);
-  }
-
-  50% {
-    transform: translateY(-2px);
-  }
-}
-
 @media (max-width: 1200px) {
 
 
@@ -12689,7 +12238,6 @@ img[src$="anneau.png"] {
   .hub-depart-btn { width: 100%; justify-content: center; }
   .hub-header { flex-direction: column; align-items: flex-start; }
 }
-
 
 
 /* ═════════ v2 — habillage pixel-art des fenêtres héritées ═════════

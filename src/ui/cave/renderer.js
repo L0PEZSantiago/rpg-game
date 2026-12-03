@@ -1,0 +1,566 @@
+import { biomeFor } from './biomes'
+import { hash2, seedFromString } from './noise'
+import { ART, renderTerrain, renderVeil } from './terrain'
+
+/**
+ * Moteur de rendu Canvas 2D de la grotte.
+ *
+ * Chaque image est composée dans cet ordre :
+ *   1. décor statique (terrain.js, mis en cache tant que la carte ne change pas)
+ *   2. reflets de l'eau, entités, ennemis, héros
+ *   3. carte de lumière (pénombre + halo de torche + lueurs + brouillard), en « multiply »
+ *   4. rappel des entités (lisibilité dans la pénombre), marqueurs, particules, vignette
+ *
+ * La scène est décrite par un simple objet (voir CaveCanvas.vue) : le moteur ne
+ * connaît ni Vue ni les règles du jeu.
+ */
+
+/** Résolution de la carte de lumière, en pixels par case (agrandie avec lissage). */
+const LIGHT_RES = 8
+const WALK_MS = 190
+
+const PORTAL_LIGHTS = {
+  exit: [90, 170, 255],
+  secret: [190, 120, 255],
+  back: [255, 110, 150],
+  camp: [120, 230, 140],
+}
+
+const supportsFilter = (() => {
+  try {
+    return 'filter' in document.createElement('canvas').getContext('2d')
+  } catch {
+    return false
+  }
+})()
+
+const SPRITE_FILTERS = {
+  secret: 'hue-rotate(220deg) saturate(1.35) brightness(1.08)',
+  exit: 'saturate(1.1) brightness(1.06)',
+  camp: 'hue-rotate(80deg) saturate(1.3) brightness(1.08)',
+  return: 'hue-rotate(300deg) saturate(1.7) brightness(1.1)',
+}
+
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
+
+export function createCaveRenderer(canvas) {
+  const ctx = canvas.getContext('2d', { alpha: false })
+  const light = document.createElement('canvas')
+  const lightCtx = light.getContext('2d')
+  const fog = document.createElement('canvas')
+  const fogCtx = fog.getContext('2d')
+  /** Roche brute des zones inexplorées, découpée par le brouillard. */
+  const veil = document.createElement('canvas')
+  const veilCtx = veil.getContext('2d')
+  let veilTexture = null
+
+  const images = new Map()
+  let terrain = null
+  let terrainKey = ''
+  let fogKey = ''
+  let tile = 32
+  let cols = 0
+  let rows = 0
+  let lastTime = 0
+
+  /** Position affichée du héros (interpolée entre deux cases). */
+  const hero = { x: 0, y: 0, fromX: 0, fromY: 0, toX: 0, toY: 0, start: 0, mapId: null }
+  const dust = []
+  const embers = []
+  let emberDebt = 0
+  const flashes = new Map()
+  const stats = { frameMs: 0, frames: 0 }
+
+  let hover = null
+
+  function image(src) {
+    if (!src) return null
+    let entry = images.get(src)
+    if (!entry) {
+      entry = new Image()
+      entry.decoding = 'async'
+      entry.src = src
+      images.set(src, entry)
+    }
+    return entry.complete && entry.naturalWidth > 0 ? entry : null
+  }
+
+  function resize(cssWidth, nextCols, nextRows, dpr = 1) {
+    cols = nextCols
+    rows = nextRows
+    tile = Math.max(8, Math.floor((cssWidth * dpr) / cols))
+    const width = tile * cols
+    const height = tile * rows
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width
+      canvas.height = height
+    }
+    light.width = cols * LIGHT_RES
+    light.height = rows * LIGHT_RES
+    fog.width = cols
+    fog.height = rows
+    veil.width = cols * ART
+    veil.height = rows * ART
+    fogKey = ''
+  }
+
+  /* ───────── Décor statique & brouillard ───────── */
+  function syncTerrain(scene) {
+    let key = `${scene.mapId}:${cols}x${rows}:`
+    let seen = ''
+    for (const cell of scene.cells) {
+      key += cell.tile
+      seen += cell.discovered ? '1' : '0'
+    }
+    if (key !== terrainKey) {
+      terrainKey = key
+      const tiles = new Map(scene.cells.map((cell) => [cell.y * cols + cell.x, cell.tile]))
+      const biome = biomeFor(scene.mapId)
+      const seed = seedFromString(scene.mapId)
+      terrain = renderTerrain({
+        cols,
+        rows,
+        biome,
+        seed,
+        tileAt: (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows ? '#' : (tiles.get(y * cols + x) ?? '#')),
+      })
+      veilTexture = renderVeil({ cols, rows, biome, seed })
+      fogKey = ''
+    }
+    if (seen !== fogKey) {
+      fogKey = seen
+      fogCtx.clearRect(0, 0, cols, rows)
+      fogCtx.fillStyle = '#000'
+      for (const cell of scene.cells) {
+        if (!cell.discovered) fogCtx.fillRect(cell.x, cell.y, 1, 1)
+      }
+      // roche brute visible uniquement là où le brouillard est posé
+      veilCtx.globalCompositeOperation = 'source-over'
+      veilCtx.clearRect(0, 0, veil.width, veil.height)
+      veilCtx.imageSmoothingEnabled = true
+      veilCtx.drawImage(fog, 0, 0, veil.width, veil.height)
+      veilCtx.globalCompositeOperation = 'source-in'
+      veilCtx.drawImage(veilTexture, 0, 0)
+    }
+  }
+
+  /* ───────── Héros : glissement d'une case à l'autre ───────── */
+  function syncHero(scene, now) {
+    const { x, y } = scene.player
+    if (hero.mapId !== scene.mapId) {
+      hero.mapId = scene.mapId
+      Object.assign(hero, { x, y, fromX: x, fromY: y, toX: x, toY: y, start: 0 })
+      dust.length = 0
+      embers.length = 0
+      return
+    }
+    if (x !== hero.toX || y !== hero.toY) {
+      const step = Math.abs(x - hero.toX) + Math.abs(y - hero.toY) === 1
+      hero.fromX = step ? hero.x : x
+      hero.fromY = step ? hero.y : y
+      hero.toX = x
+      hero.toY = y
+      hero.start = now
+    }
+    const t = clamp01((now - hero.start) / WALK_MS)
+    hero.x = hero.fromX + (hero.toX - hero.fromX) * t
+    hero.y = hero.fromY + (hero.toY - hero.fromY) * t
+  }
+
+  /* ───────── Sprites ───────── */
+  /** Dessine une image de planche dans une boîte, sans la déformer, pieds en bas. */
+  function stripSprite(list, img, frames, frame, box, extra = {}) {
+    const fw = img.naturalWidth / frames
+    const fh = img.naturalHeight
+    const ratio = Math.min(box.w / fw, box.h / fh)
+    const dw = fw * ratio
+    const dh = fh * ratio
+    list.push({
+      img,
+      sx: Math.floor(frame % frames) * fw,
+      sy: 0,
+      sw: fw,
+      sh: fh,
+      dx: box.x + (box.w - dw) / 2,
+      dy: box.y + (box.h - dh),
+      dw,
+      dh,
+      ...extra,
+    })
+  }
+
+  function cellSprites(list, scene, now) {
+    for (const cell of scene.cells) {
+      const sprite = cell.sprite
+      if (!sprite || !cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      const classes = sprite.className ?? ''
+
+      const img = image(sprite.src)
+      if (!img) continue
+      if (sprite.crop) {
+        // prop découpé dans une feuille : [sx, sy, sw, sh], posé au sol
+        const [sx, sy, sw, sh] = sprite.crop
+        const ratio = Math.min(tile / sw, tile / sh) * 0.96
+        list.push({ img, sx, sy, sw, sh, dx: x + (tile - sw * ratio) / 2, dy: y + tile - sh * ratio - tile * 0.04, dw: sw * ratio, dh: sh * ratio })
+        continue
+      }
+      const frames = Math.max(1, sprite.frames ?? 1)
+      const frame = sprite.frame ?? Math.floor(now / 120)
+      let grow = 1
+      let alpha = 1
+      let filter = null
+      let lift = 0
+      if (classes.includes('entity-lever')) grow = 1.5
+      else if (classes.includes('entity-npc')) grow = 1.15
+      else if (classes.includes('entity-trap')) alpha = 0.55
+      else if (classes.includes('entity-portal')) {
+        grow = 1.25
+        filter = SPRITE_FILTERS[classes.split(' ').pop()] ?? null
+      } else if (classes.includes('opening')) {
+        const t = (cell.chestFxFrame ?? 0) / 7
+        lift = t * tile * 0.25
+        alpha = 1 - t * 0.6
+      }
+      const size = tile * grow
+      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2, y: y + (tile - size) / 2 - lift, w: size, h: size }, { alpha, filter })
+    }
+  }
+
+  function actorSprites(list, scene, now) {
+    const actors = scene.enemies.map((enemy) => ({ ...enemy, hero: false }))
+    actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
+    actors.sort((a, b) => a.y - b.y)
+    for (const actor of actors) {
+      const cx = (actor.x + 0.5) * tile
+      const top = actor.y * tile
+      // ombre au sol
+      list.push({ shadow: true, x: cx, y: top + tile * 0.88, rx: tile * (actor.hero ? 0.26 : 0.3), ry: tile * 0.1 })
+      if (actor.hero) {
+        const src = actor.walking ? scene.player.walkSrc : scene.player.idleSrc
+        const img = image(src)
+        if (!img) continue
+        const frames = actor.walking ? 6 : 4
+        const frame = Math.floor(now / (actor.walking ? 90 : 170))
+        const size = tile * 2.1
+        const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size })
+      } else {
+        const img = image(actor.src)
+        if (!img) continue
+        const frames = Math.max(1, actor.frames ?? 4)
+        const frame = Math.floor(now / (actor.walking ? 50 : 240))
+        const size = tile * 1.2
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size })
+      }
+    }
+  }
+
+  function drawSprites(list, alphaScale, withShadows) {
+    ctx.imageSmoothingEnabled = false
+    for (const item of list) {
+      if (item.shadow) {
+        if (!withShadows) continue
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.42)'
+        ctx.beginPath()
+        ctx.ellipse(item.x, item.y, item.rx, item.ry, 0, 0, Math.PI * 2)
+        ctx.fill()
+        continue
+      }
+      ctx.globalAlpha = (item.alpha ?? 1) * alphaScale
+      if (item.filter && supportsFilter) ctx.filter = item.filter
+      ctx.drawImage(item.img, item.sx, item.sy, item.sw, item.sh, Math.round(item.dx), Math.round(item.dy), Math.round(item.dw), Math.round(item.dh))
+      if (item.filter && supportsFilter) ctx.filter = 'none'
+    }
+    ctx.globalAlpha = 1
+  }
+
+  /* ───────── Lumière ───────── */
+  function glow(cx, cy, radius, [r, g, b], strength) {
+    const gradient = lightCtx.createRadialGradient(cx, cy, 0, cx, cy, radius)
+    gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${strength})`)
+    gradient.addColorStop(0.45, `rgba(${r}, ${g}, ${b}, ${strength * 0.5})`)
+    gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+    lightCtx.fillStyle = gradient
+    lightCtx.fillRect(cx - radius, cy - radius, radius * 2, radius * 2)
+  }
+
+  function torchFlicker(now, scene) {
+    if (scene.reducedMotion) return 1
+    const t = now / 1000
+    return 1 + Math.sin(t * 7.3) * 0.028 + Math.sin(t * 13.1 + 1.7) * 0.017 + Math.sin(t * 23.7 + 0.4) * 0.008
+  }
+
+  function drawLight(scene, now) {
+    const unit = LIGHT_RES
+    const [ar, ag, ab] = biomeFor(scene.mapId).ambient
+    lightCtx.globalCompositeOperation = 'source-over'
+    lightCtx.fillStyle = `rgb(${ar}, ${ag}, ${ab})`
+    lightCtx.fillRect(0, 0, light.width, light.height)
+    lightCtx.globalCompositeOperation = 'lighter'
+
+    // torche du héros : cœur chaud, couronne orangée
+    const flicker = torchFlicker(now, scene)
+    const hx = (hero.x + 0.5) * unit
+    const hy = (hero.y + 0.35) * unit
+    const radius = scene.lightRadius * unit * flicker
+    const torch = lightCtx.createRadialGradient(hx, hy, 0, hx, hy, radius)
+    const power = scene.torchLit ? 1 : 0.9
+    torch.addColorStop(0, `rgba(255, 232, 186, ${power})`)
+    torch.addColorStop(0.32, `rgba(255, 190, 110, ${0.86 * power})`)
+    torch.addColorStop(0.66, `rgba(214, 112, 48, ${0.4 * power})`)
+    torch.addColorStop(1, 'rgba(120, 40, 10, 0)')
+    lightCtx.fillStyle = torch
+    lightCtx.fillRect(hx - radius, hy - radius, radius * 2, radius * 2)
+
+    // lueurs des éléments interactifs : ils restent repérables de loin
+    const pulse = scene.reducedMotion ? 1 : 0.85 + Math.sin(now / 520) * 0.15
+    const waterGlow = biomeFor(scene.mapId).water[2]
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const cx = (cell.x + 0.5) * unit
+      const cy = (cell.y + 0.5) * unit
+      if (cell.isExit) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.exit, 0.75 * pulse)
+      else if (cell.hasPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.secret, 0.75 * pulse)
+      else if (cell.hasBackPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
+      else if (cell.hasCampPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
+      else if (cell.chest || cell.chestFxFrame != null) glow(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
+      else if (cell.npc) glow(cx, cy, unit * 1.4, [255, 214, 160], 0.4)
+      else if (cell.lever) glow(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
+      else if (cell.resource) glow(cx, cy, unit, [200, 220, 180], 0.22)
+      if (cell.enemy) glow(cx, cy, unit * 1.05, [255, 90, 70], 0.2)
+      // l'eau (ou la lave) renvoie un peu de lumière
+      if (cell.tile === '~') glow(cx, cy, unit * 1.3, waterGlow, 0.3)
+    }
+
+    // brouillard : les cases inconnues restent noires, bords adoucis par l'agrandissement
+    lightCtx.globalCompositeOperation = 'source-over'
+    lightCtx.imageSmoothingEnabled = true
+    lightCtx.drawImage(fog, 0, 0, light.width, light.height)
+
+    ctx.globalCompositeOperation = 'multiply'
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(light, 0, 0, canvas.width, canvas.height)
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(veil, 0, 0, canvas.width, canvas.height)
+
+    // voile chaud additif autour de la flamme
+    const bloom = ctx.createRadialGradient((hero.x + 0.5) * tile, (hero.y + 0.35) * tile, 0, (hero.x + 0.5) * tile, (hero.y + 0.35) * tile, scene.lightRadius * tile * 0.8 * flicker)
+    bloom.addColorStop(0, 'rgba(255, 170, 80, 0.16)')
+    bloom.addColorStop(1, 'rgba(255, 120, 40, 0)')
+    ctx.globalCompositeOperation = 'lighter'
+    ctx.fillStyle = bloom
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.globalCompositeOperation = 'source-over'
+  }
+
+  /* ───────── Eau, marqueurs, particules ───────── */
+  function drawWater(scene, now) {
+    const px = Math.max(1, Math.round(tile / ART))
+    const [r, g, b] = biomeFor(scene.mapId).water[2]
+    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.55)`
+    const t = scene.reducedMotion ? 0 : now / 900
+    for (const cell of scene.cells) {
+      if (cell.tile !== '~' || !cell.discovered) continue
+      for (let i = 0; i < 3; i += 1) {
+        const phase = hash2(cell.x, cell.y, i + 3) * Math.PI * 2
+        const ox = (hash2(cell.x, cell.y, i + 11) * 0.6 + 0.15 + Math.sin(t + phase) * 0.08) * tile
+        const oy = (hash2(cell.x, cell.y, i + 19) * 0.7 + 0.15) * tile
+        const length = (2 + Math.round((Math.sin(t * 1.3 + phase) + 1) * 1.5)) * px
+        ctx.fillRect(Math.round(cell.x * tile + ox), Math.round(cell.y * tile + oy), length, px)
+      }
+    }
+  }
+
+  function brackets(x, y, color, inset, px) {
+    const len = Math.round(tile * 0.24)
+    const x0 = x + inset
+    const y0 = y + inset
+    const x1 = x + tile - inset
+    const y1 = y + tile - inset
+    ctx.fillStyle = color
+    for (const [cx, cy, sx, sy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) {
+      ctx.fillRect(sx > 0 ? cx : cx - len, sy > 0 ? cy : cy - px, len, px)
+      ctx.fillRect(sx > 0 ? cx : cx - px, sy > 0 ? cy : cy - len, px, len)
+    }
+  }
+
+  function drawMarkers(scene, now) {
+    const px = Math.max(1, Math.round(tile / ART))
+    const beat = scene.reducedMotion ? 0.5 : (Math.sin(now / 260) + 1) / 2
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+
+      // case menacée par un ennemi adjacent
+      if (cell.inAgro) {
+        ctx.fillStyle = `rgba(230, 60, 40, ${0.05 + beat * 0.06})`
+        ctx.fillRect(x, y, tile, tile)
+        brackets(x, y, `rgba(255, 110, 80, ${0.55 + beat * 0.35})`, px * 2, px)
+      }
+
+      // mur ouvert par un levier : éclat doré qui retombe
+      const key = `${cell.x},${cell.y}`
+      if (cell.justOpened && !flashes.has(key)) flashes.set(key, now)
+      if (flashes.has(key)) {
+        const age = (now - flashes.get(key)) / 1600
+        if (age >= 1) {
+          if (!cell.justOpened) flashes.delete(key)
+        } else {
+          ctx.globalCompositeOperation = 'lighter'
+          ctx.fillStyle = `rgba(255, 200, 80, ${(1 - age) * 0.7})`
+          ctx.fillRect(x, y, tile, tile)
+          ctx.globalCompositeOperation = 'source-over'
+        }
+      }
+
+      // scintillement discret des objets avec lesquels on peut interagir
+      if (!scene.reducedMotion && (cell.chest || cell.resource || cell.npc || (cell.lever && !cell.leverActivated))) {
+        const cycle = (now / 2400 + hash2(cell.x, cell.y, 5)) % 1
+        if (cycle < 0.16) {
+          const size = Math.sin((cycle / 0.16) * Math.PI)
+          const gx = Math.round(x + tile * 0.76)
+          const gy = Math.round(y + tile * 0.22)
+          const arm = Math.round(size * px * 3)
+          ctx.fillStyle = `rgba(255, 244, 200, ${0.9 * size})`
+          ctx.fillRect(gx - arm, gy, arm * 2 + px, px)
+          ctx.fillRect(gx, gy - arm, px, arm * 2 + px)
+        }
+      }
+
+      // éclats d'un coffre qui s'ouvre
+      if (cell.chestFxFrame != null) {
+        const t = cell.chestFxFrame / 7
+        ctx.fillStyle = `rgba(255, 220, 120, ${1 - t})`
+        for (let i = 0; i < 8; i += 1) {
+          const angle = (i / 8) * Math.PI * 2
+          const reach = tile * (0.2 + t * 0.55)
+          ctx.fillRect(Math.round(x + tile / 2 + Math.cos(angle) * reach), Math.round(y + tile / 2 + Math.sin(angle) * reach - t * tile * 0.2), px * 2, px * 2)
+        }
+      }
+    }
+
+    // case voisine visée par le pointeur
+    if (hover) {
+      const cell = scene.cells[hover.y * cols + hover.x]
+      const near = Math.abs(hover.x - hero.toX) + Math.abs(hover.y - hero.toY) === 1
+      if (cell && near && cell.discovered && cell.tile !== '#') {
+        brackets(hover.x * tile, hover.y * tile, 'rgba(255, 214, 120, 0.95)', px, px)
+      }
+    }
+  }
+
+  function drawParticles(scene, now, dt) {
+    if (scene.reducedMotion) return
+    const px = Math.max(1, Math.round(tile / ART))
+    const reach = scene.lightRadius * 1.15
+
+    // poussière en suspension : visible seulement dans le halo
+    while (dust.length < 30) {
+      dust.push({ x: Math.random() * cols, y: Math.random() * rows, vx: (Math.random() - 0.5) * 0.12, vy: -0.03 - Math.random() * 0.07, phase: Math.random() * 6.28 })
+    }
+    ctx.globalCompositeOperation = 'lighter'
+    for (const mote of dust) {
+      mote.x += (mote.vx + Math.sin(now / 1700 + mote.phase) * 0.05) * dt
+      mote.y += mote.vy * dt
+      if (mote.y < -0.2) mote.y = rows + 0.2
+      if (mote.x < -0.2) mote.x = cols + 0.2
+      else if (mote.x > cols + 0.2) mote.x = -0.2
+      const distance = Math.hypot(mote.x - (hero.x + 0.5), mote.y - (hero.y + 0.5))
+      const alpha = clamp01(1 - distance / reach) * (0.3 + 0.25 * Math.sin(now / 600 + mote.phase))
+      if (alpha <= 0.02) continue
+      ctx.fillStyle = `rgba(255, 226, 180, ${alpha})`
+      ctx.fillRect(Math.round(mote.x * tile), Math.round(mote.y * tile), px, px)
+    }
+
+    // braises qui s'échappent de la torche
+    emberDebt += dt * (scene.torchLit ? 16 : 7)
+    while (emberDebt >= 1) {
+      emberDebt -= 1
+      if (embers.length < 48) {
+        embers.push({ x: hero.x + 0.72 + (Math.random() - 0.5) * 0.12, y: hero.y + 0.2, vx: (Math.random() - 0.5) * 0.35, vy: -0.55 - Math.random() * 0.6, life: 0, span: 0.7 + Math.random() * 0.7, phase: Math.random() * 6.28 })
+      }
+    }
+    for (let i = embers.length - 1; i >= 0; i -= 1) {
+      const ember = embers[i]
+      ember.life += dt
+      if (ember.life >= ember.span) {
+        embers.splice(i, 1)
+        continue
+      }
+      ember.x += (ember.vx + Math.sin(now / 180 + ember.phase) * 0.25) * dt
+      ember.y += ember.vy * dt
+      const t = ember.life / ember.span
+      const green = Math.round(210 - t * 150)
+      ctx.fillStyle = `rgba(255, ${green}, ${Math.round(90 - t * 80)}, ${1 - t * t})`
+      ctx.fillRect(Math.round(ember.x * tile), Math.round(ember.y * tile), px, px)
+    }
+    ctx.globalCompositeOperation = 'source-over'
+  }
+
+  function drawVignette() {
+    const cx = canvas.width / 2
+    const cy = canvas.height / 2
+    const radius = Math.hypot(cx, cy)
+    const gradient = ctx.createRadialGradient(cx, cy, radius * 0.55, cx, cy, radius)
+    gradient.addColorStop(0, 'rgba(0, 0, 0, 0)')
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0.45)')
+    ctx.fillStyle = gradient
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+  }
+
+  /* ───────── Image complète ───────── */
+  function frame(scene, now) {
+    if (!cols || !rows || scene.cells.length !== cols * rows) return
+    const started = performance.now()
+    const dt = Math.min(0.05, lastTime ? (now - lastTime) / 1000 : 0.016)
+    lastTime = now
+
+    syncTerrain(scene)
+    syncHero(scene, now)
+
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = 1
+    ctx.imageSmoothingEnabled = false
+    ctx.drawImage(terrain, 0, 0, canvas.width, canvas.height)
+    drawWater(scene, now)
+
+    const sprites = []
+    cellSprites(sprites, scene, now)
+    actorSprites(sprites, scene, now)
+    drawSprites(sprites, 1, true)
+
+    drawLight(scene, now)
+
+    // rappel non éclairé : entités et héros restent lisibles hors du halo
+    ctx.globalCompositeOperation = 'source-over'
+    drawSprites(sprites, 0.42, false)
+    drawMarkers(scene, now)
+    drawParticles(scene, now, dt)
+    drawVignette()
+
+    stats.frames += 1
+    stats.frameMs += (performance.now() - started - stats.frameMs) * 0.1
+  }
+
+  return {
+    resize,
+    frame,
+    stats,
+    /** Case sous le pointeur (coordonnées CSS relatives au canvas). */
+    cellAt(offsetX, offsetY, cssWidth, cssHeight) {
+      if (!cols || !rows) return null
+      const x = Math.floor((offsetX / cssWidth) * cols)
+      const y = Math.floor((offsetY / cssHeight) * rows)
+      return x < 0 || y < 0 || x >= cols || y >= rows ? null : { x, y }
+    },
+    setHover(cell) {
+      hover = cell
+    },
+    /** Position affichée du héros, en cases (pour ancrer une bulle de dialogue). */
+    heroPosition: () => ({ x: hero.x, y: hero.y }),
+  }
+}
