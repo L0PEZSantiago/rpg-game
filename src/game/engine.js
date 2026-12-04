@@ -3068,6 +3068,66 @@ function endgameEnemyScale(level) {
   return 1 + Math.max(0, level - 15) * 0.02
 }
 
+/*
+ * Rééquilibrage du solo (décembre 2026). Constat de l'utilisateur : les monstres sont comme il faut
+ * au début, puis deviennent trop faciles. Cible décidée pour la suite : un monstre de base tient au
+ * moins quatre tours du joueur (les tours du monstre ne comptent pas). Avant, il tombait en deux
+ * tours d'un bout à l'autre des treize premières cartes, alors que le héros ne cesse de se renforcer.
+ *
+ * Un réglage par rang de carte dans le parcours (les zones secrètes prennent celui de la carte d'où
+ * l'on vient, le tutoriel n'est pas touché), mesuré au simulateur :
+ *   npm run sim:balance        (tests/engine/sim/balance.mjs)
+ *
+ *   ramp         part du réglage appliquée sur chaque carte : rien sur la première — les monstres
+ *                du début restent exactement tels qu'ils étaient —, puis de plus en plus, et tout
+ *                à partir de la cinquième. C'EST LA LISTE À RETOUCHER pour décaler ou étaler la
+ *                montée. Un multiplicateur complet `m` vaut `m ** part` sur la carte : points de
+ *                vie et attaque montent ensemble, le coût d'un combat suit sans à-coup.
+ *   Les listes suivantes donnent le réglage complet (part de 1) :
+ *   basicHp      points de vie des monstres de base : pour un joueur ordinaire, la moitié des
+ *                combats durent 4 à 5 tours et quatre sur cinq au moins 4
+ *   basicAttack  leur attaque, baissée pour qu'un combat plus long ne coûte pas trois fois plus de vie
+ *   bossHp       points de vie des boss : un boss reste nettement plus coriace que les monstres de
+ *                sa carte (environ 8 à 10 tours), sans quoi ceux-ci l'auraient dépassé
+ *   bossAttack   son attaque, baissée d'autant : le combat est plus long, pas plus mortel
+ *                Les derniers boss (rang 10 et au-delà) ne changent pas.
+ *   basicByDifficulty  en difficile et en hardcore les monstres ont déjà plus de points de vie et
+ *                frappent plus fort : sans correction un combat y durerait 6 à 8 tours et coûterait
+ *                deux fois plus de vie qu'avant. Avec elle : 5 à 6 tours, et le même danger qu'avant.
+ *                Les boss gardent tout l'écart entre les difficultés.
+ */
+export const ENEMY_TUNING = {
+  ramp: [0, 0.3, 0.55, 0.8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  basicHp: [3.4, 3.45, 3.3, 3.85, 4.1, 4.3, 4.35, 3.55, 3.45, 3.3, 3.15, 3.1, 3.2, 1.7, 1.45, 1.45, 1.3, 1.2],
+  basicAttack: [0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.8, 0.8, 0.8, 0.8],
+  bossHp: [1.45, 1.6, 1.55, 1.6, 1.85, 1.75, 1.95, 1.6, 1.32, 1.1, 1, 1, 1, 1, 1, 1, 1, 1],
+  bossAttack: [0.72, 0.66, 0.68, 0.66, 0.58, 0.61, 0.55, 0.66, 0.78, 0.92, 1, 1, 1, 1, 1, 1, 1, 1],
+  basicByDifficulty: {
+    hard: { hp: 0.85, attack: 0.87 },
+    hardcore: { hp: 0.7, attack: 0.65 },
+  },
+}
+
+/** Réglage d'un monstre affronté par `pid` : { hp, attack }, multiplicateurs de ses points de vie et de son attaque. */
+export function enemyTuning(run, pid, isBoss = false) {
+  const index = progressionMapIndex(run, pid)
+  if (index < 0 || currentMap(run, pid)?.isTutorial) {
+    return { hp: 1, attack: 1 }
+  }
+  const pick = (list) => list[Math.min(index, list.length - 1)] ?? 1
+  // la part du réglage qui vaut sur cette carte : un multiplicateur complet `full` devient 1 quand elle est nulle
+  const share = pick(ENEMY_TUNING.ramp)
+  const eased = (full) => full ** share
+  if (isBoss) {
+    return { hp: eased(pick(ENEMY_TUNING.bossHp)), attack: eased(pick(ENEMY_TUNING.bossAttack)) }
+  }
+  const byDifficulty = ENEMY_TUNING.basicByDifficulty[difficultyFor(run).id] ?? { hp: 1, attack: 1 }
+  return {
+    hp: eased(pick(ENEMY_TUNING.basicHp)) * eased(byDifficulty.hp),
+    attack: eased(pick(ENEMY_TUNING.basicAttack)) * eased(byDifficulty.attack),
+  }
+}
+
 function applyDifficultyToEnemy(template, difficulty, extraScale = 1) {
   const tactical = difficulty.enemyTacticsMultiplier ?? 1
   const statBoost = ENEMY_BASE_STAT_BOOST
@@ -3101,8 +3161,13 @@ function persistBattleEnemy(run, pid) {
   if (!enemy || !combatOf(run, pid)) {
     return
   }
-  enemy.currentHp = Math.max(1, Math.floor(combatOf(run, pid).enemyHp))
-  enemy.currentMana = Math.max(0, Math.floor(combatOf(run, pid).enemyMana))
+  // La carte garde les points de vie du monstre à l'échelle de sa fiche : au combat suivant il
+  // repart blessé dans la même proportion, quels que soient les multiplicateurs du lieu.
+  const battle = combatOf(run, pid)
+  const sheetHp = enemyById(enemy.templateId)?.maxHp ?? battle.enemyStats.maxHp
+  const ratio = clamp(battle.enemyHp / Math.max(1, battle.enemyStats.maxHp), 0, 1)
+  enemy.currentHp = Math.max(1, Math.round(sheetHp * ratio))
+  enemy.currentMana = Math.max(0, Math.floor(battle.enemyMana))
 }
 
 function resolveEnemyDeath(run, pid, enemyRef) {
@@ -4492,6 +4557,9 @@ export function startCombat(run, pid, enemy) {
   const map = currentMap(run, pid)
   const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run, pid) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
   const scaled = applyDifficultyToEnemy(template, difficulty, mapLevelScale)
+  const tuning = enemyTuning(run, pid, enemy.isBoss)
+  scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * tuning.hp))
+  scaled.attack = Math.max(1, Math.floor(scaled.attack * tuning.attack))
   const hpRatio = clamp(enemy.currentHp / Math.max(1, template.maxHp), 0.05, 1)
   const manaRatio = clamp(enemy.currentMana / Math.max(1, template.maxMana || 1), 0, 1)
   const playerStats = derivedStats(run, pid)
@@ -4517,6 +4585,8 @@ export function startCombat(run, pid, enemy) {
     playerAp: 0,
     enemyAp: 0,
     bonusTurnUsed: false,
+    // un boss aux points de vie relevés perd patience d'autant plus tard
+    enrageDelay: enemy.isBoss ? tuning.hp : 1,
     actor: playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
   })
@@ -4683,7 +4753,7 @@ function updateBossPattern(run, pid, pattern) {
     battle.patternStep = 0
     enterBossPhase(run, pid, pattern.phases[battle.patternPhase])
   }
-  if (pattern.enrage && !battle.enraged && (battle.turn ?? 1) >= pattern.enrage.turn) {
+  if (pattern.enrage && !battle.enraged && (battle.turn ?? 1) >= Math.round(pattern.enrage.turn * (battle.enrageDelay ?? 1))) {
     battle.enraged = true
     appendLog(run, pid, `${battle.enemyName} : ${pattern.enrage.text}`)
     battle.enemyEffects.push({ id: uid('buff'), type: 'buff', stat: pattern.enrage.buff.stat, value: pattern.enrage.buff.value, turns: 99 })

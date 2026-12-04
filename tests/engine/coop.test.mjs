@@ -235,7 +235,13 @@ test('l’échelle des ennemis suit l’étage de celui qui se bat', () => {
     const low = engine.combatOf(run, ana).enemyStats
     const high = engine.combatOf(run, bo).enemyStats
     assert.ok(high.maxHp > low.maxHp, `plus de vie au deuxième étage (${low.maxHp} → ${high.maxHp})`)
-    assert.ok(high.attack >= low.attack)
+    // l'attaque suit aussi l'étage de celui qui se bat : relevée de 3 % par l'étage, baissée par le réglage
+    // du deuxième étage (les combats y durent plus longtemps) ; le premier étage n'a aucun réglage
+    assert.deepEqual(engine.enemyTuning(run, ana, false), { hp: 1, attack: 1 })
+    const tuning = engine.enemyTuning(run, bo, false)
+    assert.ok(tuning.hp > 1 && tuning.attack < 1, 'le deuxième étage a son réglage')
+    const expected = low.attack * 1.03 * tuning.attack
+    assert.ok(Math.abs(high.attack - expected) <= 1.5, `attaque au deuxième étage : ${high.attack}, attendue vers ${expected.toFixed(1)}`)
   })
 })
 

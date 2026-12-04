@@ -15,6 +15,7 @@
     "preview": "vite preview",
     "gen:ui": "node scripts/gen-ui-assets.mjs",
     "test:engine": "node tests/engine/run.mjs",
+    "sim:balance": "node tests/engine/sim/balance.mjs",
     "lint": "run-s lint:*",
     "lint:oxlint": "oxlint . --fix",
     "lint:eslint": "eslint . --fix --cache",

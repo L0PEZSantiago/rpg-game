@@ -1,0 +1,154 @@
+/**
+ * Simulateur d'équilibrage du solo, sans navigateur.
+ *
+ *   npm run sim:balance                       toutes les classes, 20 campagnes chacune
+ *   node tests/engine/sim/balance.mjs --runs=40 --classes=warrior,mage --profil=optimise
+ *
+ * Un joueur automatique « appliqué » joue la campagne carte après carte : il ouvre les coffres,
+ * récolte, s'équipe au mieux, améliore son équipement, prend ses passifs, puis affronte chaque
+ * monstre et le boss, en repartant de tous ses points de vie et de mana à chaque combat. Pour
+ * chaque combat on note en combien de tours du joueur le monstre tombe (les tours du monstre ne
+ * comptent pas, une action bonus de rapidité non plus) et ce que le combat a coûté.
+ *
+ * Options :
+ *   --runs=N            campagnes par classe (20)
+ *   --classes=a,b       classes jouées (toutes)
+ *   --profil=normal|optimise|les-deux     (les-deux)
+ *       normal    : passifs équilibrés, améliorations sûres (réussite ≥ 75 %), butin d'une partie simple
+ *       optimise  : passifs offensifs, améliorations poussées, donjon secret de chaque carte,
+ *                   coffres rouverts deux fois (comme un joueur qui marchande et fabrique)
+ *   --difficulte=normal|hard|hardcore     (normal)
+ *   --niveau=carte      le personnage arrive sur chaque carte au niveau qu'elle annonce (au lieu du
+ *                       niveau gagné en jouant) : ce que donnerait un joueur qui s'entraîne beaucoup
+ *   --ordre=monstres    le joueur affronte les monstres de base avant d'avoir ouvert les coffres de la
+ *                       carte (par défaut il fouille d'abord) : la vérité est entre les deux
+ *   --ressources=garde  points de vie et mana ne remontent pas tout seuls entre deux combats, comme en
+ *                       jeu : le héros boit ses potions, et va se faire soigner (« repos ») quand il est
+ *                       trop blessé pour repartir. Mesure l'usure, pas seulement la durée d'un combat
+ *   --immortel          en hardcore, la campagne continue après une mort (le combat reste compté comme
+ *                       perdu) : sans cela presque aucune campagne ne dépasse le premier boss
+ *   --cible=N           nombre de tours visé pour un monstre de base (4)
+ *   --mannequin         les monstres de base ont des points de vie sans fin pendant 5 tours : mesure
+ *                       les dégâts cumulés avant chaque tour, pour régler les points de vie
+ *   --plan=fichier.json multiplicateurs à l'essai, par rang de carte, appliqués par-dessus le moteur :
+ *                       { "basicHp": [..18], "basicAttack": [..18], "bossHp": [..18], "bossAttack": [..18] }
+ *   --detail            tableau par classe
+ *   --json              résultat brut en JSON
+ *
+ * La variable d'environnement ENGINE_PATH fait jouer une autre copie du moteur.
+ */
+import { readFileSync } from 'node:fs'
+import process from 'node:process'
+import { loadGame } from '../lib/load.mjs'
+import { PROFILES, mean, playCampaign, summarize } from './balance-lib.mjs'
+
+/* ── Options ─────────────────────────────────────────────────────────────────────────────── */
+
+function readOptions(argv) {
+  const options = { runs: 20, classes: null, profil: 'les-deux', difficulte: 'normal', niveau: 'jeu', ordre: 'coffres', ressources: 'pleines', cible: 4, immortel: false, mannequin: false, plan: null, detail: false, json: false }
+  for (const arg of argv) {
+    const [key, value] = arg.replace(/^--/, '').split('=')
+    if (key === 'runs' || key === 'cible') options[key] = Number(value)
+    else if (key === 'classes') options.classes = value.split(',')
+    else if (key === 'plan') options.plan = JSON.parse(readFileSync(value, 'utf8'))
+    else if (key in options) options[key] = value ?? true
+    else throw new Error(`Option inconnue : ${arg}`)
+  }
+  return options
+}
+
+const pct = (value) => (Number.isNaN(value) ? '   —' : `${String(Math.round(value * 100)).padStart(3)} %`)
+const num = (value, digits = 1) => (Number.isNaN(value) || value == null ? '  —' : value.toFixed(digits).padStart(5))
+
+function printTable(title, rows, wear = false) {
+  console.log(`\n${title}`)
+  console.log(`carte                        niv   PV monstre | tours  p10   méd.  moy.   p90 | < cible | victoires | PV perdus (moy., p90) | mana${wear ? ' | mana au départ | repos avant | potions bues' : ''}`)
+  for (const row of rows) {
+    const s = row.summary
+    console.log(
+      `${row.label.padEnd(28)} ${num(s.level)} ${num(s.enemyHp, 0).padStart(8)}   |      ${num(s.turnsP10)} ${num(s.turnsMedian)} ${num(s.turnsMean)} ${num(s.turnsP90)} |  ${pct(s.underTarget)} |     ${pct(s.winRate)} |        ${pct(s.hpLost)}  ${pct(s.hpLostP90)} | ${pct(s.manaSpent)}${wear ? ` |          ${pct(s.manaAtStart)} |       ${pct(s.rests)} | ${num(s.potions, 2)}` : ''}`,
+    )
+  }
+}
+
+function printDummy(title, rows) {
+  console.log(`\n${title}`)
+  console.log('carte                        niv   PV monstre | dégâts cumulés avant le tour 2 / 3 / 4 / 5 (médiane)      | avant le tour 4 : p75    p90 | PV pour tenir 3 tours pleins (p90) ÷ PV actuels')
+  for (const row of rows) {
+    const s = row.summary
+    const c = s.cumulative
+    if (!c[2]) continue
+    console.log(
+      `${row.label.padEnd(28)} ${num(s.level)} ${num(s.enemyHp, 0).padStart(8)}   | ${c.map((entry) => num(entry?.median ?? NaN, 0).padStart(7)).join(' ')}                         | ${num(c[2].p75, 0).padStart(12)} ${num(c[2].p90, 0).padStart(6)} | ×${(c[2].p90 / s.enemyHp).toFixed(2)}`,
+    )
+  }
+}
+
+/* ── Programme ───────────────────────────────────────────────────────────────────────────── */
+
+const options = readOptions(process.argv.slice(2))
+const enginePath = process.env.ENGINE_PATH
+const { engine, data, close } = await loadGame(enginePath ? { enginePath } : undefined)
+
+const classes = options.classes ?? data.CLASS_DEFINITIONS.map((entry) => entry.id)
+const wear = options.ressources === 'garde'
+const profiles = options.profil === 'les-deux' ? [PROFILES.normal, PROFILES.optimise] : [PROFILES[options.profil]]
+if (profiles.some((profile) => !profile)) throw new Error(`Profil inconnu : ${options.profil}`)
+
+const output = {}
+for (const profile of profiles) {
+  const all = []
+  const levels = []
+  for (const classId of classes) {
+    for (let seed = 1; seed <= options.runs; seed += 1) {
+      const result = playCampaign({ engine, data, classId, seed: seed * 7919 + classes.indexOf(classId) * 104729, profile, options })
+      for (const fight of result.fights) all.push({ ...fight, classId })
+      levels.push(result.level)
+    }
+  }
+
+  const byMap = (list) =>
+    data.MAP_ORDER.map((mapId, index) => ({
+      label: `${String(index).padStart(2)} ${mapId}`,
+      index,
+      summary: summarize(list.filter((fight) => fight.mapIndex === index), options.cible),
+    })).filter((row) => row.summary.fights)
+
+  const basic = all.filter((fight) => !fight.boss && !fight.secret)
+  const bosses = all.filter((fight) => fight.boss && !fight.secret)
+  const hidden = all.filter((fight) => !fight.boss && fight.secret)
+  output[profile.id] = {
+    basic: byMap(basic),
+    bosses: byMap(bosses),
+    secrets: byMap(hidden),
+    byClass: Object.fromEntries(classes.map((classId) => [classId, byMap(basic.filter((fight) => fight.classId === classId))])),
+    finalLevel: mean(levels),
+  }
+
+  if (options.json) continue
+  const head = `Profil ${profile.label} — ${classes.length} classe(s) × ${options.runs} campagne(s), difficulté ${options.difficulte}${options.niveau === 'carte' ? ', niveau des cartes' : ''}${options.ordre === 'monstres' ? ', monstres d’abord' : ''}${options.ressources === 'garde' ? ', ressources gardées' : ''}${options.immortel ? ', sans mort définitive' : ''}${options.plan ? ', plan à l’essai' : ''} — niveau final moyen ${mean(levels).toFixed(1)}`
+  console.log(`\n══ ${head}`)
+  if (options.mannequin) {
+    printDummy('Monstres de base, mesure au mannequin', output[profile.id].basic)
+  } else {
+    printTable(`Monstres de base (cible : au moins ${options.cible} tours du joueur)`, output[profile.id].basic, wear)
+  }
+  printTable('Boss', output[profile.id].bosses, wear)
+  if (hidden.length && !options.mannequin) printTable('Monstres de base des zones secrètes (rang de la carte d’origine)', output[profile.id].secrets, wear)
+  if (options.detail) {
+    console.log('\nMédiane des tours par classe (monstres de base)')
+    console.log(`carte                        ${classes.map((classId) => classId.slice(0, 8).padStart(9)).join('')}`)
+    for (const row of output[profile.id].basic) {
+      const cells = classes.map((classId) => {
+        const entry = output[profile.id].byClass[classId].find((candidate) => candidate.index === row.index)
+        if (!entry) return '        —'
+        const value = options.mannequin ? entry.summary.cumulative[2]?.median : entry.summary.turnsMedian
+        return num(value ?? NaN, options.mannequin ? 0 : 1).padStart(9)
+      })
+      console.log(`${row.label.padEnd(28)} ${cells.join('')}`)
+    }
+  }
+}
+
+if (options.json) console.log(JSON.stringify(output))
+await close()
