@@ -1,0 +1,128 @@
+/**
+ * Une sauvegarde d'avant le coop (un seul héros dans run.player) doit se charger sans rien perdre.
+ *
+ * Les fichiers de fixtures/ sont de vraies sauvegardes écrites par le jeu au commit 394f15a,
+ * dernier commit avant le passage du moteur « au pluriel ».
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { botsFor, campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+
+const game = useGame()
+
+const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'))
+
+const FIXTURES = {
+  'v1-combat-secret-zone': 'en plein combat dans une zone secrète',
+  'v1-camp-with-return': 'au campement, avec une carte de retour',
+  'v1-loot-window': 'fenêtre de butin ouverte, dans un donjon généré',
+  'v1-level-up-window': 'fenêtre de montée de niveau ouverte',
+}
+
+/** Ce que l'ancien format rangeait dans la campagne ou le monde, et où le personnage le porte désormais. */
+const MOVED = {
+  phase: (old) => old.phase,
+  pendingLootModal: (old) => old.pendingLootModal,
+  levelUpModal: (old) => old.levelUpModal,
+  eventLog: (old) => old.eventLog,
+  hubReturnMapId: (old) => old.hubReturnMapId ?? null,
+  position: (old) => old.world.playerPosition,
+  mapId: (old) => old.world.currentMapId,
+  mapIndex: (old) => old.world.currentMapIndex,
+  returnMapId: (old) => old.world.returnMapId,
+}
+
+for (const [name, situation] of Object.entries(FIXTURES)) {
+  test(`ancienne sauvegarde ${situation} : rien n’est perdu`, () => {
+    const { engine } = game
+    const old = fixture(name)
+    const run = engine.hydrateRun(fixture(name))
+
+    assert.equal(run.saveVersion, engine.SAVE_VERSION)
+    assert.deepEqual(run.playerOrder, ['p1'])
+    assert.deepEqual(campaignProblems(engine, run), [])
+    const hero = engine.playerOf(run, 'p1')
+
+    // toute la fiche du héros est reprise telle quelle
+    for (const key of Object.keys(old.player)) {
+      assert.deepEqual(saved(hero[key]), old.player[key], `fiche : ${key}`)
+    }
+    // ce qui vivait dans la campagne ou le monde est maintenant porté par le personnage
+    for (const [key, from] of Object.entries(MOVED)) {
+      assert.deepEqual(saved(hero[key]) ?? null, from(old) ?? null, `déplacé dans la fiche : ${key}`)
+    }
+    assert.equal(hero.away, false)
+
+    // le combat en cours est repris à l'identique, avec son participant et sa carte
+    if (old.combat) {
+      assert.equal(run.combats.length, 1)
+      const { id, mapId, participants, ...rest } = saved(run.combats[0])
+      assert.deepEqual(rest, old.combat)
+      assert.deepEqual({ id, mapId, participants }, { id: 'c1', mapId: old.world.currentMapId, participants: ['p1'] })
+    } else {
+      assert.deepEqual(run.combats, [])
+    }
+
+    // le monde commun est intact : toutes les cartes visitées, leurs ennemis, coffres, PNJ…
+    assert.deepEqual(Object.keys(run.world.maps), Object.keys(old.world.maps))
+    for (const [mapId, before] of Object.entries(old.world.maps)) {
+      const after = saved(run.world.maps[mapId])
+      for (const key of Object.keys(before)) {
+        if (key === 'discovered') {
+          // le chargement révèle les abords du héros : il ne peut qu'ajouter des cases (hors brouillard hardcore)
+          if (old.metadata.difficulty !== 'hardcore') {
+            for (const cell of before.discovered) assert.ok(after.discovered.includes(cell), `${mapId} : case ${cell} toujours découverte`)
+          }
+          continue
+        }
+        assert.deepEqual(after[key], before[key], `carte ${mapId} : ${key}`)
+      }
+    }
+    for (const key of ['shopStock', 'spawnCounters', 'generatedMaps']) {
+      assert.deepEqual(saved(run.world[key]), old.world[key], `monde : ${key}`)
+    }
+    for (const key of ['gameOver', 'hardcoreDeath', 'victory']) {
+      assert.equal(run[key], old[key], key)
+    }
+    assert.deepEqual(saved(run.metadata), old.metadata)
+  })
+
+  test(`ancienne sauvegarde ${situation} : la partie reprend et se rejoue`, () => {
+    const { engine } = game
+    seeded(31, () => {
+      const holder = { run: engine.hydrateRun(fixture(name)) }
+      // enregistrer la campagne convertie puis la recharger ne change plus rien
+      assert.deepEqual(saved(engine.hydrateRun(saved(holder.run))), saved(holder.run))
+
+      const [{ bot }] = botsFor(game, holder, 5)
+      for (let step = 0; step < 200 && !holder.run.gameOver; step += 1) {
+        const { action, result } = bot.step()
+        assert.ok(!(typeof result === 'string' && result.startsWith('!')), `pas ${step}, ${action} : ${result}`)
+        assert.deepEqual(campaignProblems(engine, holder.run), [], `après le pas ${step} (${action})`)
+      }
+    })
+  })
+}
+
+test('une ancienne campagne peut accueillir un deuxième personnage', () => {
+  const { engine, data } = game
+  seeded(32, () => {
+    const run = engine.hydrateRun(fixture('v1-camp-with-return'))
+    const friend = engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    assert.equal(friend.id, 'p2')
+    assert.equal(friend.mapId, data.MAP_ORDER[0])
+    assert.equal(friend.level, 1)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('une sauvegarde d’une version plus récente du jeu est refusée, pas abîmée', () => {
+  const { engine } = game
+  const run = seeded(33, () => engine.createRun({ name: 'Aelys', classId: 'mage', difficulty: 'normal' }))
+  const future = { ...saved(run), saveVersion: engine.SAVE_VERSION + 1 }
+  const untouched = JSON.stringify(future)
+  assert.equal(engine.hydrateRun(future), null)
+  assert.equal(JSON.stringify(future), untouched)
+  assert.equal(engine.hydrateRun(null), null)
+})

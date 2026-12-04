@@ -88,6 +88,7 @@ import {
   openNearbyChest,
   performChallengeRoll,
   claimChallengeReward,
+  combatOf,
   rarityUpgradeCostInfo,
   socketInfoForItem,
   insertSpiritStone,
@@ -138,6 +139,14 @@ const hasSave = ref(false)
 const saveTimestamp = ref('')
 const runHistory = ref([])
 const run = ref(null)
+/**
+ * Le personnage joué sur cet appareil. Une campagne peut en contenir plusieurs (run.players) :
+ * l'interface n'affiche et ne pilote que celui-ci. En solo, c'est le seul.
+ */
+const heroId = computed(() => run.value?.playerOrder?.[0] ?? null)
+const hero = computed(() => (heroId.value ? run.value.players[heroId.value] : null))
+/** Le combat auquel ce personnage participe, ou null. */
+const heroCombat = computed(() => (heroId.value ? combatOf(run.value, heroId.value) : null))
 
 const npcOpen = ref(false)
 const questPanelOpen = ref(false)
@@ -242,15 +251,15 @@ const selectedClassSprite = computed(() => {
   return spriteSetForSource(source).idle || source
 })
 
-const activeMap = computed(() => (run.value ? currentMap(run.value) : null))
-const activeMapState = computed(() => (run.value ? currentMapState(run.value) : null))
-const stats = computed(() => (run.value ? derivedStats(run.value) : null))
-const unlockedPlayerSkills = computed(() => (run.value ? unlockedSkills(run.value) : []))
+const activeMap = computed(() => (run.value ? currentMap(run.value, heroId.value) : null))
+const activeMapState = computed(() => (run.value ? currentMapState(run.value, heroId.value) : null))
+const stats = computed(() => (run.value ? derivedStats(run.value, heroId.value) : null))
+const unlockedPlayerSkills = computed(() => (run.value ? unlockedSkills(run.value, heroId.value) : []))
 const currentClass = computed(() => {
   if (!run.value) {
     return null
   }
-  return CLASS_DEFINITIONS.find((entry) => entry.id === run.value.player.classId) ?? null
+  return CLASS_DEFINITIONS.find((entry) => entry.id === hero.value.classId) ?? null
 })
 const playerPortrait = computed(() => currentClass.value?.portrait ?? CLASS_DEFINITIONS[0]?.portrait ?? '')
 const playerIdleSprite = computed(() => {
@@ -272,8 +281,8 @@ function interactionRank(choice) {
 }
 
 const interactionChoices = computed(() => {
-  if (!run.value || run.value.combat || run.value.gameOver) return []
-  return nearbyInteractions(run.value)
+  if (!run.value || heroCombat.value || run.value.gameOver) return []
+  return nearbyInteractions(run.value, heroId.value)
     .map((choice, index) => ({ ...choice, rank: interactionRank(choice), index }))
     .sort((a, b) => a.rank - b.rank || a.index - b.index)
 })
@@ -299,33 +308,33 @@ const currentNpc = computed(() => reachable('npc'))
 const currentResource = computed(() => reachable('resource'))
 const currentChest = computed(() => reachable('chest'))
 const currentLever = computed(() => reachable('lever'))
-const progress = computed(() => (run.value ? progressSummary(run.value) : null))
+const progress = computed(() => (run.value ? progressSummary(run.value, heroId.value) : null))
 
 const npcQuests = computed(() => {
   if (!run.value || !currentNpc.value || currentNpc.value.role !== 'quest') {
     return []
   }
-  return availableQuestsForNpc(run.value, currentNpc.value.id).map((quest) => {
-    const isActive = run.value.player.quests.active.includes(quest.id)
+  return availableQuestsForNpc(run.value, heroId.value, currentNpc.value.id).map((quest) => {
+    const isActive = hero.value.quests.active.includes(quest.id)
     return {
       ...quest,
       isActive,
-      progress: questProgress(run.value, quest.id),
-      isComplete: isActive && isQuestComplete(run.value, quest.id),
+      progress: questProgress(run.value, heroId.value, quest.id),
+      isComplete: isActive && isQuestComplete(run.value, heroId.value, quest.id),
     }
   })
 })
 
 const activeQuestsList = computed(() => {
   if (!run.value) return []
-  return run.value.player.quests.active
+  return hero.value.quests.active
     .map((questId) => {
       const quest = QUESTS.find((entry) => entry.id === questId)
       if (!quest) return null
       return {
         ...quest,
-        progress: questProgress(run.value, questId),
-        isComplete: isQuestComplete(run.value, questId),
+        progress: questProgress(run.value, heroId.value, questId),
+        isComplete: isQuestComplete(run.value, heroId.value, questId),
       }
     })
     .filter(Boolean)
@@ -333,7 +342,7 @@ const activeQuestsList = computed(() => {
 
 const completedQuestsList = computed(() => {
   if (!run.value) return []
-  return run.value.player.quests.completed
+  return hero.value.quests.completed
     .map((questId) => QUESTS.find((entry) => entry.id === questId))
     .filter(Boolean)
 })
@@ -341,7 +350,7 @@ const completedQuestsList = computed(() => {
 // Bulle de dialogue : premier contact avec un levier de puzzle
 watch(currentLever, (lever) => {
   if (!lever || !run.value) return
-  const mapId = run.value.world.currentMapId
+  const mapId = hero.value.mapId
   const mapDef = MAPS[mapId]
   if (!mapDef?.leverPuzzle?.order?.includes(lever.id)) return
   if (puzzleHintShownMaps.has(mapId)) return
@@ -361,18 +370,18 @@ function npcStatus(npc) {
     return npc.completed ? 'done' : 'todo'
   }
   if (npc.role === 'shrine') {
-    return run.value.player.lunarBlessingReceived ? 'done' : 'todo'
+    return hero.value.lunarBlessingReceived ? 'done' : 'todo'
   }
   if (npc.role === 'lore') {
-    const riddle = getNpcRiddle(run.value, npc.id)
+    const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
     if (riddle && !riddle.locked) return 'todo'
     return npc.met ? 'done' : 'todo'
   }
   if (npc.role === 'quest') {
-    const quests = availableQuestsForNpc(run.value, npc.id)
+    const quests = availableQuestsForNpc(run.value, heroId.value, npc.id)
     if (!quests.length) return npc.met ? 'done' : 'todo'
-    const active = run.value.player.quests.active
-    const pending = quests.some((quest) => !active.includes(quest.id) || isQuestComplete(run.value, quest.id))
+    const active = hero.value.quests.active
+    const pending = quests.some((quest) => !active.includes(quest.id) || isQuestComplete(run.value, heroId.value, quest.id))
     return pending ? 'todo' : null
   }
   return null
@@ -469,7 +478,7 @@ function triggerInteraction(choice) {
     harvestAction()
   } else if (choice.kind === 'lever') {
     const leverId = choice.entity.id
-    const result = activateLever(run.value, leverId)
+    const result = activateLever(run.value, heroId.value, leverId)
     if (result.ok) {
       if (result.wrongSequence) {
         // Mauvais ordre — animer tous les leviers du puzzle en shake rouge
@@ -512,10 +521,10 @@ function triggerInteraction(choice) {
 }
 
 const combatEnemy = computed(() => {
-  if (!run.value?.combat) {
+  if (!heroCombat.value) {
     return null
   }
-  return ENEMY_TEMPLATES[run.value.combat.enemyTemplateId] ?? null
+  return ENEMY_TEMPLATES[heroCombat.value.enemyTemplateId] ?? null
 })
 const characterStatRows = computed(() => {
   if (!run.value || !stats.value) {
@@ -538,10 +547,10 @@ const passiveResetRemaining = computed(() => {
   if (!run.value) {
     return PASSIVE_RESET_RULES.limit
   }
-  const used = run.value.player.passiveResetsUsed ?? 0
+  const used = hero.value.passiveResetsUsed ?? 0
   return Math.max(0, PASSIVE_RESET_RULES.limit - used)
 })
-const passivePointBadge = computed(() => Math.max(0, run.value?.player?.passivePoints ?? 0))
+const passivePointBadge = computed(() => Math.max(0, hero.value?.passivePoints ?? 0))
 const merchantShopEntries = computed(() =>
   CONSUMABLES_SHOP.map((shop) => {
     const limited = (shop.stock ?? 0) > 0
@@ -558,17 +567,17 @@ const consumableItems = computed(() => {
   if (!run.value) {
     return []
   }
-  return run.value.player.inventory.filter((entry) => entry.kind === 'consumable')
+  return hero.value.inventory.filter((entry) => entry.kind === 'consumable')
 })
-const combatLogEntries = computed(() => (run.value ? run.value.eventLog.slice(0, 25) : []))
+const combatLogEntries = computed(() => (run.value ? hero.value.eventLog.slice(0, 25) : []))
 const fleeRate = computed(() => {
-  if (!run.value?.combat) {
+  if (!heroCombat.value) {
     return 0
   }
-  return Math.round(getFleeChance(run.value) * 100)
+  return Math.round(getFleeChance(run.value, heroId.value) * 100)
 })
 const shouldEmphasizeEndTurn = computed(() => {
-  if (!run.value?.combat || run.value.combat.actor !== 'player') {
+  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
     return false
   }
   const canAttack = normalAttackReady()
@@ -581,7 +590,7 @@ const npcDialogueSceneEnabled = computed(() => {
 })
 const wanderingMerchantStock = computed(() => {
   if (!run.value || !wanderingMerchantModal.value) return []
-  return getWanderingMerchantStock(run.value, wanderingMerchantModal.value.npcId)
+  return getWanderingMerchantStock(run.value, heroId.value, wanderingMerchantModal.value.npcId)
 })
 const npcIdleSprite = computed(() => {
   const source = currentNpc.value?.portrait ?? ''
@@ -607,22 +616,22 @@ const COMBAT_CONSUMABLE_GROUP_DEFS = [
 ]
 
 
-const isInHub = computed(() => run.value?.phase === 'hub')
-const hubNextLevel = computed(() => (run.value ? nextLevelInfo(run.value) : null))
+const isInHub = computed(() => hero.value?.phase === 'hub')
+const hubNextLevel = computed(() => (run.value ? nextLevelInfo(run.value, heroId.value) : null))
 const forgeSelectedItem = computed(() => {
   if (!run.value || !forgeSelectedItemId.value) return null
-  const inv = run.value.player.inventory.find((i) => i.id === forgeSelectedItemId.value)
+  const inv = hero.value.inventory.find((i) => i.id === forgeSelectedItemId.value)
   if (inv) return inv
   for (const slot of ['weapon', 'armor', 'trinket']) {
-    if (run.value.player.equipment[slot]?.id === forgeSelectedItemId.value) return run.value.player.equipment[slot]
+    if (hero.value.equipment[slot]?.id === forgeSelectedItemId.value) return hero.value.equipment[slot]
   }
   return null
 })
 const forgeUpgradeCost = computed(() =>
-  run.value && forgeSelectedItemId.value ? upgradeCostInfo(run.value, forgeSelectedItemId.value) : null,
+  run.value && forgeSelectedItemId.value ? upgradeCostInfo(run.value, heroId.value, forgeSelectedItemId.value) : null,
 )
 const forgeRarityUpgradeCost = computed(() =>
-  run.value && forgeSelectedItemId.value ? rarityUpgradeCostInfo(run.value, forgeSelectedItemId.value) : null,
+  run.value && forgeSelectedItemId.value ? rarityUpgradeCostInfo(run.value, heroId.value, forgeSelectedItemId.value) : null,
 )
 const forgeStabilityShardCost = computed(() => {
   const item = forgeSelectedItem.value
@@ -631,20 +640,20 @@ const forgeStabilityShardCost = computed(() => {
   return item.rarity === 'legendary' && level === 4 ? 2 : 1
 })
 const forgeSocketInfo = computed(() =>
-  run.value && forgeSelectedItemId.value ? socketInfoForItem(run.value, forgeSelectedItemId.value, { atNpc: Boolean(spiritSocketerModal.value) }) : null,
+  run.value && forgeSelectedItemId.value ? socketInfoForItem(run.value, heroId.value, forgeSelectedItemId.value, { atNpc: Boolean(spiritSocketerModal.value) }) : null,
 )
 const hubEquipmentItems = computed(() => {
   if (!run.value) return []
   const items = []
   for (const slot of ['weapon', 'armor', 'trinket']) {
-    const eq = run.value.player.equipment[slot]
+    const eq = hero.value.equipment[slot]
     if (eq) items.push({ ...eq, _isEquipped: true })
   }
   return items
 })
 const hubInventoryEquipment = computed(() => {
   if (!run.value) return []
-  return run.value.player.inventory.filter((i) => i.kind === 'equipment')
+  return hero.value.inventory.filter((i) => i.kind === 'equipment')
 })
 
 function consumableGroupIdFromEffect(effect) {
@@ -665,7 +674,7 @@ const inventoryGroups = computed(() => {
   const groups = INVENTORY_GROUP_DEFS.map((entry) => ({ ...entry, items: [] }))
   const byId = Object.fromEntries(groups.map((entry) => [entry.id, entry]))
 
-  for (const item of run.value.player.inventory) {
+  for (const item of hero.value.inventory) {
     if (item.kind === 'consumable') {
       byId.consumable.items.push(item)
       continue
@@ -699,14 +708,14 @@ const itemDetailItem = computed(() => {
   if (!run.value || !itemDetailModal.value) return null
   const id = itemDetailModal.value
   return (
-    run.value.player.inventory.find((entry) => entry.id === id) ??
-    Object.values(run.value.player.equipment).find((entry) => entry?.id === id) ??
+    hero.value.inventory.find((entry) => entry.id === id) ??
+    Object.values(hero.value.equipment).find((entry) => entry?.id === id) ??
     null
   )
 })
 const itemDetailIsEquipped = computed(() => {
   const item = itemDetailItem.value
-  return Boolean(item && run.value?.player.equipment?.[item.slot]?.id === item.id)
+  return Boolean(item && hero.value?.equipment?.[item.slot]?.id === item.id)
 })
 
 function openItemDetail(item) {
@@ -856,24 +865,24 @@ function consumableDisableReason(item) {
     return ''
   }
 
-  const maxHp = stats.value?.maxHp ?? run.value.player.hp
-  const maxMana = stats.value?.maxMana ?? run.value.player.mana
-  if (run.value.combat) {
-    if (run.value.combat.actor !== 'player') {
+  const maxHp = stats.value?.maxHp ?? hero.value.hp
+  const maxMana = stats.value?.maxMana ?? hero.value.mana
+  if (heroCombat.value) {
+    if (heroCombat.value.actor !== 'player') {
       return 'Attends ton tour.'
     }
-    if (run.value.combat.playerAp < 2) {
+    if (heroCombat.value.playerAp < 2) {
       return 'Il faut 2 PA pour utiliser un consommable.'
     }
   }
 
-  if ((item.effect === 'heal_50' || item.effect === 'heal_80') && run.value.player.hp >= maxHp) {
+  if ((item.effect === 'heal_50' || item.effect === 'heal_80') && hero.value.hp >= maxHp) {
     return 'PV déjà au maximum.'
   }
-  if (item.effect === 'mana_60' && run.value.player.mana >= maxMana) {
+  if (item.effect === 'mana_60' && hero.value.mana >= maxMana) {
     return 'Mana déjà au maximum.'
   }
-  if (item.effect === 'heal_45_mana_35' && run.value.player.hp >= maxHp && run.value.player.mana >= maxMana) {
+  if (item.effect === 'heal_45_mana_35' && hero.value.hp >= maxHp && hero.value.mana >= maxMana) {
     return 'PV et mana déjà au maximum.'
   }
   return ''
@@ -890,7 +899,7 @@ function recipeRequirements(recipeId) {
 function recipeRequirementEntries(recipe) {
   const required = recipeRequirements(recipe.id)
   return Object.entries(required).map(([material, needed]) => {
-    const owned = run.value?.player?.materials?.[material] ?? 0
+    const owned = hero.value?.materials?.[material] ?? 0
     return {
       material,
       label: MATERIAL_LABELS[material] ?? material,
@@ -902,20 +911,20 @@ function recipeRequirementEntries(recipe) {
 }
 
 function canCraftRecipe(recipe) {
-  return Boolean(run.value) && canCraft(run.value, recipe.id)
+  return Boolean(run.value) && canCraft(run.value, heroId.value, recipe.id)
 }
 
 const campfireCount = computed(() => {
   if (!run.value) return 0
-  const item = run.value.player.inventory.find(i => i.kind === 'consumable' && i.effect === 'campfire')
+  const item = hero.value.inventory.find(i => i.kind === 'consumable' && i.effect === 'campfire')
   return item?.quantity ?? 0
 })
 
 function handleHubUseCampfire() {
   if (!run.value) return
-  const item = run.value.player.inventory.find(i => i.kind === 'consumable' && i.effect === 'campfire')
+  const item = hero.value.inventory.find(i => i.kind === 'consumable' && i.effect === 'campfire')
   if (!item) return
-  const result = useConsumable(run.value, item.id)
+  const result = useConsumable(run.value, heroId.value, item.id)
   if (!result.ok) setInfo(result.reason)
   else playUiSound(UI_SOUND_BANK.drinkPotion, 0.28)
   persistRun()
@@ -923,7 +932,7 @@ function handleHubUseCampfire() {
 
 function handleHubUseConsumable(itemId) {
   if (!run.value) return
-  const result = useConsumable(run.value, itemId)
+  const result = useConsumable(run.value, heroId.value, itemId)
   if (!result.ok) setInfo(result.reason)
   else playUiSound(UI_SOUND_BANK.drinkPotion, 0.28)
   persistRun()
@@ -931,7 +940,7 @@ function handleHubUseConsumable(itemId) {
 
 const quickTorchItem = computed(() => {
   if (!run.value) return null
-  return run.value.player.inventory.find(i => i.kind === 'consumable' && (i.effect === 'torch' || i.effect === 'vision_boost')) ?? null
+  return hero.value.inventory.find(i => i.kind === 'consumable' && (i.effect === 'torch' || i.effect === 'vision_boost')) ?? null
 })
 
 function handleQuickUseTorch() {
@@ -981,7 +990,7 @@ function forgeGameFinish(success) {
   if (!game) return
   cancelAnimationFrame(forgeGameFrame)
   forgeGameFrame = null
-  const result = craftItem(run.value, game.recipeId, { quality: success ? 'perfect' : 'good' })
+  const result = craftItem(run.value, heroId.value, game.recipeId, { quality: success ? 'perfect' : 'good' })
   if (!result.ok) {
     setInfo(result.reason)
     forgeGame.value = null
@@ -1031,11 +1040,11 @@ function isEquipmentRecipe(recipeId) {
 
 function handleHubCraft(recipeId) {
   if (!run.value) return
-  if (isEquipmentRecipe(recipeId) && canCraft(run.value, recipeId)) {
+  if (isEquipmentRecipe(recipeId) && canCraft(run.value, heroId.value, recipeId)) {
     startForgeGame(recipeId)
     return
   }
-  const result = craftItem(run.value, recipeId)
+  const result = craftItem(run.value, heroId.value, recipeId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -1081,7 +1090,7 @@ function equippedItemForComparison(item) {
   if (!run.value || item?.kind !== 'equipment') {
     return null
   }
-  return run.value.player.equipment?.[item.slot] ?? null
+  return hero.value.equipment?.[item.slot] ?? null
 }
 
 function equipmentCompareRows(item) {
@@ -1352,9 +1361,9 @@ const lastPlayerDeaths = ref(0)
 let combatPopupSeed = 0
 let lootModalTimer = null
 
-const activeCombatView = computed(() => run.value?.combat ?? combatOutro.value)
+const activeCombatView = computed(() => heroCombat.value ?? combatOutro.value)
 const combatEnemyVisual = computed(() => {
-  if (run.value?.combat) {
+  if (heroCombat.value) {
     return combatEnemy.value
   }
   if (!combatOutro.value?.enemyTemplateId) {
@@ -1370,8 +1379,8 @@ const combatSceneStyle = computed(() => {
   }
 })
 const combatTurnLabel = computed(() => {
-  if (run.value?.combat) {
-    return run.value.combat.actor === 'player' ? 'Ton tour' : 'Tour ennemi'
+  if (heroCombat.value) {
+    return heroCombat.value.actor === 'player' ? 'Ton tour' : 'Tour ennemi'
   }
   if (combatOutro.value?.result === 'victory') {
     return 'Victoire'
@@ -1426,8 +1435,8 @@ function effectPills(effects) {
     .filter(Boolean)
 }
 
-const playerEffectPills = computed(() => effectPills(run.value?.combat?.playerEffects))
-const enemyEffectPills = computed(() => effectPills(run.value?.combat?.enemyEffects))
+const playerEffectPills = computed(() => effectPills(heroCombat.value?.playerEffects))
+const enemyEffectPills = computed(() => effectPills(heroCombat.value?.enemyEffects))
 const combatSpriteScale = computed(() => {
   const playerIdle = combatSpriteSet.player.idle ?? ''
   const playerScale = playerIdle.includes('/Body_A/Animations/') ? 1.34 : 1
@@ -1472,16 +1481,16 @@ function clearLootModalTimer() {
 }
 
 function openPendingLootModal() {
-  if (!run.value?.pendingLootModal) {
+  if (!hero.value?.pendingLootModal) {
     return
   }
-  const pending = run.value.pendingLootModal
+  const pending = hero.value.pendingLootModal
   lootModal.value = {
     ...pending,
     materials: [...(pending.materials ?? [])],
     items: [...(pending.items ?? [])],
   }
-  run.value.pendingLootModal = null
+  hero.value.pendingLootModal = null
   persistRun()
 }
 
@@ -1911,7 +1920,7 @@ function syncBackgroundMusic() {
     return
   }
 
-  if (run.value.combat) {
+  if (heroCombat.value) {
     stopMusicTrack(worldMusic)
     startMusicTrack(battleMusic, BACKGROUND_MUSIC.battle, 0.22)
     return
@@ -2069,7 +2078,7 @@ function findCombatSkillByName(side, skillName) {
   if (side === 'player') {
     return skillCatalog.value.find((skill) => skill.name === skillName) ?? null
   }
-  const enemySkills = run.value?.combat
+  const enemySkills = heroCombat.value
     ? combatEnemy.value?.skills ?? []
     : combatOutro.value?.enemySkills ?? combatEnemyVisual.value?.skills ?? []
   return enemySkills.find((skill) => skill.name === skillName) ?? null
@@ -2125,8 +2134,8 @@ function processCombatLogEntry(entry, delayMs = 0) {
   }
   const text = normalizeCombatLog(entry)
   const lower = text.toLowerCase()
-  const playerName = run.value.player.name.toLowerCase()
-  const enemyName = (run.value.combat?.enemyName ?? combatOutro.value?.enemyName ?? '').toLowerCase()
+  const playerName = hero.value.name.toLowerCase()
+  const enemyName = (heroCombat.value?.enemyName ?? combatOutro.value?.enemyName ?? '').toLowerCase()
 
   if (lower.includes(' vaincu: ')) {
     queueCombatFx(() => {
@@ -2177,7 +2186,7 @@ function processNewCombatLogs() {
     lastCombatTopLog.value = ''
     return
   }
-  const currentTop = run.value.eventLog[0] ?? ''
+  const currentTop = hero.value.eventLog[0] ?? ''
   if (!currentTop) {
     return
   }
@@ -2190,7 +2199,7 @@ function processNewCombatLogs() {
   }
 
   const pending = []
-  for (const entry of run.value.eventLog) {
+  for (const entry of hero.value.eventLog) {
     if (entry === lastCombatTopLog.value) {
       break
     }
@@ -2201,7 +2210,7 @@ function processNewCombatLogs() {
   }
   lastCombatTopLog.value = currentTop
 
-  if (!run.value.combat && !combatOutro.value) {
+  if (!heroCombat.value && !combatOutro.value) {
     return
   }
 
@@ -2249,12 +2258,12 @@ function startCombatOutro(previousBattle, result) {
 }
 
 watch(
-  () => run.value?.combat,
+  () => heroCombat.value,
   (battle, previousBattle) => {
     if (!battle) {
       closeCombatIntro()
       if (previousBattle) {
-        const currentDeaths = run.value?.player?.deaths ?? lastPlayerDeaths.value
+        const currentDeaths = hero.value?.deaths ?? lastPlayerDeaths.value
         const playerDefeat = currentDeaths > lastPlayerDeaths.value
         const enemyDefeat = previousBattle.enemyHp <= 0
         if (enemyDefeat || playerDefeat) {
@@ -2267,16 +2276,16 @@ watch(
         combatOutro.value = null
         resetCombatVisuals()
       }
-      lastCombatTopLog.value = run.value?.eventLog?.[0] ?? ''
-      lastPlayerDeaths.value = run.value?.player?.deaths ?? 0
+      lastCombatTopLog.value = hero.value?.eventLog?.[0] ?? ''
+      lastPlayerDeaths.value = hero.value?.deaths ?? 0
       return
     }
 
     clearCombatFxTimers()
     combatOutro.value = null
     resetCombatVisuals(false)
-    lastCombatTopLog.value = run.value?.eventLog?.[0] ?? ''
-    lastPlayerDeaths.value = run.value?.player?.deaths ?? 0
+    lastCombatTopLog.value = hero.value?.eventLog?.[0] ?? ''
+    lastPlayerDeaths.value = hero.value?.deaths ?? 0
     combatIntroActive.value = true
     if (combatIntroTimer) window.clearTimeout(combatIntroTimer)
     combatIntroTimer = window.setTimeout(closeCombatIntro, 2800)
@@ -2284,7 +2293,7 @@ watch(
 )
 
 watch(
-  () => (run.value?.combat ? [run.value.player.hp, run.value.combat.enemyHp] : null),
+  () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp] : null),
   (current, previous) => {
     if (!current || !previous) {
       return
@@ -2313,7 +2322,7 @@ watch(
 )
 
 watch(
-  () => run.value?.eventLog?.[0] ?? '',
+  () => hero.value?.eventLog?.[0] ?? '',
   () => {
     processNewCombatLogs()
   },
@@ -2357,7 +2366,7 @@ watch(
 )
 
 watch(
-  () => [Boolean(run.value), Boolean(run.value?.combat), Boolean(run.value?.gameOver)],
+  () => [Boolean(run.value), Boolean(heroCombat.value), Boolean(run.value?.gameOver)],
   () => {
     syncBackgroundMusic()
   },
@@ -2394,7 +2403,7 @@ watch(
     }
 
     const seeded = new Map()
-    for (const item of current.player.inventory) {
+    for (const item of hero.value.inventory) {
       seeded.set(item.id, item.quantity ?? 1)
     }
     inventorySnapshot.value = seeded
@@ -2405,7 +2414,7 @@ watch(
 )
 
 watch(
-  () => Boolean(run.value?.levelUpModal),
+  () => Boolean(hero.value?.levelUpModal),
   (isOpen, wasOpen) => {
     if (isOpen && !wasOpen) {
       playUiSound(UI_SOUND_BANK.levelUp, 0.34)
@@ -2414,7 +2423,7 @@ watch(
 )
 
 watch(
-  () => (run.value ? `${run.value.world.currentMapId}:${run.value.world.playerPosition.x}:${run.value.world.playerPosition.y}` : ''),
+  () => (run.value ? `${hero.value.mapId}:${hero.value.position.x}:${hero.value.position.y}` : ''),
   () => {
     if (!run.value) {
       return
@@ -2462,7 +2471,7 @@ function syncMapEnemyVisuals() {
 }
 
 watch(
-  () => [run.value?.world?.currentMapId, activeMapState.value?.enemies],
+  () => [hero.value?.mapId, activeMapState.value?.enemies],
   () => {
     syncMapEnemyVisuals()
   },
@@ -2472,7 +2481,7 @@ watch(
 watch(
   () => run.value,
   (r) => {
-    if (r && !r.combat) {
+    if (r && !heroCombat.value) {
       startMapEnemyMovementInterval()
     } else if (!r) {
       stopMapEnemyMovementInterval()
@@ -2558,22 +2567,22 @@ watch(
 )
 
 watch(
-  () => [run.value?.eventLog?.length ?? 0, run.value?.eventLog?.[0] ?? ''],
+  () => [hero.value?.eventLog?.length ?? 0, hero.value?.eventLog?.[0] ?? ''],
   ([newLen, newTop], [oldLen, oldTop]) => {
-    if (!run.value?.combat) return
+    if (!heroCombat.value) return
     if (newLen === oldLen && newTop === oldTop) return
     // Quand le log est plafondé (newLen === oldLen), on ne sait pas combien d'entrées ont bougé :
     // on pousse au moins la plus récente. Sinon on pousse toutes les nouvelles.
     const added = newLen > (oldLen ?? 0) ? newLen - (oldLen ?? 0) : 1
     for (let i = added - 1; i >= 0; i--) {
-      const entry = run.value.eventLog[i]
+      const entry = hero.value.eventLog[i]
       if (entry) startCombatDialogueAnimation(entry)
     }
   },
 )
 
 watch(
-  () => Boolean(run.value?.combat),
+  () => Boolean(heroCombat.value),
   (inCombat) => {
     if (!inCombat) {
       stopCombatDialogueAnimation()
@@ -2586,14 +2595,14 @@ watch(
 )
 
 watch(
-  () => (run.value ? run.value.player.inventory.map((item) => `${item.id}:${item.quantity ?? 1}`).sort().join('|') : ''),
+  () => (run.value ? hero.value.inventory.map((item) => `${item.id}:${item.quantity ?? 1}`).sort().join('|') : ''),
   () => {
     if (!run.value) {
       return
     }
 
     const currentSnapshot = new Map()
-    for (const item of run.value.player.inventory) {
+    for (const item of hero.value.inventory) {
       currentSnapshot.set(item.id, item.quantity ?? 1)
     }
 
@@ -2603,7 +2612,7 @@ watch(
       return
     }
 
-    for (const item of run.value.player.inventory) {
+    for (const item of hero.value.inventory) {
       const currentQty = item.quantity ?? 1
       const previousQty = inventorySnapshot.value.get(item.id)
       if (previousQty == null || currentQty > previousQty) {
@@ -2622,7 +2631,7 @@ watch(
 )
 
 watch(
-  () => [Boolean(run.value?.combat), Boolean(combatOutro.value), Boolean(run.value?.pendingLootModal), Boolean(lootModal.value)],
+  () => [Boolean(heroCombat.value), Boolean(combatOutro.value), Boolean(hero.value?.pendingLootModal), Boolean(lootModal.value)],
   ([inCombat, inOutro, hasPending, hasLootModal]) => {
     clearLootModalTimer()
     if (!run.value || inCombat || inOutro || !hasPending || hasLootModal) {
@@ -2630,7 +2639,7 @@ watch(
     }
     lootModalTimer = window.setTimeout(() => {
       lootModalTimer = null
-      if (!run.value || run.value.combat || combatOutro.value || lootModal.value || !run.value.pendingLootModal) {
+      if (!run.value || heroCombat.value || combatOutro.value || lootModal.value || !hero.value.pendingLootModal) {
         return
       }
       openPendingLootModal()
@@ -2650,7 +2659,7 @@ const cavePlayer = computed(() => ({
 
 /** Halo de la torche : un peu plus large que la zone révélée par le moteur. */
 const caveLightRadius = computed(() => {
-  const boosted = (run.value?.player?.visionBoostSteps ?? 0) > 0
+  const boosted = (hero.value?.visionBoostSteps ?? 0) > 0
   if (run.value?.metadata?.difficulty === 'hardcore') return boosted ? 2.9 : 1.9
   return boosted ? 4.1 : 3.1
 })
@@ -2660,13 +2669,13 @@ const mapEnemyTokens = computed(() => {
   if (!run.value || !state?.enemies) {
     return []
   }
-  const mapId = run.value.world.currentMapId
+  const mapId = hero.value.mapId
   return state.enemies
     .filter(
       (e) =>
         e.alive &&
         mapEnemyVisuals[e.id] &&
-        isTileDiscovered(run.value, mapId, e.x, e.y),
+        isTileDiscovered(run.value, heroId.value, mapId, e.x, e.y),
     )
     .map((e) => ({
       id: e.id,
@@ -2727,11 +2736,11 @@ function animateEnemyMove(enemy, nx, ny) {
         clearTimeout(mapEnemyMoveTimer.value)
         mapEnemyMoveTimer.value = null
       }
-      const px = run.value.world.playerPosition.x
-      const py = run.value.world.playerPosition.y
+      const px = hero.value.position.x
+      const py = hero.value.position.y
       const dist = Math.abs(nx - px) + Math.abs(ny - py)
       if (dist === 1) {
-        startCombat(run.value, enemy)
+        startCombat(run.value, heroId.value, enemy)
       }
     }
   }
@@ -2739,7 +2748,7 @@ function animateEnemyMove(enemy, nx, ny) {
 }
 
 function tickEnemyRandomMove() {
-  if (!run.value || run.value.combat || run.value.gameOver || run.value.phase === 'hub') {
+  if (!run.value || heroCombat.value || run.value.gameOver || hero.value.phase === 'hub') {
     return
   }
   const state = activeMapState.value
@@ -2751,7 +2760,7 @@ function tickEnemyRandomMove() {
     return
   }
   const enemy = alive[Math.floor(Math.random() * alive.length)]
-  const options = getEnemyMoveOptions(run.value, enemy)
+  const options = getEnemyMoveOptions(run.value, hero.value.mapId, enemy)
   if (options.length === 0) {
     return
   }
@@ -2937,15 +2946,15 @@ const mapCells = computed(() => {
 
   const map = activeMap.value
   const mapState = activeMapState.value
-  const px = run.value.world.playerPosition.x
-  const py = run.value.world.playerPosition.y
+  const px = hero.value.position.x
+  const py = hero.value.position.y
   const rows = []
   const fx = openedChestFx.value
 
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
       const tile = mapState.tiles?.[y]?.[x] ?? map.tiles[y]?.[x] ?? '#'
-      const discovered = isTileDiscovered(run.value, map.id, x, y)
+      const discovered = isTileDiscovered(run.value, heroId.value, map.id, x, y)
       const enemy = discovered ? enemyAtPosition(run.value, x, y, map.id) : null
       const npc = discovered ? mapState.npcs.find((entry) => entry.x === x && entry.y === y) : null
       const resource = discovered
@@ -2976,7 +2985,7 @@ const mapCells = computed(() => {
         tile === '.' &&
         mapState.enemies.some((e) => {
           if (!e.alive) return false
-          if (!isTileDiscovered(run.value, map.id, e.x, e.y)) return false
+          if (!isTileDiscovered(run.value, heroId.value, map.id, e.x, e.y)) return false
           const adx = Math.abs(x - e.x)
           const ady = Math.abs(y - e.y)
           return adx + ady === 1
@@ -3102,7 +3111,7 @@ function itemAffixes(item) {
 
 function combatLogClasses(entry) {
   const text = entry.toLowerCase()
-  const playerName = run.value?.player?.name?.toLowerCase?.() ?? ''
+  const playerName = hero.value?.name?.toLowerCase?.() ?? ''
   return {
     'log-player': text.includes('tu ') || (playerName && text.includes(playerName)),
     'log-enemy': text.includes('boss') || text.includes('ennemi') || text.includes('esquive ton attaque'),
@@ -3179,8 +3188,8 @@ function persistRun() {
   if (run.value.gameOver && !run.value.metadata.loggedInHistory) {
     logRun({
       difficulty: run.value.metadata.difficulty,
-      classId: run.value.player.classId,
-      level: run.value.player.level,
+      classId: hero.value.classId,
+      level: hero.value.level,
       result: run.value.hardcoreDeath ? 'hardcore_death' : run.value.victory ? 'victory' : 'retired',
       note: run.value.victory
         ? 'Faille scellee.'
@@ -3204,7 +3213,7 @@ function persistRun() {
 }
 
 function scheduleEnemyTurn() {
-  if (!run.value?.combat || run.value.combat.actor !== 'enemy' || combatIntroActive.value) {
+  if (!heroCombat.value || heroCombat.value.actor !== 'enemy' || combatIntroActive.value) {
     return
   }
   if (enemyTimer.value) {
@@ -3213,12 +3222,12 @@ function scheduleEnemyTurn() {
 
   enemyTimer.value = window.setTimeout(() => {
     enemyTimer.value = null
-    if (!run.value?.combat || run.value.combat.actor !== 'enemy') {
+    if (!heroCombat.value || heroCombat.value.actor !== 'enemy') {
       return
     }
-    runEnemyTurn(run.value)
+    runEnemyTurn(run.value, heroId.value)
     persistRun()
-    if (run.value?.combat?.actor === 'enemy') {
+    if (heroCombat.value?.actor === 'enemy') {
       scheduleEnemyTurn()
     }
   }, 650)
@@ -3236,7 +3245,7 @@ function syncMapPlayerToRun() {
   if (!run.value) {
     return
   }
-  const current = run.value.world.playerPosition
+  const current = hero.value.position
   mapPlayerVisual.x = current.x
   mapPlayerVisual.y = current.y
   mapPlayerVisual.walking = false
@@ -3293,7 +3302,7 @@ function clearMerchantDepartureTimer() {
 
 function dismissMerchantFromMap(npcId, npcName) {
   if (!run.value) return
-  const mapState = currentMapState(run.value)
+  const mapState = currentMapState(run.value, heroId.value)
   const idx = mapState.npcs.findIndex((n) => n.id === npcId)
   if (idx !== -1) mapState.npcs.splice(idx, 1)
   if (wanderingMerchantModal.value?.npcId === npcId) {
@@ -3309,7 +3318,7 @@ function dismissMerchantFromMap(npcId, npcName) {
 function startMerchantTimerForMap(showArrival = true) {
   clearMerchantDepartureTimer()
   if (!run.value) return
-  const mapState = currentMapState(run.value)
+  const mapState = currentMapState(run.value, heroId.value)
   const merchant = mapState.npcs.find((n) => n.role === 'wandering_merchant')
   if (!merchant) return
   if (showArrival) {
@@ -3486,7 +3495,7 @@ watch(tutorialCombatStep, (step) => {
 })
 
 watch(
-  () => [Boolean(run.value?.combat), combatIntroActive.value],
+  () => [Boolean(heroCombat.value), combatIntroActive.value],
   ([inCombat, intro]) => {
     if (!inCombat) {
       tutorialCombatStep.value = null
@@ -3558,23 +3567,23 @@ function dismissTutorialTip() {
 }
 
 watch(
-  () => run.value?.world?.playerPosition,
+  () => hero.value?.position,
   (pos) => {
-    if (!run.value?.metadata?.isTutorial || !pos || run.value.combat || tutorialIntroModal.value) return
+    if (!run.value?.metadata?.isTutorial || !pos || heroCombat.value || tutorialIntroModal.value) return
     const r = run.value
-    if (!tutorialShownTips.chest && nearbyChest(r)) {
+    if (!tutorialShownTips.chest && nearbyChest(r, heroId.value)) {
       showTutorialTip('chest', {
         icon: MAP_CHEST_SPRITE,
         title: 'Coffre découvert !',
         text: 'Appuie sur E pour l\'ouvrir. Les coffres renferment équipements, consommables et ressources.',
       })
-    } else if (!tutorialShownTips.resource && nearbyResource(r)) {
+    } else if (!tutorialShownTips.resource && nearbyResource(r, heroId.value)) {
       showTutorialTip('resource', {
         icon: '🌿',
         title: 'Ressource à portée',
         text: 'Appuie sur E ou F pour récolter. Les matériaux servent à fabriquer des objets chez les marchands.',
       })
-    } else if (!tutorialShownTips.npc && nearbyNpc(r)) {
+    } else if (!tutorialShownTips.npc && nearbyNpc(r, heroId.value)) {
       showTutorialTip('npc', {
         icon: '💛',
         title: 'PNJ à proximité',
@@ -3606,10 +3615,10 @@ function startTutorial() {
   })
   const tutMap = MAPS[TUTORIAL_MAP_ID]
   if (tutMap) {
-    run.value.world.currentMapId = TUTORIAL_MAP_ID
-    run.value.world.playerPosition = { ...tutMap.start }
+    hero.value.mapId = TUTORIAL_MAP_ID
+    hero.value.position = { ...tutMap.start }
     run.value.metadata.isTutorial = true
-    const starterWeapon = run.value.player.equipment.weapon
+    const starterWeapon = hero.value.equipment.weapon
     if (starterWeapon) {
       starterWeapon.quality = 'perfect'
       starterWeapon.attack = WEAPON_ATTACK_RANGES.common.perfect[0]
@@ -3636,7 +3645,7 @@ function startTutorial() {
 }
 
 function startGameFromTutorial() {
-  const { name, classId } = run.value.player
+  const { name, classId } = hero.value
   const { difficulty } = run.value.metadata
   run.value = createRun({ name, classId, difficulty })
   tutorialEndModal.value = false
@@ -3657,7 +3666,7 @@ function chooseExitCampement() {
   exitChoiceModal.value = null
   // Pour un portail secret : la destination du hub est la zone secrète elle-même
   const returnMapId = modal.portalType === 'secret' ? modal.targetMapId : null
-  enterHub(run.value, returnMapId)
+  enterHub(run.value, heroId.value, returnMapId)
   playUiSound(UI_SOUND_BANK.portal, 0.3)
   persistRun()
 }
@@ -3669,7 +3678,7 @@ function chooseExitNextLevel() {
 
   if (modal.portalType === 'secret' && modal.targetMapId) {
     // Aller directement dans la zone secrète
-    const result = navigateToMap(run.value, modal.targetMapId)
+    const result = navigateToMap(run.value, heroId.value, modal.targetMapId)
     if (result.ok) {
       syncMapPlayerToRun()
       playUiSound(UI_SOUND_BANK.portal, 0.3)
@@ -3681,7 +3690,7 @@ function chooseExitNextLevel() {
   }
 
   // Portail de sortie normal → niveau suivant
-  const result = startNextLevel(run.value)
+  const result = startNextLevel(run.value, heroId.value)
   if (result.ending) { persistRun(); return }
   hubTab.value = 'character'
   forgeSelectedItemId.value = null
@@ -3699,7 +3708,7 @@ function chooseExitNextLevel() {
 
 function handleGoToNextLevel() {
   if (!run.value) return
-  const result = startNextLevel(run.value)
+  const result = startNextLevel(run.value, heroId.value)
   if (result.ending) {
     persistRun()
     return
@@ -3720,7 +3729,7 @@ function handleGoToNextLevel() {
 function handleForgeUpgrade() {
   if (!run.value || !forgeSelectedItemId.value) return
   clearTimeout(forgeResultTimer)
-  const result = upgradeItem(run.value, forgeSelectedItemId.value, forgeUseStabilityShard.value)
+  const result = upgradeItem(run.value, heroId.value, forgeSelectedItemId.value, forgeUseStabilityShard.value)
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
@@ -3737,7 +3746,7 @@ function handleForgeUpgrade() {
 function handleForgeRarityUpgrade() {
   if (!run.value || !forgeSelectedItemId.value) return
   clearTimeout(forgeResultTimer)
-  const result = upgradeItemRarity(run.value, forgeSelectedItemId.value)
+  const result = upgradeItemRarity(run.value, heroId.value, forgeSelectedItemId.value)
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
@@ -3751,7 +3760,7 @@ function handleForgeRarityUpgrade() {
 
 function handleInsertSpiritStone(socketIndex, stoneItemId) {
   if (!run.value || !forgeSelectedItemId.value || !stoneItemId) return
-  const result = insertSpiritStone(run.value, forgeSelectedItemId.value, socketIndex, stoneItemId, { atNpc: Boolean(spiritSocketerModal.value) })
+  const result = insertSpiritStone(run.value, heroId.value, forgeSelectedItemId.value, socketIndex, stoneItemId, { atNpc: Boolean(spiritSocketerModal.value) })
   armedStoneId.value = null
   if (!result.ok) {
     setInfo(result.reason)
@@ -3766,7 +3775,7 @@ function handleInsertSpiritStone(socketIndex, stoneItemId) {
 }
 
 function stoneIsSocketable(stoneId) {
-  const stone = run.value?.player.inventory.find((i) => i.id === stoneId)
+  const stone = hero.value?.inventory.find((i) => i.id === stoneId)
   if (stone && !stone.identified) {
     setInfo("Cette pierre doit d'abord être identifiée (PNJ identificateur) avant d'être sertie.")
     return false
@@ -3786,7 +3795,7 @@ function handleSocketTap(socketIndex) {
 
 function handleRemoveSpiritStone(socketIndex) {
   if (!run.value || !forgeSelectedItemId.value) return
-  const result = removeSpiritStone(run.value, forgeSelectedItemId.value, socketIndex)
+  const result = removeSpiritStone(run.value, heroId.value, forgeSelectedItemId.value, socketIndex)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3797,14 +3806,14 @@ function handleRemoveSpiritStone(socketIndex) {
 
 const unidentifiedStones = computed(() => {
   if (!run.value) return []
-  return run.value.player.inventory
+  return hero.value.inventory
     .filter((i) => i.kind === 'spirit_stone' && !i.identified)
     .map((stone) => ({ ...stone, xpCost: identifyXpCostForStone(stone) }))
 })
 
 function handleIdentifyStone(stoneId) {
   if (!run.value) return
-  const result = identifySpiritStone(run.value, stoneId)
+  const result = identifySpiritStone(run.value, heroId.value, stoneId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3816,7 +3825,7 @@ function handleIdentifyStone(stoneId) {
 
 function handleAddSocket() {
   if (!run.value || !forgeSelectedItemId.value) return
-  const result = addSocketToItem(run.value, forgeSelectedItemId.value)
+  const result = addSocketToItem(run.value, heroId.value, forgeSelectedItemId.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3841,7 +3850,12 @@ function continueSavedGame() {
     setInfo('Aucune sauvegarde disponible.')
     return
   }
-  run.value = hydrateRun(loaded.snapshot)
+  const loadedRun = hydrateRun(loaded.snapshot)
+  if (!loadedRun) {
+    setInfo('Sauvegarde illisible : elle vient d’une version plus récente du jeu.')
+    return
+  }
+  run.value = loadedRun
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
@@ -3892,7 +3906,7 @@ function portalModalFromPrompt(prompt) {
   }
 
   if (prompt.type === 'back') {
-    const returnTargetId = prompt.targetMapId === 'return' ? run.value?.world?.returnMapId : prompt.targetMapId
+    const returnTargetId = prompt.targetMapId === 'return' ? hero.value?.returnMapId : prompt.targetMapId
     const targetName = MAPS[returnTargetId]?.name ?? 'la salle précédente'
     return {
       title: 'Portail de retour',
@@ -3901,7 +3915,7 @@ function portalModalFromPrompt(prompt) {
     }
   }
 
-  if (run.value?.world?.currentMapId === TUTORIAL_MAP_ID) {
+  if (hero.value?.mapId === TUTORIAL_MAP_ID) {
     return {
       title: 'Fin du tutoriel',
       text: 'Commencer une nouvelle partie ? Ton inventaire sera reinitialise (lvl 1).',
@@ -3922,13 +3936,13 @@ function confirmPortalMove() {
     return
   }
 
-  if (run.value.world.currentMapId === TUTORIAL_MAP_ID) {
+  if (hero.value.mapId === TUTORIAL_MAP_ID) {
     portalConfirmModal.value = null
     tutorialEndModal.value = true
     return
   }
 
-  const result = usePortalAtPosition(run.value)
+  const result = usePortalAtPosition(run.value, heroId.value)
   portalConfirmModal.value = null
   if (!result.ok) {
     if (result.reason) {
@@ -3940,7 +3954,7 @@ function confirmPortalMove() {
     exitChoiceModal.value = {
       portalType: result.portalType,
       targetMapId: result.targetMapId ?? null,
-      currentMapId: run.value.world.currentMapId,
+      currentMapId: hero.value.mapId,
     }
     persistRun()
     return
@@ -3966,20 +3980,20 @@ function handleMove(dx, dy) {
   if (portalConfirmModal.value) {
     return
   }
-  const previousMapId = run.value.world.currentMapId
+  const previousMapId = hero.value.mapId
   const from = {
-    x: run.value.world.playerPosition.x,
-    y: run.value.world.playerPosition.y,
+    x: hero.value.position.x,
+    y: hero.value.position.y,
   }
-  const result = attemptMove(run.value, dx, dy, { deferPortalTransition: true })
+  const result = attemptMove(run.value, heroId.value, dx, dy, { deferPortalTransition: true })
   if (!result.ok && result.reason) {
     setInfo(result.reason)
   } else if (result.ok) {
     const to = {
-      x: run.value.world.playerPosition.x,
-      y: run.value.world.playerPosition.y,
+      x: hero.value.position.x,
+      y: hero.value.position.y,
     }
-    const movedToAnotherMap = previousMapId !== run.value.world.currentMapId || Boolean(result.mapId)
+    const movedToAnotherMap = previousMapId !== hero.value.mapId || Boolean(result.mapId)
     if (movedToAnotherMap) {
       syncMapPlayerToRun()
       playUiSound(UI_SOUND_BANK.portal, 0.3)
@@ -4003,9 +4017,9 @@ function handleMove(dx, dy) {
       playUiSound(UI_SOUND_BANK.hurt, 0.35)
       triggerDamageFlash()
     }
-    if (!run.value.combat && !movedToAnotherMap && !result.portalPrompt) {
-      const px = run.value.world.playerPosition.x
-      const py = run.value.world.playerPosition.y
+    if (!heroCombat.value && !movedToAnotherMap && !result.portalPrompt) {
+      const px = hero.value.position.x
+      const py = hero.value.position.y
       const underfoot = interactionChoices.value.find(
         (choice) => choice.x === px && choice.y === py && (choice.kind === 'chest' || choice.kind === 'resource'),
       )
@@ -4023,8 +4037,8 @@ function clickCell(cell) {
   if (!run.value) {
     return
   }
-  const px = run.value.world.playerPosition.x
-  const py = run.value.world.playerPosition.y
+  const px = hero.value.position.x
+  const py = hero.value.position.y
   const dx = cell.x - px
   const dy = cell.y - py
   // toucher un PNJ ou un levier à portée, c'est le choisir (un coffre s'ouvre en marchant dessus)
@@ -4162,14 +4176,14 @@ function openNpcPanel() {
   npc.met = true
   if (npc.role === 'challenger') {
     challengeModal.value = { npcId: npc.id, npcName: npc.name, result: null }
-    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   if (npc.role === 'wandering_merchant') {
     wanderingMerchantModal.value = { npcId: npc.id, npcName: npc.name, portrait: npc.portrait ?? '' }
-    getWanderingMerchantStock(run.value, npc.id)
-    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+    getWanderingMerchantStock(run.value, heroId.value, npc.id)
+    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
@@ -4177,20 +4191,20 @@ function openNpcPanel() {
     forgeSelectedItemId.value = null
     armedStoneId.value = null
     spiritSocketerModal.value = { npcId: npc.id, npcName: npc.name }
-    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   if (npc.role === 'spirit_identifier') {
     spiritIdentifierModal.value = { npcId: npc.id, npcName: npc.name }
-    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   npcGreeting.value = firstMeeting || run.value.metadata?.isTutorial ? npc.dialogue : (NPC_RETURN_LINES[npc.role] ?? npc.dialogue)
   npcOpen.value = true
   if (firstMeeting) {
-    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
   }
   persistRun()
 }
@@ -4201,7 +4215,7 @@ function harvestAction() {
   if (!run.value) {
     return
   }
-  const result = harvestNearbyAllCharges(run.value, currentResource.value)
+  const result = harvestNearbyAllCharges(run.value, heroId.value, currentResource.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4217,12 +4231,12 @@ function openChestAction() {
   if (!run.value) {
     return
   }
-  const result = openNearbyChest(run.value, currentChest.value)
+  const result = openNearbyChest(run.value, heroId.value, currentChest.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else if (result.chest) {
     openedChestFx.value = {
-      mapId: run.value.world.currentMapId,
+      mapId: hero.value.mapId,
       x: result.chest.x,
       y: result.chest.y,
       startTick: mapAnimTick.value,
@@ -4263,7 +4277,7 @@ function closeChallengeModal() {
   // Ne jamais perdre une récompense non réclamée (ni un lancer en cours) si la fenêtre est fermée directement.
   const result = challengeModal.value?.result ?? challengeModal.value?.pending
   if (result?.won && !result.claimed && run.value) {
-    claimChallengeReward(run.value, result.gold, result.xp)
+    claimChallengeReward(run.value, heroId.value, result.gold, result.xp)
     persistRun()
   }
   challengeModal.value = null
@@ -4272,7 +4286,7 @@ function closeChallengeModal() {
 /** Le moteur tire les dés tout de suite ; DiceDuel les met en scène puis appelle settleChallengeGame. */
 function rollChallengeGame() {
   if (!run.value || !challengeModal.value || challengeRolling.value) return
-  const result = performChallengeRoll(run.value, challengeModal.value.npcId)
+  const result = performChallengeRoll(run.value, heroId.value, challengeModal.value.npcId)
   if (!result.ok) {
     setInfo(result.reason)
     challengeModal.value = null
@@ -4294,7 +4308,7 @@ function settleChallengeGame() {
 function claimChallengeRewardAction() {
   if (!run.value || !challengeModal.value?.result?.won || challengeModal.value.result.claimed) return
   const { gold, xp } = challengeModal.value.result
-  claimChallengeReward(run.value, gold, xp)
+  claimChallengeReward(run.value, heroId.value, gold, xp)
   challengeModal.value = { ...challengeModal.value, result: { ...challengeModal.value.result, claimed: true } }
   playUiSound(UI_SOUND_BANK.levelUp, 0.3)
   persistRun()
@@ -4302,7 +4316,7 @@ function claimChallengeRewardAction() {
 
 function buyFromWanderingMerchant(itemId) {
   if (!run.value || !wanderingMerchantModal.value) return
-  const result = buyWanderingItem(run.value, wanderingMerchantModal.value.npcId, itemId)
+  const result = buyWanderingItem(run.value, heroId.value, wanderingMerchantModal.value.npcId, itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4316,7 +4330,7 @@ function openRiddle(npc) {
   if (!run.value || !npc) {
     return
   }
-  const riddle = getNpcRiddle(run.value, npc.id)
+  const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
   if (!riddle) {
     return
   }
@@ -4339,7 +4353,7 @@ function answerRiddle(optionId) {
   if (!run.value || !riddleModal.value) {
     return
   }
-  const result = answerNpcRiddle(run.value, riddleModal.value.npcId, optionId)
+  const result = answerNpcRiddle(run.value, heroId.value, riddleModal.value.npcId, optionId)
   if (!result.ok && result.reason) {
     setInfo(result.reason)
   } else if (result.ok) {
@@ -4362,7 +4376,7 @@ function answerRiddle(optionId) {
 
 function turnInQuestAction(questId) {
   if (!run.value) return
-  const result = turnInQuest(run.value, questId)
+  const result = turnInQuest(run.value, heroId.value, questId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4385,7 +4399,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'lore') {
-    const riddle = getNpcRiddle(run.value, currentNpc.value.id)
+    const riddle = getNpcRiddle(run.value, heroId.value, currentNpc.value.id)
     if (riddle && !riddle.locked) {
       openRiddle(currentNpc.value)
     } else {
@@ -4393,7 +4407,7 @@ function npcAction(action, payload = null) {
       const hint = hasSecret
         ? 'On raconte qu’un passage secret se révèle parfois après une victoire contre la Brume.'
         : 'Je t’ai dit tout ce que je savais. Bonne route.'
-      appendLog(run.value, `${currentNpc.value.name}: ${hint}`)
+      appendLog(run.value, heroId.value, `${currentNpc.value.name}: ${hint}`)
       currentNpc.value.hintGiven = true
       if (npcDialogueSceneEnabled.value) {
         startNpcDialogueAnimation(hint)
@@ -4405,7 +4419,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'heal') {
-    const result = healAtNpc(run.value)
+    const result = healAtNpc(run.value, heroId.value)
     const healDialogue = result.ok ? 'Te voila remis sur pied.' : result.reason
     if (npcDialogueSceneEnabled.value) {
       startNpcDialogueAnimation(healDialogue)
@@ -4420,7 +4434,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'buy') {
-    const result = buyConsumable(run.value, payload)
+    const result = buyConsumable(run.value, heroId.value, payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else if (result.remainingStock != null) {
@@ -4431,13 +4445,13 @@ function npcAction(action, payload = null) {
     }
   }
 
-  if (action === 'craft' && isEquipmentRecipe(payload) && canCraft(run.value, payload)) {
+  if (action === 'craft' && isEquipmentRecipe(payload) && canCraft(run.value, heroId.value, payload)) {
     startForgeGame(payload)
     return
   }
 
   if (action === 'craft') {
-    const result = craftItem(run.value, payload)
+    const result = craftItem(run.value, heroId.value, payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4446,7 +4460,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'shrine') {
-    const result = activateLunarShrine(run.value)
+    const result = activateLunarShrine(run.value, heroId.value)
     const shrineDialogue = result.ok
       ? 'Une lumière argentée vous traverse. Vous sentez une force nouvelle, permanente.'
       : result.reason
@@ -4466,7 +4480,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'respec') {
-    const result = resetPassiveTree(run.value)
+    const result = resetPassiveTree(run.value, heroId.value)
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4476,7 +4490,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'quest_accept') {
-    const result = acceptQuest(run.value, payload)
+    const result = acceptQuest(run.value, heroId.value, payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4493,13 +4507,13 @@ function npcAction(action, payload = null) {
 }
 
 function skillReady(skill) {
-  if (!run.value?.combat || run.value.combat.actor !== 'player') {
+  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
     return false
   }
-  const battle = run.value.combat
+  const battle = heroCombat.value
   const cooldown = battle.playerCooldowns[skill.id] ?? 0
   const manaCost = effectiveSkillManaCost(skill)
-  return cooldown <= 0 && battle.playerAp >= skill.apCost && run.value.player.mana >= manaCost
+  return cooldown <= 0 && battle.playerAp >= skill.apCost && hero.value.mana >= manaCost
 }
 
 function effectiveSkillManaCost(skill) {
@@ -4508,17 +4522,17 @@ function effectiveSkillManaCost(skill) {
 }
 
 function normalAttackReady() {
-  if (!run.value?.combat || run.value.combat.actor !== 'player') {
+  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
     return false
   }
-  return run.value.combat.playerAp >= (stats.value?.normalAttackCost ?? 2)
+  return heroCombat.value.playerAp >= (stats.value?.normalAttackCost ?? 2)
 }
 
 function useSkillAction(skillId) {
   if (!run.value) {
     return
   }
-  const result = playerUseSkill(run.value, skillId)
+  const result = playerUseSkill(run.value, heroId.value, skillId)
   if (!result.ok) {
     setInfo(result.reason)
   }
@@ -4530,7 +4544,7 @@ function useNormalAttack() {
   if (!run.value) {
     return
   }
-  const result = playerNormalAttack(run.value)
+  const result = playerNormalAttack(run.value, heroId.value)
   if (!result.ok) {
     setInfo(result.reason)
   }
@@ -4542,7 +4556,7 @@ function attemptFleeAction() {
   if (!run.value) {
     return
   }
-  const result = fleeCombat(run.value)
+  const result = fleeCombat(run.value, heroId.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4556,7 +4570,7 @@ function endTurnAction() {
   if (!run.value) {
     return
   }
-  endPlayerTurn(run.value)
+  endPlayerTurn(run.value, heroId.value)
   persistRun()
   scheduleEnemyTurn()
 }
@@ -4565,7 +4579,7 @@ function consumeItem(itemId) {
   if (!run.value) {
     return
   }
-  const result = useConsumable(run.value, itemId)
+  const result = useConsumable(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4579,7 +4593,7 @@ function equipAction(itemId) {
   if (!run.value) {
     return
   }
-  const result = equipItem(run.value, itemId)
+  const result = equipItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
     playSfx('deny')
@@ -4594,7 +4608,7 @@ function unequipAction(slot) {
   if (!run.value) {
     return
   }
-  const result = unequipItem(run.value, slot)
+  const result = unequipItem(run.value, heroId.value, slot)
   if (!result.ok) {
     setInfo(result.reason)
     playSfx('deny')
@@ -4613,7 +4627,7 @@ function isHighValueItem(item) {
 
 function doSellItem(itemId) {
   if (!run.value) return
-  const result = sellItem(run.value, itemId)
+  const result = sellItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4624,7 +4638,7 @@ function doSellItem(itemId) {
 
 function doRecycleItem(itemId) {
   if (!run.value) return
-  const result = recycleItem(run.value, itemId)
+  const result = recycleItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4643,7 +4657,7 @@ function doRecycleItem(itemId) {
 
 function doRecycleLootItem(itemId) {
   if (!run.value || !lootModal.value) return
-  const result = recycleItem(run.value, itemId)
+  const result = recycleItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4668,7 +4682,7 @@ function doSellLootItem(itemId) {
   if (!run.value || !lootModal.value) return
   const soldItem = (lootModal.value.items ?? []).find((item) => item.id === itemId)
   const soldValue = soldItem ? sellValueForItem(soldItem) : 0
-  const result = sellItem(run.value, itemId)
+  const result = sellItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4681,7 +4695,7 @@ function doSellLootItem(itemId) {
 
 function sellAction(itemId) {
   if (!run.value) return
-  const item = run.value.player.inventory.find((i) => i.id === itemId)
+  const item = hero.value.inventory.find((i) => i.id === itemId)
   if (item && isHighValueItem(item)) {
     sellConfirmModal.value = { type: 'sell-item', itemId, label: item.name, rarity: item.rarity, icon: itemIcon(item) }
     return
@@ -4691,7 +4705,7 @@ function sellAction(itemId) {
 
 function recycleAction(itemId) {
   if (!run.value) return
-  const item = run.value.player.inventory.find((i) => i.id === itemId)
+  const item = hero.value.inventory.find((i) => i.id === itemId)
   if (item && isHighValueItem(item)) {
     sellConfirmModal.value = { type: 'recycle-item', itemId, label: item.name, rarity: item.rarity, icon: itemIcon(item) }
     return
@@ -4723,7 +4737,7 @@ function equipLootItem(itemId) {
   if (!run.value || !lootModal.value) {
     return
   }
-  const result = equipItem(run.value, itemId)
+  const result = equipItem(run.value, heroId.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4738,7 +4752,7 @@ function doSellAllFromActiveCategory() {
   const ids = inventoryActiveGroup.value.items.map((item) => item.id)
   let soldCount = 0
   for (const itemId of ids) {
-    const result = sellItem(run.value, itemId)
+    const result = sellItem(run.value, heroId.value, itemId)
     if (result.ok) soldCount += 1
   }
   if (soldCount > 0) {
@@ -4777,7 +4791,7 @@ function unlockPassiveAction(passiveId) {
   if (!run.value) {
     return
   }
-  const result = unlockPassive(run.value, passiveId)
+  const result = unlockPassive(run.value, heroId.value, passiveId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4790,13 +4804,13 @@ function passiveCanUnlock(passive) {
   if (!run.value) {
     return false
   }
-  if (run.value.player.unlockedPassives.includes(passive.id)) {
+  if (hero.value.unlockedPassives.includes(passive.id)) {
     return false
   }
-  if (run.value.player.passivePoints <= 0) {
+  if (hero.value.passivePoints <= 0) {
     return false
   }
-  if (passive.requires && !run.value.player.unlockedPassives.includes(passive.requires)) {
+  if (passive.requires && !hero.value.unlockedPassives.includes(passive.requires)) {
     return false
   }
   return true
@@ -4806,7 +4820,7 @@ function closeLevelUp() {
   if (!run.value) {
     return
   }
-  dismissLevelUpModal(run.value)
+  dismissLevelUpModal(run.value, heroId.value)
   passivesModalOpen.value = true
   persistRun()
 }
@@ -4840,7 +4854,7 @@ const EQUIP_SLOTS = [
 
 /* ───────── Talents, compétences, fiche de personnage : vues « prêtes à afficher » ───────── */
 const passiveTreeView = computed(() => {
-  const player = run.value?.player
+  const player = hero.value
   if (!player) return []
   const source = passiveBranches.value.length
     ? passiveBranches.value
@@ -4888,12 +4902,12 @@ const skillsView = computed(() =>
 const characterStatView = computed(() => characterStatRows.value.map((row) => ({ ...row, icon: statIcon(row.id) })))
 
 const levelUpView = computed(() => {
-  const modal = run.value?.levelUpModal
+  const modal = hero.value?.levelUpModal
   if (!modal) return null
   return {
     level: modal.level,
     gained: modal.gained,
-    points: run.value.player.passivePoints,
+    points: hero.value.passivePoints,
     skills: (modal.newSkills ?? []).map((name) => {
       const skill = skillCatalog.value.find((entry) => entry.name === name)
       return { name, icon: skillIcon(skill, currentClass.value?.id) }
@@ -4908,10 +4922,10 @@ const NEUTRAL_ITEM_COLOR = '#c4a877'
 
 const npcServicesView = computed(() => {
   const npc = currentNpc.value
-  const player = run.value?.player
+  const player = hero.value
   if (!npc || !player) return []
   if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
-    const riddle = getNpcRiddle(run.value, npc.id)
+    const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
     if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter l’énigme', icon: GLYPHS.scroll }]
     if (npc.hintGiven) return []
     return [{ id: 'lore', label: 'Un indice ?', icon: GLYPHS.scroll }]
@@ -4940,7 +4954,7 @@ const npcServicesView = computed(() => {
 
 const npcShopView = computed(() => {
   if (currentNpc.value?.role !== 'merchant' || !run.value) return null
-  const gold = run.value.player.gold
+  const gold = hero.value.gold
   return merchantShopEntries.value.map((shop) => ({
     id: shop.id,
     icon: itemIcon(shop),
@@ -5051,7 +5065,7 @@ const benchStonesView = computed(() =>
 )
 
 const identifierStonesView = computed(() => {
-  const xp = run.value?.player?.xp ?? 0
+  const xp = hero.value?.xp ?? 0
   return unidentifiedStones.value.map((stone) => ({
     ...itemSheetView(stone),
     isNew: false,
@@ -5123,7 +5137,7 @@ const hubDepartView = computed(() => {
 })
 
 const hubMaterialsView = computed(() =>
-  Object.entries(run.value?.player?.materials ?? {})
+  Object.entries(hero.value?.materials ?? {})
     .filter(([, quantity]) => quantity > 0)
     .map(([material, quantity]) => ({
       material,
@@ -5137,7 +5151,7 @@ const campRecipesView = computed(() => (run.value ? RECIPES.filter((recipe) => r
 
 /** Coût (or + matériaux) en pastilles « possédé / requis ». */
 function forgeCostsView(cost) {
-  const player = run.value.player
+  const player = hero.value
   const list = []
   if (cost.goldCost > 0) {
     list.push({ key: 'gold', icon: '/assets/Icons/gold_coin.png', label: 'Or', owned: player.gold, needed: cost.goldCost, enough: player.gold >= cost.goldCost })
@@ -5157,7 +5171,7 @@ const forgeUpgradeView = computed(() => {
   const cost = forgeUpgradeCost.value
   const item = forgeSelectedItem.value
   if (!cost || !item || !run.value) return null
-  const stock = run.value.player.materials.stability_shard ?? 0
+  const stock = hero.value.materials.stability_shard ?? 0
   const shardCost = forgeStabilityShardCost.value
   return {
     next: (item.enhancementLevel ?? 0) + 1,
@@ -5201,7 +5215,7 @@ const benchAddSocketView = computed(() => {
 /* ───────── Combat : vues « prêtes à afficher » pour CombatScreen ───────── */
 const combatPlayerView = computed(() => {
   const view = activeCombatView.value
-  const player = run.value?.player
+  const player = hero.value
   return {
     name: player?.name ?? '',
     hp: player?.hp ?? 0,
@@ -5233,12 +5247,12 @@ const combatEnemyView = computed(() => {
 
 /** Pourquoi une action coûtant `apCost` PA et `manaCost` mana est refusée ('' si possible). */
 function combatBlockReason(apCost, manaCost = 0, remaining = 0) {
-  const battle = run.value?.combat
+  const battle = heroCombat.value
   if (!battle) return ''
   if (battle.actor !== 'player') return 'Attends ton tour'
   if (remaining > 0) return `Recharge : ${remaining} tour${remaining > 1 ? 's' : ''}`
   if (battle.playerAp < apCost) return 'Pas assez de PA'
-  if ((run.value.player.mana ?? 0) < manaCost) return 'Pas assez de mana'
+  if ((hero.value.mana ?? 0) < manaCost) return 'Pas assez de mana'
   return ''
 }
 
@@ -5248,7 +5262,7 @@ const combatAttackView = computed(() => {
 })
 
 const combatSkillsView = computed(() => {
-  const battle = run.value?.combat
+  const battle = heroCombat.value
   if (!battle) return []
   return unlockedPlayerSkills.value.map((skill, index) => {
     const manaCost = effectiveSkillManaCost(skill)
@@ -5296,13 +5310,13 @@ const combatDialogueView = computed(() => {
 const combatLogView = computed(() => combatLogEntries.value.map((text) => ({ text: normalizeCombatLog(text), cls: combatLogClasses(text) })))
 
 const combatWarning = computed(() => {
-  const charge = run.value?.combat?.enemyCharge
+  const charge = heroCombat.value?.enemyCharge
   return charge ? `${charge.text} Attaque puissante au prochain tour !` : ''
 })
 
 /** Rappel affiché pendant le combat du tutoriel. */
 const combatHint = computed(() => {
-  const battle = run.value?.combat
+  const battle = heroCombat.value
   if (!battle || !run.value?.metadata?.isTutorial) return ''
   if (battle.actor !== 'player') return 'L’ennemi agit. Attends qu’il passe la main.'
   return battle.playerAp <= 0 ? 'Plus de PA : termine ton tour.' : 'Dépense tes PA pour attaquer, puis termine ton tour.'
@@ -5339,25 +5353,25 @@ const inventoryGroupViews = computed(() =>
 
 const inventoryEquippedView = computed(() =>
   EQUIP_SLOTS.map((slot) => {
-    const item = run.value?.player.equipment?.[slot.id] ?? null
+    const item = hero.value?.equipment?.[slot.id] ?? null
     return { ...slot, item: item ? inventorySlotView(item) : null }
   }),
 )
 
 function inventoryWornItem(itemId) {
-  return Object.values(run.value?.player.equipment ?? {}).find((entry) => entry?.id === itemId) ?? null
+  return Object.values(hero.value?.equipment ?? {}).find((entry) => entry?.id === itemId) ?? null
 }
 
 const inventorySelectedItem = computed(() => {
   const id = inventorySelectedId.value
   if (!run.value || !id) return null
-  return run.value.player.inventory.find((entry) => entry.id === id) ?? inventoryWornItem(id)
+  return hero.value.inventory.find((entry) => entry.id === id) ?? inventoryWornItem(id)
 })
 
 /** Fiche « prête à afficher » d'un objet (voir ItemSheet), comparée à l'équipement porté. */
 function itemSheetView(item) {
   const isEquipment = item.kind === 'equipment'
-  const equipped = isEquipment && run.value.player.equipment?.[item.slot]?.id === item.id
+  const equipped = isEquipment && hero.value.equipment?.[item.slot]?.id === item.id
   const worn = isEquipment && !equipped ? equippedItemForComparison(item) : null
   return {
     ...inventorySlotView(item),
@@ -5420,7 +5434,7 @@ const lootView = computed(() => {
 })
 
 const merchantStockView = computed(() => {
-  const gold = run.value?.player.gold ?? 0
+  const gold = hero.value?.gold ?? 0
   return wanderingMerchantStock.value.map((item) => ({
     ...itemSheetView(item),
     isNew: false,
@@ -5493,7 +5507,7 @@ const primaryInteraction = computed(() => {
 const interactionOptions = computed(() => {
   const choices = interactionChoices.value
   if (choices.length < 2 || !run.value) return []
-  const { x: px, y: py } = run.value.world.playerPosition
+  const { x: px, y: py } = hero.value.position
   return choices.map((choice) => {
     const info = describeInteraction(choice)
     const dir = choice.y < py ? 'up' : choice.y > py ? 'down' : choice.x < px ? 'left' : choice.x > px ? 'right' : 'here'
@@ -5534,7 +5548,7 @@ function chooseInteraction(option) {
 
 /** Les pastilles passent en haut de la carte quand le héros est dans sa moitié basse. */
 const interactionOptionsOnTop = computed(
-  () => Boolean(run.value && activeMap.value) && run.value.world.playerPosition.y >= activeMap.value.height / 2,
+  () => Boolean(run.value && activeMap.value) && hero.value.position.y >= activeMap.value.height / 2,
 )
 
 function openSystemMenu() {
@@ -5567,7 +5581,7 @@ const gameInput = useGameInput({
   move: (dx, dy) => handleMove(dx, dy),
   canMove: () =>
     Boolean(run.value) &&
-    !run.value.combat &&
+    !heroCombat.value &&
     !run.value.gameOver &&
     !isInHub.value &&
     !topOverlay(),
@@ -5652,7 +5666,7 @@ function keyHandler(event) {
     passivesModalOpen.value = !passivesModalOpen.value
     return
   }
-  if (!run.value.combat) {
+  if (!heroCombat.value) {
     // Déplacements (flèches / ZQSD / WASD / manette / pad tactile) : voir useGameInput.
     if (key === 'e') {
       event.preventDefault()
@@ -5673,7 +5687,7 @@ function keyHandler(event) {
     return
   }
 
-  if (run.value.combat.actor !== 'player') {
+  if (heroCombat.value.actor !== 'player') {
     return
   }
 
@@ -5724,7 +5738,7 @@ onMounted(async () => {
   ensureMapAnimTicker()
   syncMapPlayerToRun()
   merchantMoveInterval = setInterval(() => {
-    if (run.value && !run.value.combat) stepWanderingNpcs(run.value)
+    if (run.value && !heroCombat.value) stepWanderingNpcs(run.value, hero.value.mapId)
   }, 1500)
 })
 
@@ -5802,8 +5816,8 @@ onBeforeUnmount(() => {
 
     <HubScreen
       v-else-if="isInHub"
-      :sub="`Étape ${run.world.currentMapIndex} terminée — prépare la suite`"
-      :gold="run.player.gold"
+      :sub="`Étape ${hero.mapIndex} terminée — prépare la suite`"
+      :gold="hero.gold"
       :tabs="HUB_TABS"
       :tab="hubTab"
       :depart="hubDepartView"
@@ -5813,11 +5827,11 @@ onBeforeUnmount(() => {
       <div v-if="hubTab === 'character'" class="camp-home">
         <CharacterSheet
           embedded
-          :name="run.player.name"
+          :name="hero.name"
           :class-name="currentClass?.name"
-          :level="run.player.level"
-          :xp="run.player.xp"
-          :next-xp="run.player.nextXp"
+          :level="hero.level"
+          :xp="hero.xp"
+          :next-xp="hero.nextXp"
           :stats="characterStatView"
           :equipped="inventoryEquippedView"
         >
@@ -5832,8 +5846,8 @@ onBeforeUnmount(() => {
         <section class="camp-rest rpg-well-dark" aria-label="Repos">
           <img class="camp-rest__icon" src="/assets/Icons/firecamp.png" alt="" />
           <div class="camp-rest__bars">
-            <RpgBar kind="hp" :value="run.player.hp" :max="stats.maxHp" show-value label="Points de vie" />
-            <RpgBar kind="mana" :value="run.player.mana" :max="stats.maxMana" show-value label="Mana" />
+            <RpgBar kind="hp" :value="hero.hp" :max="stats.maxHp" show-value label="Points de vie" />
+            <RpgBar kind="mana" :value="hero.mana" :max="stats.maxMana" show-value label="Mana" />
           </div>
           <span class="camp-rest__go" v-tip="campfireCount > 0 ? 'Rend tous les PV et tout le mana' : 'Aucun feu de camp : fabriques-en dans Provisions'">
             <RpgButton variant="green" icon="/assets/Icons/firecamp.png" :disabled="campfireCount === 0" @click="handleHubUseCampfire">
@@ -5858,7 +5872,7 @@ onBeforeUnmount(() => {
         :equipped="inventoryEquippedView"
         :selected-id="inventorySelectedId"
         :detail="inventoryDetailView"
-        :total="run.player.inventory.length"
+        :total="hero.inventory.length"
         @tab="selectInventoryTab"
         @select="selectInventoryItem"
         @seen="markInventoryItemSeen"
@@ -5922,17 +5936,17 @@ onBeforeUnmount(() => {
       </aside>
 
       <GameHud
-        :name="run.player.name"
-        :class-name="classDisplayName(run.player.classId)"
-        :level="run.player.level"
-        :hp="run.player.hp"
+        :name="hero.name"
+        :class-name="classDisplayName(hero.classId)"
+        :level="hero.level"
+        :hp="hero.hp"
         :max-hp="stats.maxHp"
-        :mana="run.player.mana"
+        :mana="hero.mana"
         :max-mana="stats.maxMana"
-        :xp="run.player.xp"
-        :next-xp="run.player.nextXp"
-        :gold="run.player.gold"
-        :torch-steps="run.player.visionBoostSteps ?? 0"
+        :xp="hero.xp"
+        :next-xp="hero.nextXp"
+        :gold="hero.gold"
+        :torch-steps="hero.visionBoostSteps ?? 0"
         :portrait="playerPortrait"
         :sprite-style="animatedSpriteStripStyle"
       >
@@ -5969,8 +5983,8 @@ onBeforeUnmount(() => {
             :player="cavePlayer"
             :enemies="caveEnemies"
             :light-radius="caveLightRadius"
-            :torch-lit="(run.player.visionBoostSteps ?? 0) > 0"
-            :paused="Boolean(run.combat)"
+            :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
+            :paused="Boolean(heroCombat)"
             :speech="playerSpeechBubble"
             :label="`Carte : ${activeMap.name}`"
             @cell-click="clickCell"
@@ -6003,7 +6017,7 @@ onBeforeUnmount(() => {
             <p v-if="infoMessage" class="gs-info" role="status">{{ infoMessage }}</p>
           </article>
 
-          <div v-if="!run.combat" class="gs-controls">
+          <div v-if="!heroCombat" class="gs-controls">
             <VirtualPad class="gs-controls__pad" @press="gameInput.pressDirection" @release="gameInput.releaseDirection" />
             <div class="gs-controls__actions">
               <button
@@ -6038,19 +6052,19 @@ onBeforeUnmount(() => {
               <button
                 v-for="slot in EQUIP_SLOTS"
                 :key="slot.id"
-                v-tip="run.player.equipment[slot.id] ? itemDisplayName(run.player.equipment[slot.id]) : `${slot.label} : vide`"
+                v-tip="hero.equipment[slot.id] ? itemDisplayName(hero.equipment[slot.id]) : `${slot.label} : vide`"
                 type="button"
                 class="gs-slot"
-                :class="{ 'is-empty': !run.player.equipment[slot.id], 'item-perfect': run.player.equipment[slot.id]?.quality === 'perfect' }"
-                :style="run.player.equipment[slot.id] ? { '--rarity': rarityColor(run.player.equipment[slot.id].rarity) } : null"
-                :disabled="!run.player.equipment[slot.id]"
-                @click="openItemDetail(run.player.equipment[slot.id])"
+                :class="{ 'is-empty': !hero.equipment[slot.id], 'item-perfect': hero.equipment[slot.id]?.quality === 'perfect' }"
+                :style="hero.equipment[slot.id] ? { '--rarity': rarityColor(hero.equipment[slot.id].rarity) } : null"
+                :disabled="!hero.equipment[slot.id]"
+                @click="openItemDetail(hero.equipment[slot.id])"
               >
-                <img :src="run.player.equipment[slot.id] ? itemIcon(run.player.equipment[slot.id]) : slot.icon"
-                  :data-rarity="run.player.equipment[slot.id]?.rarity" alt="" />
-                <span v-if="run.player.equipment[slot.id]" class="gs-slot__stats">
-                  <b v-if="run.player.equipment[slot.id].attack">⚔{{ run.player.equipment[slot.id].attack }}</b>
-                  <b v-if="run.player.equipment[slot.id].defense">⛨{{ run.player.equipment[slot.id].defense }}</b>
+                <img :src="hero.equipment[slot.id] ? itemIcon(hero.equipment[slot.id]) : slot.icon"
+                  :data-rarity="hero.equipment[slot.id]?.rarity" alt="" />
+                <span v-if="hero.equipment[slot.id]" class="gs-slot__stats">
+                  <b v-if="hero.equipment[slot.id].attack">⚔{{ hero.equipment[slot.id].attack }}</b>
+                  <b v-if="hero.equipment[slot.id].defense">⛨{{ hero.equipment[slot.id].defense }}</b>
                 </span>
               </button>
             </div>
@@ -6060,16 +6074,16 @@ onBeforeUnmount(() => {
             <header class="rpg-panel__title">Matériaux</header>
             <ul class="gs-mats">
               <li v-for="(label, key) in MATERIAL_LABELS" :key="key" v-tip="label" class="gs-mat"
-                :class="{ 'is-none': !(run.player.materials[key] > 0) }" tabindex="0">
+                :class="{ 'is-none': !(hero.materials[key] > 0) }" tabindex="0">
                 <span class="material-icon" :style="materialIconStyle(key)"></span>
-                <span class="gs-mat__qty">{{ run.player.materials[key] ?? 0 }}</span>
+                <span class="gs-mat__qty">{{ hero.materials[key] ?? 0 }}</span>
               </li>
             </ul>
           </section>
 
           <section class="rpg-panel rpg-panel--scroll gs-card gs-journal">
             <ul>
-              <li v-for="(entry, index) in run.eventLog.slice(0, 6)" :key="`recent-${index}-${entry}`">{{ entry }}</li>
+              <li v-for="(entry, index) in hero.eventLog.slice(0, 6)" :key="`recent-${index}-${entry}`">{{ entry }}</li>
             </ul>
           </section>
         </aside>
@@ -6154,25 +6168,25 @@ onBeforeUnmount(() => {
       </RpgModal>
 
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
-        <div v-if="combatIntroActive && run.combat" class="combat-intro-overlay" @click="closeCombatIntro">
-          <article class="combat-intro-modal" :class="{ 'is-boss': run.combat.enemyIsBoss }">
-            <p class="combat-intro-kicker">{{ run.combat.enemyIsBoss ? 'Un boss approche' : 'Un ennemi approche' }}</p>
+        <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
+          <article class="combat-intro-modal" :class="{ 'is-boss': heroCombat.enemyIsBoss }">
+            <p class="combat-intro-kicker">{{ heroCombat.enemyIsBoss ? 'Un boss approche' : 'Un ennemi approche' }}</p>
             <div class="combat-intro-sprite-box">
               <img class="combat-intro-sprite-img" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')"
                 alt="" :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
             </div>
-            <h2 class="combat-intro-name">{{ run.combat.enemyName }}</h2>
+            <h2 class="combat-intro-name">{{ heroCombat.enemyName }}</h2>
           </article>
         </div>
         <CombatScreen
           v-show="!combatIntroActive"
           :actor="activeCombatView.actor ?? 'player'"
           :turn-label="combatTurnLabel"
-          :outro="run.combat ? '' : (combatOutro?.result ?? '')"
+          :outro="heroCombat ? '' : (combatOutro?.result ?? '')"
           :warning="combatWarning"
           :hint="combatHint"
-          :live="Boolean(run.combat)"
-          :can-act="run.combat?.actor === 'player'"
+          :live="Boolean(heroCombat)"
+          :can-act="heroCombat?.actor === 'player'"
           :player="combatPlayerView"
           :enemy="combatEnemyView"
           :attack="combatAttackView"
@@ -6246,7 +6260,7 @@ onBeforeUnmount(() => {
             :equipped="inventoryEquippedView"
             :selected-id="inventorySelectedId"
             :detail="inventoryDetailView"
-            :total="run.player.inventory.length"
+            :total="hero.inventory.length"
             @tab="selectInventoryTab"
             @select="selectInventoryItem"
             @seen="markInventoryItemSeen"
@@ -6264,11 +6278,11 @@ onBeforeUnmount(() => {
       <div v-if="characteristicsModalOpen && run" class="overlay-meta" @click="characteristicsModalOpen = false">
         <article class="meta-modal rpg-win characteristics-modal" @click.stop>
           <CharacterSheet
-            :name="run.player.name"
+            :name="hero.name"
             :class-name="currentClass?.name"
-            :level="run.player.level"
-            :xp="run.player.xp"
-            :next-xp="run.player.nextXp"
+            :level="hero.level"
+            :xp="hero.xp"
+            :next-xp="hero.nextXp"
             :stats="characterStatView"
             :equipped="inventoryEquippedView"
             @close="characteristicsModalOpen = false"
@@ -6311,7 +6325,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win challenge-modal" @click.stop>
           <DiceDuel
             :npc-name="challengeModal.npcName"
-            :player-name="run.player.name"
+            :player-name="hero.name"
             :rolling="challengeRolling"
             :pending="challengeModal.pending"
             :result="challengeModal.result"
@@ -6355,11 +6369,11 @@ onBeforeUnmount(() => {
             @close="spiritIdentifierModal = null"
           >
             <template #aside>
-              <span class="rpg-purse rpg-purse--xp" v-tip="'Ton expérience'"><img :src="GLYPHS.up" alt="" />{{ run.player.xp }}</span>
+              <span class="rpg-purse rpg-purse--xp" v-tip="'Ton expérience'"><img :src="GLYPHS.up" alt="" />{{ hero.xp }}</span>
             </template>
             <ItemPicker :items="identifierStonesView" layout="side" :min-slots="8" label="Pierres non identifiées" autofocus>
               <template #actions="{ item }">
-                <span class="win-fill" v-tip="item.affordable ? '' : `Il te manque ${item.xpCost - run.player.xp} XP`">
+                <span class="win-fill" v-tip="item.affordable ? '' : `Il te manque ${item.xpCost - hero.xp} XP`">
                   <RpgButton variant="gold" size="sm" :icon="GLYPHS.eye" :disabled="!item.affordable" @click="handleIdentifyStone(item.id)">
                     Identifier · {{ item.xpCost }} XP
                   </RpgButton>
@@ -6376,7 +6390,7 @@ onBeforeUnmount(() => {
           <MerchantPanel
             :name="wanderingMerchantModal.npcName"
             tagline="Reliques uniques — pas de remboursement"
-            :gold="run.player.gold"
+            :gold="hero.gold"
             :stock="merchantStockView"
             @buy="buyFromWanderingMerchant"
             @close="wanderingMerchantModal = null"
@@ -6458,7 +6472,7 @@ onBeforeUnmount(() => {
           <NpcPanel
             :name="currentNpc.name"
             :speech="npcDialogueText || npcGreeting || currentNpc.dialogue"
-            :gold="run.player.gold"
+            :gold="hero.gold"
             :services="npcServicesView"
             :shop="npcShopView"
             :recipes="npcRecipesView"
@@ -6493,7 +6507,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win skills-modal" @click.stop>
           <SkillsPanel
             :class-name="currentClass?.name"
-            :level="run.player.level"
+            :level="hero.level"
             :skills="skillsView"
             @close="skillsModalOpen = false"
           />
@@ -6504,7 +6518,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win rpg-win--fill passive-tree-modal" @click.stop>
           <PassiveTree
             :class-name="currentClass?.name"
-            :points="run.player.passivePoints"
+            :points="hero.passivePoints"
             :reset-remaining="passiveResetRemaining"
             :reset-limit="PASSIVE_RESET_RULES.limit"
             :innate="currentClass?.innatePassive ?? null"
@@ -6566,9 +6580,9 @@ onBeforeUnmount(() => {
             center
           >
             <div class="rpg-gains">
-              <span class="rpg-gain" v-tip="'Niveau atteint'"><img class="rpg-gain__icon" :src="GLYPHS.up" alt="" />Niveau <strong>{{ run.player.level }}</strong></span>
-              <span class="rpg-gain" v-tip="'Classe'"><img class="rpg-gain__icon" src="/assets/Icons/sword.png" alt="" />{{ classDisplayName(run.player.classId) }}</span>
-              <span class="rpg-gain" v-tip="'Morts'"><img class="rpg-gain__icon" :src="GLYPHS.skull" alt="" /><strong>{{ run.player.deaths }}</strong></span>
+              <span class="rpg-gain" v-tip="'Niveau atteint'"><img class="rpg-gain__icon" :src="GLYPHS.up" alt="" />Niveau <strong>{{ hero.level }}</strong></span>
+              <span class="rpg-gain" v-tip="'Classe'"><img class="rpg-gain__icon" src="/assets/Icons/sword.png" alt="" />{{ classDisplayName(hero.classId) }}</span>
+              <span class="rpg-gain" v-tip="'Morts'"><img class="rpg-gain__icon" :src="GLYPHS.skull" alt="" /><strong>{{ hero.deaths }}</strong></span>
             </div>
             <template #actions>
               <RpgButton variant="gold" icon="/assets/Icons/ui/scroll.png" @click="run = null; npcOpen = false; closeMetaModals()">Retour au menu</RpgButton>
@@ -6644,7 +6658,7 @@ onBeforeUnmount(() => {
     </div>
 
     <Transition name="tuto-tip-slide">
-      <div v-if="tutorialTip && run?.metadata?.isTutorial && !run?.combat" class="tuto-tip-card">
+      <div v-if="tutorialTip && run?.metadata?.isTutorial && !heroCombat" class="tuto-tip-card">
         <div class="tuto-tip-card-inner">
           <div v-if="tutorialTip.icon.startsWith('/') && tutorialTip.icon.includes('Sheet')" class="tuto-tip-sprite-wrap">
             <img :src="tutorialTip.icon" alt="" class="tuto-tip-sprite-img" />

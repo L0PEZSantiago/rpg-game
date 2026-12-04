@@ -245,11 +245,68 @@ function timestamp() {
   return `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`
 }
 
-export function appendLog(run, message) {
+/** Nombre maximal de personnages dans une campagne. */
+export const MAX_PLAYERS = 4
+
+/**
+ * Version du format de sauvegarde.
+ *   1 — un seul héros : run.player, run.world.playerPosition, run.combat…
+ *   2 — plusieurs personnages : run.players, chacun avec sa carte et sa position ; run.combats.
+ */
+export const SAVE_VERSION = 2
+
+/** Le personnage `pid` de la campagne. */
+export function playerOf(run, pid) {
+  const player = run.players?.[pid]
+  if (!player) {
+    throw new Error(`Personnage inconnu : ${pid}`)
+  }
+  return player
+}
+
+/** Les personnages de la campagne, dans leur ordre d'arrivée. */
+export function playerList(run) {
+  return run.playerOrder.map((id) => run.players[id])
+}
+
+/** Les personnages présents sur une carte : ni absents, ni au campement. */
+export function playersOnMap(run, mapId) {
+  return playerList(run).filter((player) => !player.away && player.phase !== 'hub' && player.mapId === mapId)
+}
+
+/** Le combat auquel participe `pid`, ou null. */
+export function combatOf(run, pid) {
+  return run.combats.find((combat) => combat.participants.includes(pid)) ?? null
+}
+
+function openCombat(run, pid, combat) {
+  run.combatSeq = (run.combatSeq ?? 0) + 1
+  combat.id = `c${run.combatSeq}`
+  combat.mapId = playerOf(run, pid).mapId
+  combat.participants = [pid]
+  run.combats.push(combat)
+  return combat
+}
+
+function closeCombat(run, pid) {
+  const index = run.combats.findIndex((combat) => combat.participants.includes(pid))
+  if (index >= 0) {
+    run.combats.splice(index, 1)
+  }
+}
+
+/** Vrai si un ennemi de cette carte est déjà pris dans un combat. */
+function enemyInCombat(run, mapId, enemyId) {
+  return run.combats.some((combat) => combat.mapId === mapId && combat.enemyRefId === enemyId)
+}
+
+/** Journal personnel du personnage `pid`. */
+export function appendLog(run, pid, message) {
+  const log = playerOf(run, pid).eventLog
   const text = message.slice(0, MAX_EVENT_LENGTH)
-  run.eventLog.unshift(`[${timestamp()}] ${text}`)
-  if (run.eventLog.length > MAX_LOG_ENTRIES) {
-    run.eventLog.length = MAX_LOG_ENTRIES
+  log.unshift(`[${timestamp()}] ${text}`)
+  if (log.length > MAX_LOG_ENTRIES) {
+    log.length = MAX_LOG_ENTRIES
   }
 }
 
@@ -288,9 +345,10 @@ function levelRangeMid(map) {
   return (a + (b ?? a)) / 2
 }
 
-function currentSourceLevelMid(run) {
-  const map = currentMap(run)
-  return map ? levelRangeMid(map) : Math.max(1, run.player?.level ?? 1)
+function currentSourceLevelMid(run, pid) {
+  const me = playerOf(run, pid)
+  const map = currentMap(run, pid)
+  return map ? levelRangeMid(map) : Math.max(1, me?.level ?? 1)
 }
 
 // Bande de rareté de coffres en fonction du niveau de la map d'origine (1..36+).
@@ -303,11 +361,11 @@ function chestRarityBandForLevel(level) {
   return ['epic', 'legendary', 'legendary', 'mythic']
 }
 
-export function generateProceduralSecretRoom(run) {
+export function generateProceduralSecretRoom(run, pid) {
   const templateId = randomChoice(SECRET_ROOM_IDS)
   const template = MAPS[templateId]
   if (!template) return templateId
-  const sourceLevel = currentSourceLevelMid(run)
+  const sourceLevel = currentSourceLevelMid(run, pid)
   const rarities = chestRarityBandForLevel(sourceLevel)
   const newId = `secret_room_gen_${uid('room')}`
   const clone = deepClone(template)
@@ -325,8 +383,8 @@ export function generateProceduralSecretRoom(run) {
   return newId
 }
 
-export function generateProceduralSecretDungeon(run) {
-  const sourceLevel = currentSourceLevelMid(run)
+export function generateProceduralSecretDungeon(run, pid) {
+  const sourceLevel = currentSourceLevelMid(run, pid)
   // Choisit la forme de donjon dont le niveau natif est le plus proche du niveau d'origine.
   const templateId = [...SECRET_DUNGEON_IDS].sort((a, b) => {
     const da = Math.abs(levelRangeMid(MAPS[a]) - sourceLevel)
@@ -966,77 +1024,199 @@ function createShopStock() {
   return stock
 }
 
-export function createRun({ name, classId, difficulty }) {
+/** Fiche d'un personnage neuf. Sa carte et sa position sont posées par addPlayer. */
+function createCharacter(id, { name, classId }, difficulty) {
   const selectedClass = classById(classId)
-  const firstMapId = MAP_ORDER[0]
-  const firstMapState = createMapState(firstMapId)
-  const firstStart = firstMapState.start ?? MAPS[firstMapId].start
+  const character = {
+    id,
+    name: name.trim() || 'Aelys',
+    classId: selectedClass.id,
+    level: 1,
+    xp: 0,
+    nextXp: xpForLevel(1),
+    hp: selectedClass.baseStats.maxHp,
+    mana: selectedClass.baseStats.maxMana,
+    gold: 75,
+    passivePoints: 1,
+    unlockedPassives: [],
+    inventory: createStarterInventory(selectedClass, difficulty),
+    equipment: {
+      weapon: null,
+      armor: null,
+      trinket: null,
+    },
+    materials: createMaterialBag(),
+    deaths: 0,
+    passiveResetsUsed: 0,
+    quests: { active: [], completed: [], killCounts: {}, perfectForges: 0, baselines: {} },
+    discoveredSecretRooms: [],
+    shrineBlessing: {},
+    lunarBlessingReceived: false,
+    // Où il se trouve et ce que son joueur voit : propre à chaque personnage.
+    mapId: null,
+    mapIndex: 0,
+    returnMapId: null,
+    hubReturnMapId: null,
+    position: null,
+    phase: 'exploring',
+    pendingLootModal: null,
+    levelUpModal: null,
+    eventLog: [],
+    // Joueur absent de la session : le personnage dort dans la sauvegarde.
+    away: false,
+  }
 
+  const starterWeapon = character.inventory.find((item) => item.kind === 'equipment' && item.slot === 'weapon')
+  if (starterWeapon) {
+    character.equipment.weapon = starterWeapon
+    character.inventory = character.inventory.filter((item) => item.id !== starterWeapon.id)
+  }
+  return character
+}
+
+/** Nombre de pas depuis les cases `from` jusqu'à chaque case qu'on peut rejoindre à pied (clé « x,y » → pas). */
+function walkingDistances(map, tiles, from) {
+  const distances = new Map()
+  const queue = []
+  for (const cell of from) {
+    const key = toKey(cell.x, cell.y)
+    if (!distances.has(key) && mapIsWalkable(map, cell.x, cell.y, tiles)) {
+      distances.set(key, 0)
+      queue.push(cell)
+    }
+  }
+  for (let head = 0; head < queue.length; head += 1) {
+    const cell = queue[head]
+    const steps = distances.get(toKey(cell.x, cell.y)) + 1
+    for (const [nx, ny] of mapNeighbors(cell.x, cell.y)) {
+      const key = toKey(nx, ny)
+      if (distances.has(key) || !mapIsWalkable(map, nx, ny, tiles)) {
+        continue
+      }
+      distances.set(key, steps)
+      queue.push({ x: nx, y: ny })
+    }
+  }
+  return distances
+}
+
+/**
+ * Case de départ d'un nouveau venu. Seul sur la carte, il prend le départ de la carte.
+ * Sinon les joueurs ne commencent pas côte à côte : il reçoit la case la plus éloignée (en pas)
+ * des personnages déjà là, parmi celles qu'on rejoint à pied depuis le départ, hors portails,
+ * pièges, coffres, PNJ, et à distance des ennemis. Aucun tirage au sort : même carte, même case.
+ * Provisoire, en attendant des points de départ dessinés carte par carte.
+ */
+function startCellFor(run, mapId) {
+  const map = currentMapById(mapId)
+  const mapState = ensureMapState(run, mapId)
+  const start = mapState.start ?? map.start
+  const others = playersOnMap(run, mapId).filter((player) => player.position)
+  if (!others.length) {
+    return { ...start }
+  }
+
+  const taken = new Set()
+  const take = (cell) => {
+    if (cell) {
+      taken.add(toKey(cell.x, cell.y))
+    }
+  }
+  for (const player of others) {
+    take(player.position)
+  }
+  for (const enemy of mapState.enemies.filter((entry) => entry.alive)) {
+    take(enemy)
+    // une case voisine d'un ennemi déclencherait un combat au premier pas
+    for (const [nx, ny] of mapNeighbors(enemy.x, enemy.y)) {
+      take({ x: nx, y: ny })
+    }
+  }
+  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.traps, map.levers]) {
+    for (const entity of list ?? []) {
+      take(entity)
+    }
+  }
+  for (const portal of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal]) {
+    take(portal)
+  }
+
+  const reachable = walkingDistances(map, mapState.tiles, [start])
+  const fromOthers = walkingDistances(map, mapState.tiles, others.map((player) => player.position))
+  let best = null
+  let bestDistance = -1
+  for (const key of reachable.keys()) {
+    const distance = fromOthers.get(key) ?? 0
+    if (!taken.has(key) && distance > bestDistance) {
+      best = key
+      bestDistance = distance
+    }
+  }
+  if (!best) {
+    return findNearestWalkable(map, start.x, start.y, taken, mapState.tiles)
+  }
+  const [x, y] = best.split(',').map(Number)
+  return { x, y }
+}
+
+/**
+ * Ajoute un personnage à la campagne, sur la première carte. Renvoie sa fiche (son `id`
+ * sert ensuite à toutes les fonctions du moteur), ou null si la campagne est complète.
+ */
+export function addPlayer(run, { name, classId }) {
+  if (run.playerOrder.length >= MAX_PLAYERS) {
+    return null
+  }
+  run.playerSeq = (run.playerSeq ?? 0) + 1
+  const id = `p${run.playerSeq}`
+  const character = createCharacter(id, { name, classId }, run.metadata.difficulty)
+  const mapId = MAP_ORDER[0]
+  character.mapId = mapId
+  character.mapIndex = 0
+  character.position = startCellFor(run, mapId)
+  run.players[id] = character
+  run.playerOrder.push(id)
+
+  revealAround(run, mapId, character.position.x, character.position.y, 2)
+  syncVitals(run, id, true)
+  const selectedClass = classById(character.classId)
+  const innate = selectedClass.innatePassive ? ` Passif de classe: ${selectedClass.innatePassive.name}.` : ''
+  appendLog(
+    run,
+    id,
+    `Debut de campagne: ${character.name}, classe ${selectedClass.name}, mode ${run.metadata.difficultyLabel}.${innate}`,
+  )
+  return character
+}
+
+/** Nouvelle campagne avec son premier personnage (le solo est un groupe de un). */
+export function createRun({ name, classId, difficulty }) {
+  const firstMapId = MAP_ORDER[0]
   const run = {
+    saveVersion: SAVE_VERSION,
     metadata: {
       createdAt: new Date().toISOString(),
       difficulty,
       difficultyLabel: difficultyFor({ metadata: { difficulty } }).label,
       lore: 'Le serment des Cartographes perdu.',
     },
-    player: {
-      name: name.trim() || 'Aelys',
-      classId: selectedClass.id,
-      level: 1,
-      xp: 0,
-      nextXp: xpForLevel(1),
-      hp: selectedClass.baseStats.maxHp,
-      mana: selectedClass.baseStats.maxMana,
-      gold: 75,
-      passivePoints: 1,
-      unlockedPassives: [],
-      inventory: createStarterInventory(selectedClass, difficulty),
-      equipment: {
-        weapon: null,
-        armor: null,
-        trinket: null,
-      },
-      materials: createMaterialBag(),
-      deaths: 0,
-      passiveResetsUsed: 0,
-      quests: { active: [], completed: [], killCounts: {}, perfectForges: 0, baselines: {} },
-      discoveredSecretRooms: [],
-      shrineBlessing: {},
-      lunarBlessingReceived: false,
-    },
+    players: {},
+    playerOrder: [],
+    playerSeq: 0,
+    // Commun à tous les personnages.
     world: {
-      currentMapId: firstMapId,
-      currentMapIndex: 0,
-      returnMapId: null,
-      playerPosition: { ...firstStart },
-      maps: { [firstMapId]: firstMapState },
+      maps: { [firstMapId]: createMapState(firstMapId) },
       shopStock: createShopStock(),
       spawnCounters: { sinceSocketer: 0, sinceIdentifier: 0 },
       generatedMaps: {},
     },
-    combat: null,
-    pendingLootModal: null,
-    levelUpModal: null,
-    eventLog: [],
-    phase: 'exploring',
+    combats: [],
+    combatSeq: 0,
     gameOver: false,
     hardcoreDeath: false,
     victory: false,
   }
-
-  const starterWeapon = run.player.inventory.find((item) => item.kind === 'equipment' && item.slot === 'weapon')
-  if (starterWeapon) {
-    run.player.equipment.weapon = starterWeapon
-    run.player.inventory = run.player.inventory.filter((item) => item.id !== starterWeapon.id)
-  }
-
-  revealAround(run, firstMapId, run.world.playerPosition.x, run.world.playerPosition.y, 2)
-  syncVitals(run, true)
-  const innate = selectedClass.innatePassive ? ` Passif de classe: ${selectedClass.innatePassive.name}.` : ''
-  appendLog(
-    run,
-    `Debut de campagne: ${run.player.name}, classe ${selectedClass.name}, mode ${run.metadata.difficultyLabel}.${innate}`,
-  )
+  addPlayer(run, { name, classId })
   return run
 }
 
@@ -1049,41 +1229,41 @@ function ensureMapState(run, mapId) {
   return run.world.maps[mapId]
 }
 
-function ensurePlayerState(run) {
-  run.player.materials ??= createMaterialBag()
+function ensurePlayerState(player) {
+  player.materials ??= createMaterialBag()
   for (const key of Object.keys(MATERIAL_LABELS)) {
-    run.player.materials[key] ??= 0
+    player.materials[key] ??= 0
   }
-  run.player.inventory ??= []
-  run.player.equipment ??= { weapon: null, armor: null, trinket: null }
-  run.player.unlockedPassives ??= []
-  run.player.passivePoints ??= 0
-  run.player.passiveResetsUsed ??= 0
-  run.player.deaths ??= 0
-  run.player.nextXp ??= xpForLevel(run.player.level || 1)
-  run.player.preparedBuffs ??= []
+  player.inventory ??= []
+  player.equipment ??= { weapon: null, armor: null, trinket: null }
+  player.unlockedPassives ??= []
+  player.passivePoints ??= 0
+  player.passiveResetsUsed ??= 0
+  player.deaths ??= 0
+  player.nextXp ??= xpForLevel(player.level || 1)
+  player.preparedBuffs ??= []
   // Migration : l'idole de renaissance était un simple booléen, elle devient un
-  // objet cumulable (run.player.materials.revive_charm).
-  if (run.player.hasRevive) {
-    run.player.materials ??= {}
-    run.player.materials.revive_charm = (run.player.materials.revive_charm ?? 0) + 1
+  // objet cumulable (player.materials.revive_charm).
+  if (player.hasRevive) {
+    player.materials ??= {}
+    player.materials.revive_charm = (player.materials.revive_charm ?? 0) + 1
   }
-  delete run.player.hasRevive
-  run.player.quests ??= { active: [], completed: [], killCounts: {} }
-  run.player.quests.active ??= []
-  run.player.quests.completed ??= []
-  run.player.quests.killCounts ??= {}
-  run.player.quests.perfectForges ??= 0
-  run.player.quests.baselines ??= {}
-  run.player.discoveredSecretRooms ??= []
-  run.player.shrineBlessing ??= {}
-  run.player.lunarBlessingReceived ??= false
+  delete player.hasRevive
+  player.quests ??= { active: [], completed: [], killCounts: {} }
+  player.quests.active ??= []
+  player.quests.completed ??= []
+  player.quests.killCounts ??= {}
+  player.quests.perfectForges ??= 0
+  player.quests.baselines ??= {}
+  player.discoveredSecretRooms ??= []
+  player.shrineBlessing ??= {}
+  player.lunarBlessingReceived ??= false
   // Migration : les objets créés avant l'introduction du système de qualité n'ont pas
   // de champ `quality` — on leur attribue "bonne facture" par défaut (ni le pire, ni
   // le meilleur), sans retoucher leurs stats déjà attribuées.
   const allEquipment = [
-    ...run.player.inventory.filter((i) => i.kind === 'equipment'),
-    ...Object.values(run.player.equipment).filter(Boolean),
+    ...player.inventory.filter((i) => i.kind === 'equipment'),
+    ...Object.values(player.equipment).filter(Boolean),
   ]
   for (const item of allEquipment) {
     item.quality ??= 'good'
@@ -1102,35 +1282,87 @@ function ensureShopStockState(run) {
   }
 }
 
+/** Sauvegarde d'avant le coop (un seul héros dans run.player) → plusieurs personnages. Modifie `run`. */
+function migrateLegacySnapshot(run) {
+  const world = run.world
+  const id = 'p1'
+  run.players = {
+    [id]: {
+      id,
+      ...(run.player ?? {}),
+      mapId: world.currentMapId,
+      mapIndex: world.currentMapIndex,
+      returnMapId: world.returnMapId,
+      hubReturnMapId: run.hubReturnMapId,
+      position: world.playerPosition,
+      phase: run.phase,
+      pendingLootModal: run.pendingLootModal,
+      levelUpModal: run.levelUpModal,
+      eventLog: run.eventLog,
+    },
+  }
+  run.playerOrder = [id]
+  run.playerSeq = 1
+  run.combats = run.combat ? [{ ...run.combat, id: 'c1', participants: [id] }] : []
+  run.combatSeq = run.combats.length
+  for (const key of ['player', 'combat', 'phase', 'pendingLootModal', 'levelUpModal', 'eventLog', 'hubReturnMapId']) {
+    delete run[key]
+  }
+  for (const key of ['currentMapId', 'currentMapIndex', 'returnMapId', 'playerPosition']) {
+    delete world[key]
+  }
+}
+
+/**
+ * Remet en état une sauvegarde : complète les champs apparus depuis qu'elle a été écrite et
+ * convertit l'ancien format à un seul héros. Renvoie null si elle vient d'une version plus
+ * récente du jeu.
+ */
 export function hydrateRun(rawSnapshot) {
   if (!rawSnapshot) {
+    return null
+  }
+  if ((rawSnapshot.saveVersion ?? 1) > SAVE_VERSION) {
     return null
   }
 
   const run = deepClone(rawSnapshot)
   run.metadata ??= {}
-  run.eventLog ??= []
-  run.levelUpModal ??= null
   run.world ??= {}
+  if (!run.players) {
+    migrateLegacySnapshot(run)
+  }
+  run.saveVersion = SAVE_VERSION
+  run.playerOrder ??= Object.keys(run.players)
+  run.playerSeq ??= run.playerOrder.length
+  run.combats ??= []
+  run.combatSeq ??= run.combats.length
   run.world.generatedMaps ??= {}
   // Réinjecte les maps procédurales générées lors de parties précédentes dans le
   // registre global MAPS (celui-ci n'est pas sérialisé — seule sa définition l'est).
   Object.assign(MAPS, run.world.generatedMaps)
-  run.world.currentMapId ??= MAP_ORDER[0]
-  run.world.playerPosition ??= { ...MAPS[run.world.currentMapId].start }
-  run.world.returnMapId ??= null
   run.world.shopStock ??= createShopStock()
   run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
-  run.combat ??= null
-  run.pendingLootModal ??= null
   run.gameOver ??= false
   run.hardcoreDeath ??= false
   run.victory ??= false
-  run.phase ??= 'exploring'
-  run.hubReturnMapId ??= null
-  run.world.currentMapIndex ??= MAP_ORDER.indexOf(run.world.currentMapId)
 
-  ensurePlayerState(run)
+  for (const player of playerList(run)) {
+    player.eventLog ??= []
+    player.levelUpModal ??= null
+    player.mapId ??= MAP_ORDER[0]
+    player.position ??= { ...MAPS[player.mapId].start }
+    player.returnMapId ??= null
+    player.pendingLootModal ??= null
+    player.phase ??= 'exploring'
+    player.hubReturnMapId ??= null
+    player.mapIndex ??= MAP_ORDER.indexOf(player.mapId)
+    player.away ??= false
+    ensurePlayerState(player)
+  }
+  for (const combat of run.combats) {
+    combat.mapId ??= playerOf(run, combat.participants[0]).mapId
+  }
   ensureShopStockState(run)
 
   // N'hydrate que les maps déjà existantes dans la sauvegarde (pas de création lazily pour les maps non encore atteintes)
@@ -1172,11 +1404,12 @@ export function hydrateRun(rawSnapshot) {
     state.noSpawnZones ??= []
     state.leverSequenceProgress ??= []
   }
-  // S'assure que la map courante est toujours présente
-  ensureMapState(run, run.world.currentMapId)
-
-  syncVitals(run, false)
-  revealAround(run, run.world.currentMapId, run.world.playerPosition.x, run.world.playerPosition.y, 1)
+  for (const player of playerList(run)) {
+    // S'assure que la carte de chaque personnage est toujours présente
+    ensureMapState(run, player.mapId)
+    syncVitals(run, player.id, false)
+    revealAround(run, player.mapId, player.position.x, player.position.y, 1)
+  }
   return run
 }
 
@@ -1186,10 +1419,11 @@ function addBonuses(target, source) {
   }
 }
 
-function passiveBonuses(run) {
-  const selectedClass = classById(run.player.classId)
+function passiveBonuses(run, pid) {
+  const me = playerOf(run, pid)
+  const selectedClass = classById(me.classId)
   const out = {}
-  for (const passiveId of run.player.unlockedPassives) {
+  for (const passiveId of me.unlockedPassives) {
     const passive = selectedClass.passives.find((entry) => entry.id === passiveId)
     if (passive?.bonuses) {
       addBonuses(out, passive.bonuses)
@@ -1198,13 +1432,15 @@ function passiveBonuses(run) {
   return out
 }
 
-function innateBonuses(run) {
-  return classById(run.player.classId).innatePassive?.bonuses ?? {}
+function innateBonuses(run, pid) {
+  const me = playerOf(run, pid)
+  return classById(me.classId).innatePassive?.bonuses ?? {}
 }
 
-function equipmentBonusStats(run) {
+function equipmentBonusStats(run, pid) {
+  const me = playerOf(run, pid)
   const out = {}
-  for (const item of Object.values(run.player.equipment).filter(Boolean)) {
+  for (const item of Object.values(me.equipment).filter(Boolean)) {
     if (item.bonusStats) {
       addBonuses(out, item.bonusStats)
     }
@@ -1217,18 +1453,19 @@ function equipmentBonusStats(run) {
   return out
 }
 
-export function derivedStats(run) {
-  const selectedClass = classById(run.player.classId)
-  const level = run.player.level
-  const passives = passiveBonuses(run)
-  const innate = innateBonuses(run)
-  const gearBonuses = equipmentBonusStats(run)
-  const gear = Object.values(run.player.equipment).filter(Boolean)
+export function derivedStats(run, pid) {
+  const me = playerOf(run, pid)
+  const selectedClass = classById(me.classId)
+  const level = me.level
+  const passives = passiveBonuses(run, pid)
+  const innate = innateBonuses(run, pid)
+  const gearBonuses = equipmentBonusStats(run, pid)
+  const gear = Object.values(me.equipment).filter(Boolean)
   const allBonuses = {}
   addBonuses(allBonuses, passives)
   addBonuses(allBonuses, innate)
   addBonuses(allBonuses, gearBonuses)
-  addBonuses(allBonuses, run.player.shrineBlessing ?? {})
+  addBonuses(allBonuses, me.shrineBlessing ?? {})
 
   const equipmentAttack = gear.reduce((sum, item) => sum + (item.attack ?? 0), 0)
   const equipmentDefense = gear.reduce((sum, item) => sum + (item.defense ?? 0), 0)
@@ -1330,14 +1567,14 @@ export function derivedStats(run) {
     stats.magicDamagePercent += stats.spellPowerPercent
   }
 
-  if (run.player.hp / Math.max(1, stats.maxHp) > 0.7) {
+  if (me.hp / Math.max(1, stats.maxHp) > 0.7) {
     stats.damagePercent += stats.highHpDamagePercent
   }
-  if (run.player.hp / Math.max(1, stats.maxHp) < 0.3) {
+  if (me.hp / Math.max(1, stats.maxHp) < 0.3) {
     stats.defense = Math.floor(stats.defense * (1 + stats.lowHpDefensePercent))
     stats.damagePercent += stats.lowHpDamagePercent
   }
-  if (run.player.mana / Math.max(1, stats.maxMana) > 0.5) {
+  if (me.mana / Math.max(1, stats.maxMana) > 0.5) {
     stats.damagePercent += stats.highManaDamagePercent
   }
 
@@ -1359,92 +1596,100 @@ export function derivedStats(run) {
   return stats
 }
 
-export function syncVitals(run, fullRestore = false) {
-  const stats = derivedStats(run)
-  run.player.hp = fullRestore ? stats.maxHp : clamp(run.player.hp, 0, stats.maxHp)
-  run.player.mana = fullRestore ? stats.maxMana : clamp(run.player.mana, 0, stats.maxMana)
+export function syncVitals(run, pid, fullRestore = false) {
+  const me = playerOf(run, pid)
+  const stats = derivedStats(run, pid)
+  me.hp = fullRestore ? stats.maxHp : clamp(me.hp, 0, stats.maxHp)
+  me.mana = fullRestore ? stats.maxMana : clamp(me.mana, 0, stats.maxMana)
 }
 
-export function unlockedSkills(run) {
-  const selectedClass = classById(run.player.classId)
-  return selectedClass.skills.filter((skill) => skill.unlockLevel <= run.player.level)
+export function unlockedSkills(run, pid) {
+  const me = playerOf(run, pid)
+  const selectedClass = classById(me.classId)
+  return selectedClass.skills.filter((skill) => skill.unlockLevel <= me.level)
 }
 
-export function unlockPassive(run, passiveId) {
-  const selectedClass = classById(run.player.classId)
+export function unlockPassive(run, pid, passiveId) {
+  const me = playerOf(run, pid)
+  const selectedClass = classById(me.classId)
   const passive = selectedClass.passives.find((entry) => entry.id === passiveId)
   if (!passive) {
     return { ok: false, reason: 'Passif inconnu.' }
   }
-  if (run.player.unlockedPassives.includes(passive.id)) {
+  if (me.unlockedPassives.includes(passive.id)) {
     return { ok: false, reason: 'Passif déjà débloqué.' }
   }
-  if (passive.requires && !run.player.unlockedPassives.includes(passive.requires)) {
+  if (passive.requires && !me.unlockedPassives.includes(passive.requires)) {
     return { ok: false, reason: 'Prerequis manquant.' }
   }
-  if (run.player.passivePoints <= 0) {
+  if (me.passivePoints <= 0) {
     return { ok: false, reason: 'Pas de points passifs.' }
   }
-  run.player.passivePoints -= 1
-  run.player.unlockedPassives.push(passive.id)
-  syncVitals(run, false)
-  appendLog(run, `Passif appris: ${passive.name}.`)
+  me.passivePoints -= 1
+  me.unlockedPassives.push(passive.id)
+  syncVitals(run, pid, false)
+  appendLog(run, pid, `Passif appris: ${passive.name}.`)
   return { ok: true, passive }
 }
 
-export function resetPassiveTree(run) {
-  const resetCount = run.player.passiveResetsUsed ?? 0
+export function resetPassiveTree(run, pid) {
+  const me = playerOf(run, pid)
+  const resetCount = me.passiveResetsUsed ?? 0
   if (resetCount >= PASSIVE_RESET_LIMIT) {
     return { ok: false, reason: 'La réinitialisation des talents est déjà utilisee pour cette partie.' }
   }
-  if (run.player.gold < PASSIVE_RESET_COST) {
+  if (me.gold < PASSIVE_RESET_COST) {
     return { ok: false, reason: `Il faut ${PASSIVE_RESET_COST} or pour réinitialiser les talents.` }
   }
 
-  const unlocked = run.player.unlockedPassives ?? []
+  const unlocked = me.unlockedPassives ?? []
   if (!unlocked.length) {
     return { ok: false, reason: 'Aucun passif à réinitialiser.' }
   }
 
-  run.player.gold -= PASSIVE_RESET_COST
-  run.player.passivePoints += unlocked.length
-  run.player.unlockedPassives = []
-  run.player.passiveResetsUsed = resetCount + 1
-  syncVitals(run, false)
+  me.gold -= PASSIVE_RESET_COST
+  me.passivePoints += unlocked.length
+  me.unlockedPassives = []
+  me.passiveResetsUsed = resetCount + 1
+  syncVitals(run, pid, false)
   appendLog(
-    run,
+    run, pid,
     `Talents réinitialisés (${unlocked.length} points rendus) pour ${PASSIVE_RESET_COST} or. Réinitialisation unique consommée.`,
   )
   return {
     ok: true,
     refunded: unlocked.length,
     cost: PASSIVE_RESET_COST,
-    used: run.player.passiveResetsUsed,
+    used: me.passiveResetsUsed,
     limit: PASSIVE_RESET_LIMIT,
   }
 }
 
-export function dismissLevelUpModal(run) {
-  run.levelUpModal = null
+export function dismissLevelUpModal(run, pid) {
+  const me = playerOf(run, pid)
+  me.levelUpModal = null
 }
 
-export function currentMap(run) {
-  return currentMapById(run.world.currentMapId)
+export function currentMap(run, pid) {
+  const me = playerOf(run, pid)
+  return currentMapById(me.mapId)
 }
 
-export function currentMapState(run) {
-  return ensureMapState(run, run.world.currentMapId)
+export function currentMapState(run, pid) {
+  const me = playerOf(run, pid)
+  return ensureMapState(run, me.mapId)
 }
 
 function isHardcoreFog(run) {
   return run.metadata?.difficulty === (DIFFICULTY_CONFIG.hardcore?.id ?? 'hardcore')
 }
 
-export function isTileDiscovered(run, mapId, x, y) {
-  if (isHardcoreFog(run) && mapId === run.world?.currentMapId) {
-    const px = run.world.playerPosition?.x ?? 0
-    const py = run.world.playerPosition?.y ?? 0
-    const boost = run.player?.visionBoostSteps ?? 0
+export function isTileDiscovered(run, pid, mapId, x, y) {
+  const me = playerOf(run, pid)
+  if (isHardcoreFog(run) && mapId === me.mapId) {
+    const px = me.position?.x ?? 0
+    const py = me.position?.y ?? 0
+    const boost = me?.visionBoostSteps ?? 0
     const visRadius = boost > 0 ? 2 : 1
     return Math.max(Math.abs(x - px), Math.abs(y - py)) <= visRadius
   }
@@ -1487,16 +1732,19 @@ export function revealAround(run, mapId, x, y, radius = 2) {
   }
 }
 
-export function enemyAtPosition(run, x, y, mapId = run.world.currentMapId) {
+export function enemyAtPosition(run, x, y, mapId) {
   return ensureMapState(run, mapId).enemies.find((enemy) => enemy.alive && enemy.x === x && enemy.y === y) ?? null
 }
 
-/** Retourne un ennemi vivant adjacent à la position (x, y), ou null. Utilisé pour engager le combat en s’approchant. */
-export function enemyAdjacentToPosition(run, x, y, mapId = run.world.currentMapId) {
+/**
+ * Retourne un ennemi vivant et libre adjacent à la position (x, y), ou null. Utilisé pour engager
+ * le combat en s’approchant ; un ennemi déjà aux prises avec un autre joueur est ignoré.
+ */
+export function enemyAdjacentToPosition(run, x, y, mapId) {
   const mapState = ensureMapState(run, mapId)
   return (
     mapState.enemies.find((enemy) => {
-      if (!enemy.alive) return false
+      if (!enemy.alive || enemyInCombat(run, mapId, enemy.id)) return false
       const dx = Math.abs(enemy.x - x)
       const dy = Math.abs(enemy.y - y)
       return dx + dy === 1
@@ -1513,9 +1761,7 @@ export function isCellFreeForEnemy(run, mapId, x, y, excludeEnemyId = null) {
   if (!mapIsWalkable(map, x, y, mapState.tiles)) {
     return false
   }
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
-  if (px === x && py === y) {
+  if (playersOnMap(run, mapId).some((player) => player.position.x === x && player.position.y === y)) {
     return false
   }
   const hasNpc = (mapState.npcs ?? []).some((npc) => npc.x === x && npc.y === y)
@@ -1528,9 +1774,14 @@ export function isCellFreeForEnemy(run, mapId, x, y, excludeEnemyId = null) {
   return other == null
 }
 
-/** Déplacements possibles : 1 case (8 directions dont diagonales) et 2 cases (chemin dégagé). */
-export function getEnemyMoveOptions(run, enemy) {
-  const mapId = run.world.currentMapId
+/**
+ * Déplacements possibles d'un ennemi de la carte `mapId` : 1 case (8 directions dont
+ * diagonales) et 2 cases (chemin dégagé). Un ennemi pris dans un combat ne bouge pas.
+ */
+export function getEnemyMoveOptions(run, mapId, enemy) {
+  if (enemyInCombat(run, mapId, enemy.id)) {
+    return []
+  }
   const ex = enemy.x
   const ey = enemy.y
   const options = []
@@ -1585,30 +1836,32 @@ export function moveEnemyTo(run, enemy, nx, ny) {
   enemy.y = ny
 }
 
-function chestAtPosition(run, x, y, mapId = run.world.currentMapId) {
+function chestAtPosition(run, x, y, mapId) {
   return ensureMapState(run, mapId).chests.find((chest) => !chest.opened && chest.x === x && chest.y === y) ?? null
 }
 
-function trapAtPosition(run, x, y, mapId = run.world.currentMapId) {
+function trapAtPosition(run, x, y, mapId) {
   return ensureMapState(run, mapId).traps?.find((trap) => !trap.triggered && trap.x === x && trap.y === y) ?? null
 }
 
-function triggerTrap(run, trap) {
+function triggerTrap(run, pid, trap) {
+  const me = playerOf(run, pid)
   trap.triggered = true
   const def = TRAP_TYPES[trap.type] ?? TRAP_TYPES.spike
-  const stats = derivedStats(run)
+  const stats = derivedStats(run, pid)
   const hpLost = Math.max(1, Math.floor(stats.maxHp * def.damagePercent))
-  run.player.hp = Math.max(1, run.player.hp - hpLost)
-  appendLog(run, `${def.label} ! ${def.triggerText} (−${hpLost} PV)`)
+  me.hp = Math.max(1, me.hp - hpLost)
+  appendLog(run, pid, `${def.label} ! ${def.triggerText} (−${hpLost} PV)`)
   if (def.debuff) {
-    pushPreparedBuff(run, { type: 'debuff', stat: def.debuff.stat, value: def.debuff.value, turns: def.debuff.turns })
+    pushPreparedBuff(run, pid, { type: 'debuff', stat: def.debuff.stat, value: def.debuff.value, turns: def.debuff.turns })
   }
   return { type: trap.type, label: def.label, icon: def.icon, hpLost }
 }
 
 /** Vrai si l'entité est sur la case du héros ou l'une de ses quatre voisines. */
-function withinReach(run, entity) {
-  const { x, y } = run.world.playerPosition
+function withinReach(run, pid, entity) {
+  const me = playerOf(run, pid)
+  const { x, y } = me.position
   return Math.abs(entity.x - x) + Math.abs(entity.y - y) <= 1
 }
 
@@ -1616,30 +1869,32 @@ function withinReach(run, entity) {
  * Tout ce avec quoi le héros peut interagir depuis sa case, dans l'ordre de la carte.
  * Chaque entrée : { kind: 'npc' | 'chest' | 'resource' | 'lever', key, x, y, entity }.
  */
-export function nearbyInteractions(run) {
-  const map = currentMapById(run.world.currentMapId)
-  const mapState = currentMapState(run)
+export function nearbyInteractions(run, pid) {
+  const me = playerOf(run, pid)
+  const map = currentMapById(me.mapId)
+  const mapState = currentMapState(run, pid)
   const list = []
   const push = (kind, id, entity) => list.push({ kind, key: `${kind}:${id}`, x: entity.x, y: entity.y, entity })
   for (const npc of mapState.npcs) {
-    if (withinReach(run, npc)) push('npc', npc.id, npc)
+    if (withinReach(run, pid, npc)) push('npc', npc.id, npc)
   }
   for (const chest of mapState.chests) {
-    if (!chest.opened && withinReach(run, chest)) push('chest', `${chest.x},${chest.y}`, chest)
+    if (!chest.opened && withinReach(run, pid, chest)) push('chest', `${chest.x},${chest.y}`, chest)
   }
   for (const resource of mapState.resources) {
-    if (resource.charges > 0 && withinReach(run, resource)) push('resource', `${resource.x},${resource.y}`, resource)
+    if (resource.charges > 0 && withinReach(run, pid, resource)) push('resource', `${resource.x},${resource.y}`, resource)
   }
   for (const lever of map?.levers ?? []) {
-    if (!(mapState.levers?.[lever.id] ?? false) && withinReach(run, lever)) push('lever', lever.id, lever)
+    if (!(mapState.levers?.[lever.id] ?? false) && withinReach(run, pid, lever)) push('lever', lever.id, lever)
   }
   return list
 }
 
-export function nearbyNpc(run) {
-  const mapState = currentMapState(run)
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+export function nearbyNpc(run, pid) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
+  const px = me.position.x
+  const py = me.position.y
   return (
     mapState.npcs.find((npc) => Math.abs(npc.x - px) + Math.abs(npc.y - py) <= 1) ??
     mapState.npcs.find((npc) => npc.x === px && npc.y === py) ??
@@ -1647,31 +1902,34 @@ export function nearbyNpc(run) {
   )
 }
 
-export function nearbyResource(run) {
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+export function nearbyResource(run, pid) {
+  const me = playerOf(run, pid)
+  const px = me.position.x
+  const py = me.position.y
   return (
-    currentMapState(run).resources.find(
+    currentMapState(run, pid).resources.find(
       (resource) => resource.charges > 0 && Math.abs(resource.x - px) + Math.abs(resource.y - py) <= 1,
     ) ?? null
   )
 }
 
-export function nearbyChest(run) {
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+export function nearbyChest(run, pid) {
+  const me = playerOf(run, pid)
+  const px = me.position.x
+  const py = me.position.y
   return (
-    currentMapState(run).chests.find(
+    currentMapState(run, pid).chests.find(
       (chest) => !chest.opened && Math.abs(chest.x - px) + Math.abs(chest.y - py) <= 1,
     ) ?? null
   )
 }
 
-export function nearbyLever(run) {
-  const map = currentMapById(run.world.currentMapId)
-  const mapState = currentMapState(run)
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+export function nearbyLever(run, pid) {
+  const me = playerOf(run, pid)
+  const map = currentMapById(me.mapId)
+  const mapState = currentMapState(run, pid)
+  const px = me.position.x
+  const py = me.position.y
   const levers = map?.levers ?? []
   return (
     levers.find(
@@ -1682,9 +1940,10 @@ export function nearbyLever(run) {
   )
 }
 
-export function activateLever(run, leverId) {
-  const map = currentMapById(run.world.currentMapId)
-  const mapState = currentMapState(run)
+export function activateLever(run, pid, leverId) {
+  const me = playerOf(run, pid)
+  const map = currentMapById(me.mapId)
+  const mapState = currentMapState(run, pid)
   const lever = (map?.levers ?? []).find((l) => l.id === leverId)
   if (!lever) return { ok: false, reason: 'Levier introuvable.' }
   if (mapState.levers?.[leverId]) return { ok: false, reason: 'Levier déjà activé.' }
@@ -1704,7 +1963,7 @@ export function activateLever(run, leverId) {
         mapState.levers[id] = false
       }
       mapState.leverSequenceProgress = []
-      appendLog(run, 'Mauvais ordre — les leviers se réinitialisent dans un cliquetis.')
+      appendLog(run, pid, 'Mauvais ordre — les leviers se réinitialisent dans un cliquetis.')
       return { ok: true, wrongSequence: true, resetLevers, openedPositions: [] }
     }
 
@@ -1723,12 +1982,12 @@ export function activateLever(run, leverId) {
         }
       }
       mapState.leverSequenceProgress = []
-      appendLog(run, 'Séquence correcte ! Un passage s\'ouvre dans les ombres...')
+      appendLog(run, pid, 'Séquence correcte ! Un passage s\'ouvre dans les ombres...')
       return { ok: true, puzzleComplete: true, openedPositions }
     }
 
     const step = mapState.leverSequenceProgress.length
-    appendLog(run, `Levier ${step}/${puzzle.order.length} — continuez la séquence.`)
+    appendLog(run, pid, `Levier ${step}/${puzzle.order.length} — continuez la séquence.`)
     return { ok: true, puzzleProgress: true, step, total: puzzle.order.length, openedPositions: [] }
   }
 
@@ -1742,17 +2001,19 @@ export function activateLever(run, leverId) {
       openedPositions.push({ x: pos.x, y: pos.y })
     }
   }
-  appendLog(run, `Levier actionné : un passage secret s'ouvre dans la pierre.`)
+  appendLog(run, pid, `Levier actionné : un passage secret s'ouvre dans la pierre.`)
   return { ok: true, openedPositions }
 }
 
-function addMaterial(run, material, amount) {
-  run.player.materials[material] = (run.player.materials[material] ?? 0) + amount
+function addMaterial(run, pid, material, amount) {
+  const me = playerOf(run, pid)
+  me.materials[material] = (me.materials[material] ?? 0) + amount
 }
 
-function addInventoryItem(run, item) {
+function addInventoryItem(run, pid, item) {
+  const me = playerOf(run, pid)
   if (item.kind === 'consumable') {
-    const existing = run.player.inventory.find(
+    const existing = me.inventory.find(
       (entry) => entry.kind === 'consumable' && entry.effect === item.effect && entry.rarity === item.rarity,
     )
     if (existing) {
@@ -1760,40 +2021,45 @@ function addInventoryItem(run, item) {
       return
     }
   }
-  run.player.inventory.push(item)
+  me.inventory.push(item)
 }
 
-function removeInventoryItem(run, itemId) {
-  const index = run.player.inventory.findIndex((item) => item.id === itemId)
+function removeInventoryItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const index = me.inventory.findIndex((item) => item.id === itemId)
   if (index >= 0) {
-    run.player.inventory.splice(index, 1)
+    me.inventory.splice(index, 1)
   }
 }
 
-function recordQuestKill(run, templateId) {
-  run.player.quests.killCounts[templateId] = (run.player.quests.killCounts[templateId] ?? 0) + 1
+function recordQuestKill(run, pid, templateId) {
+  const me = playerOf(run, pid)
+  me.quests.killCounts[templateId] = (me.quests.killCounts[templateId] ?? 0) + 1
 }
 
-export function availableQuestsForNpc(run, npcId) {
-  return QUESTS.filter((quest) => quest.npcId === npcId && !run.player.quests.completed.includes(quest.id))
+export function availableQuestsForNpc(run, pid, npcId) {
+  const me = playerOf(run, pid)
+  return QUESTS.filter((quest) => quest.npcId === npcId && !me.quests.completed.includes(quest.id))
 }
 
-export function acceptQuest(run, questId) {
+export function acceptQuest(run, pid, questId) {
+  const me = playerOf(run, pid)
   const quest = getQuestById(questId)
   if (!quest) {
     return { ok: false, reason: 'Quete introuvable.' }
   }
-  if (run.player.quests.active.includes(questId) || run.player.quests.completed.includes(questId)) {
+  if (me.quests.active.includes(questId) || me.quests.completed.includes(questId)) {
     return { ok: false, reason: 'Quete deja acceptee.' }
   }
-  run.player.quests.active.push(questId)
-  run.player.quests.baselines ??= {}
-  run.player.quests.baselines[questId] = run.player.quests.perfectForges ?? 0
-  appendLog(run, `Nouvelle quete acceptee : ${quest.name}.`)
+  me.quests.active.push(questId)
+  me.quests.baselines ??= {}
+  me.quests.baselines[questId] = me.quests.perfectForges ?? 0
+  appendLog(run, pid, `Nouvelle quete acceptee : ${quest.name}.`)
   return { ok: true }
 }
 
-export function questProgress(run, questId) {
+export function questProgress(run, pid, questId) {
+  const me = playerOf(run, pid)
   const quest = getQuestById(questId)
   if (!quest) {
     return { current: 0, target: 1 }
@@ -1801,20 +2067,20 @@ export function questProgress(run, questId) {
   const objective = quest.objective
   switch (objective.type) {
     case 'forge_perfect_item': {
-      const baseline = run.player.quests.baselines?.[questId] ?? 0
-      const done = Math.max(0, (run.player.quests.perfectForges ?? 0) - baseline)
+      const baseline = me.quests.baselines?.[questId] ?? 0
+      const done = Math.max(0, (me.quests.perfectForges ?? 0) - baseline)
       return { current: Math.min(done, objective.amount), target: objective.amount }
     }
     case 'collect_material': {
-      const current = Math.min(run.player.materials[objective.material] ?? 0, objective.amount)
+      const current = Math.min(me.materials[objective.material] ?? 0, objective.amount)
       return { current, target: objective.amount }
     }
     case 'upgrade_equipment': {
       const items = [
-        run.player.equipment.weapon,
-        run.player.equipment.armor,
-        run.player.equipment.trinket,
-        ...run.player.inventory,
+        me.equipment.weapon,
+        me.equipment.armor,
+        me.equipment.trinket,
+        ...me.inventory,
       ]
       const reached = items.some(
         (item) => item?.kind === 'equipment' && (item.enhancementLevel ?? 0) >= objective.enhancementLevel,
@@ -1822,79 +2088,79 @@ export function questProgress(run, questId) {
       return { current: reached ? 1 : 0, target: 1 }
     }
     case 'discover_secret_room': {
-      const found = run.player.discoveredSecretRooms.includes(objective.mapId)
+      const found = me.discoveredSecretRooms.includes(objective.mapId)
       return { current: found ? 1 : 0, target: 1 }
     }
     case 'defeat_boss': {
-      const defeated = (run.player.quests.killCounts[objective.templateId] ?? 0) > 0
+      const defeated = (me.quests.killCounts[objective.templateId] ?? 0) > 0
       return { current: defeated ? 1 : 0, target: 1 }
     }
     case 'defeat_enemy_count': {
       const current = objective.templateIds.reduce(
-        (sum, templateId) => sum + (run.player.quests.killCounts[templateId] ?? 0),
+        (sum, templateId) => sum + (me.quests.killCounts[templateId] ?? 0),
         0,
       )
       return { current: Math.min(current, objective.amount), target: objective.amount }
     }
     case 'reach_level': {
-      return { current: Math.min(run.player.level, objective.level), target: objective.level }
+      return { current: Math.min(me.level, objective.level), target: objective.level }
     }
     default:
       return { current: 0, target: 1 }
   }
 }
 
-export function isQuestComplete(run, questId) {
-  const { current, target } = questProgress(run, questId)
+export function isQuestComplete(run, pid, questId) {
+  const { current, target } = questProgress(run, pid, questId)
   return current >= target
 }
 
-export function turnInQuest(run, questId) {
-  if (!run.player.quests.active.includes(questId)) {
+export function turnInQuest(run, pid, questId) {
+  const me = playerOf(run, pid)
+  if (!me.quests.active.includes(questId)) {
     return { ok: false, reason: 'Quete non acceptee.' }
   }
   const quest = getQuestById(questId)
-  if (!quest || !isQuestComplete(run, questId)) {
+  if (!quest || !isQuestComplete(run, pid, questId)) {
     return { ok: false, reason: 'Objectif non atteint.' }
   }
 
   if (quest.objective.type === 'collect_material') {
-    addMaterial(run, quest.objective.material, -quest.objective.amount)
+    addMaterial(run, pid, quest.objective.material, -quest.objective.amount)
   }
 
   const rewards = quest.rewards
   const grantedMaterials = []
   const grantedItems = []
   if (rewards.gold) {
-    run.player.gold += rewards.gold
+    me.gold += rewards.gold
   }
   for (const [material, amount] of Object.entries(rewards.materials ?? {})) {
-    addMaterial(run, material, amount)
+    addMaterial(run, pid, material, amount)
     grantedMaterials.push({ material, quantity: amount })
   }
   for (const consumable of rewards.consumables ?? []) {
     const quantity = consumable.quantity ?? 1
     for (let i = 0; i < quantity; i += 1) {
       const instance = { id: uid('consumable'), kind: 'consumable', ...consumable }
-      addInventoryItem(run, instance)
+      addInventoryItem(run, pid, instance)
       grantedItems.push(instance)
     }
   }
   if (rewards.loot) {
-    const item = buildLootItem({
-      run,
+    const item = buildLootItem({ run, pid,
       isBoss: true,
       sourceName: quest.name,
       forcedRarity: rewards.loot.forcedRarity ?? null,
       forcedSlot: rewards.loot.forcedSlot ?? null,
     })
-    addInventoryItem(run, item)
+    addInventoryItem(run, pid, item)
     grantedItems.push(item)
   }
 
-  run.player.quests.active = run.player.quests.active.filter((id) => id !== questId)
-  run.player.quests.completed.push(questId)
-  appendLog(run, `Quete accomplie : ${quest.name}.`)
+  me.quests.active = me.quests.active.filter((id) => id !== questId)
+  me.quests.completed.push(questId)
+  appendLog(run, pid, `Quete accomplie : ${quest.name}.`)
   return {
     ok: true,
     questName: quest.name,
@@ -1906,37 +2172,39 @@ export function turnInQuest(run, questId) {
   }
 }
 
-export function equipItem(run, itemId) {
-  const item = run.player.inventory.find((entry) => entry.id === itemId)
+export function equipItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = me.inventory.find((entry) => entry.id === itemId)
   if (!item || item.kind !== 'equipment') {
     return { ok: false, reason: 'Objet non equipable.' }
   }
 
-  const previous = run.player.equipment[item.slot]
+  const previous = me.equipment[item.slot]
   if (previous) {
-    addInventoryItem(run, previous)
+    addInventoryItem(run, pid, previous)
   }
-  run.player.equipment[item.slot] = item
-  removeInventoryItem(run, item.id)
-  syncVitals(run, false)
-  appendLog(run, `Equipe: ${item.name} (${RARITIES[item.rarity].label}).`)
+  me.equipment[item.slot] = item
+  removeInventoryItem(run, pid, item.id)
+  syncVitals(run, pid, false)
+  appendLog(run, pid, `Equipe: ${item.name} (${RARITIES[item.rarity].label}).`)
   return { ok: true, item }
 }
 
-export function unequipItem(run, slot) {
-  const item = run.player.equipment[slot]
+export function unequipItem(run, pid, slot) {
+  const me = playerOf(run, pid)
+  const item = me.equipment[slot]
   if (!item) {
     return { ok: false, reason: 'Aucun equipement sur ce slot.' }
   }
-  run.player.equipment[slot] = null
-  addInventoryItem(run, item)
-  syncVitals(run, false)
-  appendLog(run, `Retire: ${item.name}.`)
+  me.equipment[slot] = null
+  addInventoryItem(run, pid, item)
+  syncVitals(run, pid, false)
+  appendLog(run, pid, `Retire: ${item.name}.`)
   return { ok: true, item }
 }
 
-export function harvestNearby(run, target = null) {
-  const resource = target && target.charges > 0 && withinReach(run, target) ? target : nearbyResource(run)
+export function harvestNearby(run, pid, target = null) {
+  const resource = target && target.charges > 0 && withinReach(run, pid, target) ? target : nearbyResource(run, pid)
   if (!resource) {
     return { ok: false, reason: 'Aucune ressource à proximité.' }
   }
@@ -1946,32 +2214,32 @@ export function harvestNearby(run, target = null) {
     return { ok: false, reason: 'Ressource invalide.' }
   }
 
-  const stats = derivedStats(run)
+  const stats = derivedStats(run, pid)
   const gained = []
   for (const drop of table.drops) {
     if (!chance(drop.chance)) {
       continue
     }
     const qty = randomInt(drop.min, drop.max) + Math.floor(randomInt(drop.min, drop.max) * stats.gatherBonus)
-    addMaterial(run, drop.material, qty)
+    addMaterial(run, pid, drop.material, qty)
     gained.push({ material: drop.material, quantity: qty })
   }
 
   resource.charges = Math.max(0, resource.charges - 1)
   if (gained.length) {
     appendLog(
-      run,
+      run, pid,
       `Recolte ${table.name}: ${gained.map((entry) => `${entry.quantity} ${MATERIAL_LABELS[entry.material]}`).join(', ')}.`,
     )
   } else {
-    appendLog(run, `Recolte ${table.name}: rien de notable.`)
+    appendLog(run, pid, `Recolte ${table.name}: rien de notable.`)
   }
   return { ok: true, resource, gained }
 }
 
 /** Récolte toutes les charges de la ressource à proximité en une fois. Retourne { ok, reason? } ou { ok: true, resourceName, gained }. */
-export function harvestNearbyAllCharges(run, target = null) {
-  const resource = target && target.charges > 0 && withinReach(run, target) ? target : nearbyResource(run)
+export function harvestNearbyAllCharges(run, pid, target = null) {
+  const resource = target && target.charges > 0 && withinReach(run, pid, target) ? target : nearbyResource(run, pid)
   if (!resource) {
     return { ok: false, reason: 'Aucune ressource à proximité.' }
   }
@@ -1981,14 +2249,14 @@ export function harvestNearbyAllCharges(run, target = null) {
     return { ok: false, reason: 'Ressource invalide.' }
   }
 
-  const stats = derivedStats(run)
+  const stats = derivedStats(run, pid)
   const aggregated = /** @type {Record<string, number>} */ ({})
 
   while (resource.charges > 0) {
     for (const drop of table.drops) {
       if (!chance(drop.chance)) continue
       const qty = randomInt(drop.min, drop.max) + Math.floor(randomInt(drop.min, drop.max) * stats.gatherBonus)
-      addMaterial(run, drop.material, qty)
+      addMaterial(run, pid, drop.material, qty)
       aggregated[drop.material] = (aggregated[drop.material] ?? 0) + qty
     }
     resource.charges -= 1
@@ -1997,11 +2265,11 @@ export function harvestNearbyAllCharges(run, target = null) {
   const gained = Object.entries(aggregated).map(([material, quantity]) => ({ material, quantity }))
   if (gained.length) {
     appendLog(
-      run,
+      run, pid,
       `Recolte ${table.name} (tout): ${gained.map((e) => `${e.quantity} ${MATERIAL_LABELS[e.material]}`).join(', ')}.`,
     )
   } else {
-    appendLog(run, `Recolte ${table.name} (tout): rien de notable.`)
+    appendLog(run, pid, `Recolte ${table.name} (tout): rien de notable.`)
   }
   return { ok: true, resourceName: table.name, gained }
 }
@@ -2030,18 +2298,19 @@ const RARITY_CAP_BY_MAP_INDEX = [
   { fromIndex: 7, cap: 'mythic' },
 ]
 
-function progressionMapIndex(run) {
-  const world = run?.world
-  if (!world) return -1
-  let index = MAP_ORDER.indexOf(world.currentMapId)
-  if (index < 0 && world.returnMapId) {
-    index = MAP_ORDER.indexOf(world.returnMapId)
+/** Rang, dans le parcours principal, de la carte où se trouve `pid` (ou de celle d'où il vient). */
+function progressionMapIndex(run, pid) {
+  const me = run?.players?.[pid]
+  if (!me) return -1
+  let index = MAP_ORDER.indexOf(me.mapId)
+  if (index < 0 && me.returnMapId) {
+    index = MAP_ORDER.indexOf(me.returnMapId)
   }
   return index
 }
 
-export function maxRarityForRun(run) {
-  const index = progressionMapIndex(run)
+export function maxRarityForRun(run, pid) {
+  const index = progressionMapIndex(run, pid)
   if (index < 0) return 'mythic'
   let cap = 'rare'
   for (const step of RARITY_CAP_BY_MAP_INDEX) {
@@ -2050,11 +2319,11 @@ export function maxRarityForRun(run) {
   return cap
 }
 
-function rarityAllowedForRun(run, rarity) {
-  return RARITY_ORDER.indexOf(rarity) <= RARITY_ORDER.indexOf(maxRarityForRun(run))
+function rarityAllowedForRun(run, pid, rarity) {
+  return RARITY_ORDER.indexOf(rarity) <= RARITY_ORDER.indexOf(maxRarityForRun(run, pid))
 }
 
-function rarityRoll({ run = null, isBoss, bias }) {
+function rarityRoll({ run = null, pid = null, isBoss, bias }) {
   const base = rarityWeights(isBoss).map((entry) => ({ ...entry }))
   if (bias && RARITY_ORDER.includes(bias)) {
     const index = RARITY_ORDER.indexOf(bias)
@@ -2069,7 +2338,7 @@ function rarityRoll({ run = null, isBoss, bias }) {
   }
   if (run) {
     for (const entry of base) {
-      if (!rarityAllowedForRun(run, entry.value)) entry.weight = 0
+      if (!rarityAllowedForRun(run, pid, entry.value)) entry.weight = 0
     }
   }
   return weightedChoice(base) ?? 'common'
@@ -2192,7 +2461,8 @@ function bonusCountForRarity(rarity) {
   return count
 }
 
-function rollEquipmentBonuses(run, rarity) {
+function rollEquipmentBonuses(run, pid, rarity) {
+  const me = playerOf(run, pid)
   const count = bonusCountForRarity(rarity)
   if (count <= 0) {
     return { bonusStats: null, affixes: [] }
@@ -2213,7 +2483,7 @@ function rollEquipmentBonuses(run, rarity) {
     }
     const picked = pool.splice(index, 1)[0]
     const rarityScale = rarity === 'mythic' ? 1.15 : rarity === 'legendary' ? 1.08 : 1
-    const levelScale = 1 + run.player.level * 0.02
+    const levelScale = 1 + me.level * 0.02
     const rolled = picked.min + Math.random() * (picked.max - picked.min)
     const value = picked.percent
       ? Number.parseFloat((rolled * rarityScale).toFixed(3))
@@ -2225,11 +2495,11 @@ function rollEquipmentBonuses(run, rarity) {
   return { bonusStats, affixes }
 }
 
-function applyRandomBonusesToItem(run, item) {
+function applyRandomBonusesToItem(run, pid, item) {
   if (!item || item.kind !== 'equipment') {
     return item
   }
-  const rolled = rollEquipmentBonuses(run, item.rarity)
+  const rolled = rollEquipmentBonuses(run, pid, item.rarity)
   if (!rolled.affixes.length) {
     return item
   }
@@ -2239,18 +2509,18 @@ function applyRandomBonusesToItem(run, item) {
   return item
 }
 
-function buildLootItem({ run, isBoss, sourceName = 'Relique', rarityBias = null, forcedRarity = null, forcedSlot = null }) {
+function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = null, forcedRarity = null, forcedSlot = null }) {
   const slot = forcedSlot ?? weightedChoice([
     { value: 'weapon', weight: 44 },
     { value: 'armor', weight: 33 },
     { value: 'trinket', weight: 23 },
   ])
 
-  const rarity = forcedRarity ?? rarityRoll({ run, isBoss, bias: rarityBias })
+  const rarity = forcedRarity ?? rarityRoll({ run, pid, isBoss, bias: rarityBias })
   const base = pickLootBase(slot, rarity) ?? randomChoice(LOOT_BASES[slot])
   const difficulty = difficultyFor(run)
   const rarityData = RARITIES[rarity]
-  const scale = 1 + run.player.level * 0.045
+  const scale = 1 + playerOf(run, pid).level * 0.045
   const quality = rollEquipmentQuality()
   const primaryStats = rollEquipmentPrimaryStats(slot, rarity, quality)
 
@@ -2278,31 +2548,32 @@ function buildLootItem({ run, isBoss, sourceName = 'Relique', rarityBias = null,
 
   item.sockets = rollSocketCount(rarity)
 
-  return applyRandomBonusesToItem(run, item)
+  return applyRandomBonusesToItem(run, pid, item)
 }
 
-export function openNearbyChest(run, target = null) {
-  const chest = target && !target.opened && withinReach(run, target) ? target : nearbyChest(run)
+export function openNearbyChest(run, pid, target = null) {
+  const me = playerOf(run, pid)
+  const chest = target && !target.opened && withinReach(run, pid, target) ? target : nearbyChest(run, pid)
   if (!chest) {
     return { ok: false, reason: 'Aucun coffre à proximité.' }
   }
 
   chest.opened = true
 
-  const map = currentMap(run)
+  const map = currentMap(run, pid)
   if (map?.isTutorial) {
     const tutRarity = weightedChoice([
       { value: 'common', weight: 35 },
       { value: 'uncommon', weight: 65 },
     ])
     const loots = [
-      buildLootItem({ run, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
-      buildLootItem({ run, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
+      buildLootItem({ run, pid, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
+      buildLootItem({ run, pid, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
     ]
     for (const item of loots) {
-      addInventoryItem(run, item)
+      addInventoryItem(run, pid, item)
     }
-    appendLog(run, `Coffre ouvert : ${loots.map(l => l.baseName ?? l.name ?? 'objet').join(', ')}.`)
+    appendLog(run, pid, `Coffre ouvert : ${loots.map(l => l.baseName ?? l.name ?? 'objet').join(', ')}.`)
     return { ok: true, chest, loots, gold: 0, materials: [], chestEvent: null }
   }
 
@@ -2320,38 +2591,38 @@ export function openNearbyChest(run, target = null) {
     const trap = randomChoice(trapTypes)
     let chestEvent
     if (trap === 'poison_blade') {
-      const stats = derivedStats(run)
+      const stats = derivedStats(run, pid)
       const hpLost = Math.max(1, Math.floor(stats.maxHp * 0.2))
-      run.player.hp = Math.max(1, run.player.hp - hpLost)
-      appendLog(run, `Coffre piégé ! Une lame empoisonnée vous inflige ${hpLost} dégâts.`)
+      me.hp = Math.max(1, me.hp - hpLost)
+      appendLog(run, pid, `Coffre piégé ! Une lame empoisonnée vous inflige ${hpLost} dégâts.`)
       chestEvent = { type: 'trap', title: 'Piège !', desc: `Une lame empoisonnée jaillit du mécanisme. −${hpLost} PV.` }
     } else if (trap === 'gold_thief') {
-      const stolen = Math.min(run.player.gold, randomInt(50, 90))
-      run.player.gold = Math.max(0, run.player.gold - stolen)
-      appendLog(run, `Coffre piégé ! Un mécanisme dérobe ${stolen} or.`)
+      const stolen = Math.min(me.gold, randomInt(50, 90))
+      me.gold = Math.max(0, me.gold - stolen)
+      appendLog(run, pid, `Coffre piégé ! Un mécanisme dérobe ${stolen} or.`)
       chestEvent = { type: 'trap', title: 'Piège !', desc: `Un ressort catapulte votre bourse dans l'ombre. −${stolen} or.` }
     } else if (trap === 'attack_debuff') {
-      pushPreparedBuff(run, { type: 'debuff', stat: 'attackPercent', value: 0.25, turns: 3 })
-      appendLog(run, `Coffre maudit ! Une malédiction affaiblit votre attaque lors du prochain combat.`)
+      pushPreparedBuff(run, pid, { type: 'debuff', stat: 'attackPercent', value: 0.25, turns: 3 })
+      appendLog(run, pid, `Coffre maudit ! Une malédiction affaiblit votre attaque lors du prochain combat.`)
       chestEvent = { type: 'trap', title: 'Malédiction !', desc: `Une malédiction ronge vos muscles. −25% d'attaque pendant 3 tours au prochain combat.` }
     } else if (trap === 'xp_drain') {
-      const drained = Math.min(run.player.xp, randomInt(100, 250))
-      run.player.xp = Math.max(0, run.player.xp - drained)
-      appendLog(run, `Coffre piégé ! Un vortex dévore ${drained} XP.`)
+      const drained = Math.min(me.xp, randomInt(100, 250))
+      me.xp = Math.max(0, me.xp - drained)
+      appendLog(run, pid, `Coffre piégé ! Un vortex dévore ${drained} XP.`)
       chestEvent = { type: 'trap', title: 'Drain d\'expérience !', desc: `Un vortex dévore votre expérience. −${drained} XP.` }
     } else {
-      const matKeys = Object.keys(run.player.materials ?? {}).filter((k) => k !== 'misty_heart' && (run.player.materials[k] ?? 0) > 0)
+      const matKeys = Object.keys(me.materials ?? {}).filter((k) => k !== 'misty_heart' && (me.materials[k] ?? 0) > 0)
       if (matKeys.length > 0) {
         const lostMat = randomChoice(matKeys)
-        const lostQty = Math.min(run.player.materials[lostMat], 2)
-        run.player.materials[lostMat] = Math.max(0, run.player.materials[lostMat] - lostQty)
-        appendLog(run, `Coffre maudit ! La malédiction consume ${lostQty} ${MATERIAL_LABELS[lostMat]}.`)
+        const lostQty = Math.min(me.materials[lostMat], 2)
+        me.materials[lostMat] = Math.max(0, me.materials[lostMat] - lostQty)
+        appendLog(run, pid, `Coffre maudit ! La malédiction consume ${lostQty} ${MATERIAL_LABELS[lostMat]}.`)
         chestEvent = { type: 'trap', title: 'Malédiction !', desc: `Un sortilège corrompt vos ressources. −${lostQty} ${MATERIAL_LABELS[lostMat]}.` }
       } else {
-        const stats = derivedStats(run)
+        const stats = derivedStats(run, pid)
         const hpLost = Math.max(1, Math.floor(stats.maxHp * 0.15))
-        run.player.hp = Math.max(1, run.player.hp - hpLost)
-        appendLog(run, `Coffre piégé ! Une lame jaillit du mécanisme (${hpLost} dégâts).`)
+        me.hp = Math.max(1, me.hp - hpLost)
+        appendLog(run, pid, `Coffre piégé ! Une lame jaillit du mécanisme (${hpLost} dégâts).`)
         chestEvent = { type: 'trap', title: 'Piège !', desc: `Une lame jaillit du mécanisme. −${hpLost} PV.` }
       }
     }
@@ -2382,52 +2653,51 @@ export function openNearbyChest(run, target = null) {
     const bonus = weightedChoice(bonusPool)
     let chestEvent
     if (bonus === 'healing') {
-      const stats = derivedStats(run)
+      const stats = derivedStats(run, pid)
       const healed = Math.max(5, Math.floor(stats.maxHp * 0.35))
-      run.player.hp = Math.min(stats.maxHp, run.player.hp + healed)
-      appendLog(run, `Coffre béni ! Une source curative restaure ${healed} PV.`)
+      me.hp = Math.min(stats.maxHp, me.hp + healed)
+      appendLog(run, pid, `Coffre béni ! Une source curative restaure ${healed} PV.`)
       chestEvent = { type: 'bonus', title: 'Bénédiction !', desc: `Une source curative était cachée dans ce coffre. +${healed} PV restaurés.` }
     } else if (bonus === 'consumable_heal') {
-      addInventoryItem(run, { id: uid('consumable'), kind: 'consumable', name: 'Potion de soin', effect: 'heal_50', quantity: 2, rarity: 'common', value: 24, icon: '/assets/Icons/life_potion.png' })
-      appendLog(run, `Coffre béni ! Deux potions de soin vous attendent.`)
+      addInventoryItem(run, pid, { id: uid('consumable'), kind: 'consumable', name: 'Potion de soin', effect: 'heal_50', quantity: 2, rarity: 'common', value: 24, icon: '/assets/Icons/life_potion.png' })
+      appendLog(run, pid, `Coffre béni ! Deux potions de soin vous attendent.`)
       chestEvent = { type: 'bonus', title: 'Provisions !', desc: `Deux potions de soin étaient soigneusement emballées à l'intérieur. +2 Potions de soin.` }
     } else if (bonus === 'consumable_mana') {
-      addInventoryItem(run, { id: uid('consumable'), kind: 'consumable', name: 'Elixir de mana', effect: 'mana_60', quantity: 2, rarity: 'common', value: 22, icon: '/assets/Icons/mana_potion.png' })
-      appendLog(run, `Coffre béni ! Deux élixirs de mana vous attendent.`)
+      addInventoryItem(run, pid, { id: uid('consumable'), kind: 'consumable', name: 'Elixir de mana', effect: 'mana_60', quantity: 2, rarity: 'common', value: 22, icon: '/assets/Icons/mana_potion.png' })
+      appendLog(run, pid, `Coffre béni ! Deux élixirs de mana vous attendent.`)
       chestEvent = { type: 'bonus', title: 'Énergie runique !', desc: `Des fioles d'énergie runique scintillent dans l'ombre. +2 Élixirs de mana.` }
     } else if (bonus === 'consumable_vision') {
-      addInventoryItem(run, { id: uid('consumable'), kind: 'consumable', name: 'Torche runique', effect: 'vision_boost', quantity: 2, rarity: 'common', value: 30, icon: '/assets/Icons/torche-runique.png' })
-      appendLog(run, `Coffre béni ! Des torches runiques illuminent le coffre.`)
+      addInventoryItem(run, pid, { id: uid('consumable'), kind: 'consumable', name: 'Torche runique', effect: 'vision_boost', quantity: 2, rarity: 'common', value: 30, icon: '/assets/Icons/torche-runique.png' })
+      appendLog(run, pid, `Coffre béni ! Des torches runiques illuminent le coffre.`)
       chestEvent = { type: 'bonus', title: 'Torches runiques !', desc: `Deux torches runiques augmentent votre vision pour 30 pas chacune. +2 Torches runiques.` }
     } else if (bonus === 'damage_boost') {
-      pushPreparedBuff(run, { type: 'buff', stat: 'attackPercent', value: 0.30, turns: 3 })
-      appendLog(run, `Coffre béni ! Une rune de puissance vous galvanise pour le prochain combat.`)
+      pushPreparedBuff(run, pid, { type: 'buff', stat: 'attackPercent', value: 0.30, turns: 3 })
+      appendLog(run, pid, `Coffre béni ! Une rune de puissance vous galvanise pour le prochain combat.`)
       chestEvent = { type: 'bonus', title: 'Rune de puissance !', desc: `Une rune ancienne vous galvanise. +30% d'attaque pendant 3 tours au prochain combat.` }
     } else if (bonus === 'revive_charm') {
-      addMaterial(run, 'revive_charm', 1)
-      appendLog(run, `Coffre béni ! Une idole de renaissance rejoint votre bourse.`)
-      chestEvent = { type: 'bonus', title: 'Idole de renaissance !', desc: `Une idole ancienne rejoint ta bourse (x${run.player.materials.revive_charm}). Si tu tombes à 0 PV, une idole se brise et te ramène à 50% de tes PV.` }
+      addMaterial(run, pid, 'revive_charm', 1)
+      appendLog(run, pid, `Coffre béni ! Une idole de renaissance rejoint votre bourse.`)
+      chestEvent = { type: 'bonus', title: 'Idole de renaissance !', desc: `Une idole ancienne rejoint ta bourse (x${me.materials.revive_charm}). Si tu tombes à 0 PV, une idole se brise et te ramène à 50% de tes PV.` }
     } else if (bonus === 'xp_surge') {
       const xpGain = randomInt(200, 450)
-      grantXp(run, xpGain)
-      appendLog(run, `Coffre béni ! Un fragment de savoir vous accorde ${xpGain} XP.`)
+      grantXp(run, pid, xpGain)
+      appendLog(run, pid, `Coffre béni ! Un fragment de savoir vous accorde ${xpGain} XP.`)
       chestEvent = { type: 'bonus', title: 'Éveil du savoir !', desc: `Un fragment de connaissance ancienne illumine votre esprit. +${xpGain} XP.` }
     } else {
-      const roomId = generateProceduralSecretRoom(run)
+      const roomId = generateProceduralSecretRoom(run, pid)
       const roomMap = currentMapById(roomId)
-      transitionToMap(run, roomId)
-      appendLog(run, `Coffre béni ! Un vortex vous aspire vers ${roomMap?.name ?? 'une salle secrète'}.`)
+      transitionToMap(run, pid, roomId)
+      appendLog(run, pid, `Coffre béni ! Un vortex vous aspire vers ${roomMap?.name ?? 'une salle secrète'}.`)
       chestEvent = { type: 'bonus', title: 'Téléportation !', desc: `Un vortex vous aspire vers ${roomMap?.name ?? 'une salle secrète'}. Explorez et revenez via le portail de retour.`, teleport: true }
     }
     return { ok: true, chest, loots: [], gold: 0, materials: [], chestEvent }
   }
 
   const lootCount = (map?.isSecret || map?.isSecretRoom) ? 2 : 1
-  const chestHasMythic = chance(CHEST_MYTHIC_CHANCE) && rarityAllowedForRun(run, 'mythic')
+  const chestHasMythic = chance(CHEST_MYTHIC_CHANCE) && rarityAllowedForRun(run, pid, 'mythic')
   const mythicIndex = chestHasMythic ? randomInt(0, lootCount - 1) : -1
   const loots = Array.from({ length: lootCount }, (_, index) =>
-    buildLootItem({
-      run,
+    buildLootItem({ run, pid,
       isBoss: false,
       sourceName: 'Coffre',
       rarityBias: chest.rarityBias ?? null,
@@ -2435,54 +2705,55 @@ export function openNearbyChest(run, target = null) {
     }),
   )
   for (const item of loots) {
-    addInventoryItem(run, item)
+    addInventoryItem(run, pid, item)
   }
   const gold = randomInt(25, 75)
-  run.player.gold += gold
+  me.gold += gold
   const chestMaterial = randomChoice(['ore', 'wood', 'resin', 'herb', 'obsidian_fragment'])
   const materialQty = randomInt(1, 3)
-  addMaterial(run, chestMaterial, materialQty)
+  addMaterial(run, pid, chestMaterial, materialQty)
   const materials = [{ material: chestMaterial, quantity: materialQty }]
   if (chance(CHEST_MISTY_HEART_CHANCE)) {
-    addMaterial(run, 'misty_heart', 1)
+    addMaterial(run, pid, 'misty_heart', 1)
     materials.push({ material: 'misty_heart', quantity: 1 })
   }
   if (chance(0.035)) {
     const specialMaterial = randomChoice(['spirit_chisel', 'stability_shard'])
-    addMaterial(run, specialMaterial, 1)
+    addMaterial(run, pid, specialMaterial, 1)
     materials.push({ material: specialMaterial, quantity: 1 })
   }
   const isBonusLootMap = Boolean(map?.isSecret || map?.isSecretRoom)
   if (chance(isBonusLootMap ? 0.18 : 0.07)) {
-    const stone = buildSpiritStone(run, rarityRoll({ run, isBoss: false, bias: isBonusLootMap ? 'rare' : null }))
-    addInventoryItem(run, stone)
+    const stone = buildSpiritStone(run, pid, rarityRoll({ run, pid, isBoss: false, bias: isBonusLootMap ? 'rare' : null }))
+    addInventoryItem(run, pid, stone)
     loots.push(stone)
   }
-  appendLog(run, `Coffre ouvert: +${gold} or, ${materials.map((m) => `+${MATERIAL_LABELS[m.material]}`).join(', ')}, loot ${loots.map((item) => item.name).join(', ')}.`)
+  appendLog(run, pid, `Coffre ouvert: +${gold} or, ${materials.map((m) => `+${MATERIAL_LABELS[m.material]}`).join(', ')}, loot ${loots.map((item) => item.name).join(', ')}.`)
   return { ok: true, chest, loots, gold, materials, chestEvent: null }
 }
 
-function grantXp(run, xp) {
-  run.player.xp += xp
+function grantXp(run, pid, xp) {
+  const me = playerOf(run, pid)
+  me.xp += xp
   let gained = 0
-  while (run.player.xp >= run.player.nextXp) {
-    run.player.xp -= run.player.nextXp
-    run.player.level += 1
-    run.player.passivePoints += 1
-    run.player.nextXp = xpForLevel(run.player.level)
+  while (me.xp >= me.nextXp) {
+    me.xp -= me.nextXp
+    me.level += 1
+    me.passivePoints += 1
+    me.nextXp = xpForLevel(me.level)
     gained += 1
   }
 
   if (gained > 0) {
-    const skillsNow = unlockedSkills(run)
-    const newSkills = skillsNow.filter((skill) => skill.unlockLevel > run.player.level - gained).map((skill) => skill.name)
-    syncVitals(run, true)
-    run.levelUpModal = {
+    const skillsNow = unlockedSkills(run, pid)
+    const newSkills = skillsNow.filter((skill) => skill.unlockLevel > me.level - gained).map((skill) => skill.name)
+    syncVitals(run, pid, true)
+    me.levelUpModal = {
       gained,
-      level: run.player.level,
+      level: me.level,
       newSkills,
     }
-    appendLog(run, `${run.player.name} gagne ${gained} niveau(x). Niveau actuel: ${run.player.level}.`)
+    appendLog(run, pid, `${me.name} gagne ${gained} niveau(x). Niveau actuel: ${me.level}.`)
   }
 }
 
@@ -2495,8 +2766,8 @@ function grantXp(run, xp) {
 const MAP_PROGRESSION_ENEMY_SCALE = 0.03
 const SECRET_ZONE_ENEMY_SCALE = 1.12
 
-function mapProgressionEnemyScale(run) {
-  return 1 + Math.max(0, progressionMapIndex(run)) * MAP_PROGRESSION_ENEMY_SCALE
+function mapProgressionEnemyScale(run, pid) {
+  return 1 + Math.max(0, progressionMapIndex(run, pid)) * MAP_PROGRESSION_ENEMY_SCALE
 }
 
 function endgameEnemyScale(level) {
@@ -2523,24 +2794,26 @@ function applyDifficultyToEnemy(template, difficulty, extraScale = 1) {
   }
 }
 
-function mapEnemyByBattleRef(run) {
-  if (!run.combat) {
+function mapEnemyByBattleRef(run, pid) {
+  const battle = combatOf(run, pid)
+  if (!battle) {
     return null
   }
-  return currentMapState(run).enemies.find((enemy) => enemy.id === run.combat.enemyRefId) ?? null
+  return ensureMapState(run, battle.mapId).enemies.find((enemy) => enemy.id === battle.enemyRefId) ?? null
 }
 
-function persistBattleEnemy(run) {
-  const enemy = mapEnemyByBattleRef(run)
-  if (!enemy || !run.combat) {
+function persistBattleEnemy(run, pid) {
+  const enemy = mapEnemyByBattleRef(run, pid)
+  if (!enemy || !combatOf(run, pid)) {
     return
   }
-  enemy.currentHp = Math.max(1, Math.floor(run.combat.enemyHp))
-  enemy.currentMana = Math.max(0, Math.floor(run.combat.enemyMana))
+  enemy.currentHp = Math.max(1, Math.floor(combatOf(run, pid).enemyHp))
+  enemy.currentMana = Math.max(0, Math.floor(combatOf(run, pid).enemyMana))
 }
 
-function resolveEnemyDeath(run, enemyRef) {
-  const mapState = currentMapState(run)
+function resolveEnemyDeath(run, pid, enemyRef) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
   const enemy = mapState.enemies.find((entry) => entry.id === enemyRef.id)
   if (!enemy) {
     return
@@ -2550,7 +2823,7 @@ function resolveEnemyDeath(run, enemyRef) {
   enemy.currentHp = 0
   enemy.currentMana = 0
 
-  recordQuestKill(run, enemy.templateId)
+  recordQuestKill(run, pid, enemy.templateId)
 
   const template = enemyById(enemy.templateId)
   const difficulty = difficultyFor(run)
@@ -2558,29 +2831,29 @@ function resolveEnemyDeath(run, enemyRef) {
   const bossMultiplier = enemy.isBoss ? BOSS_GOLD_MULTIPLIER : 1
   const gold = Math.max(1, Math.floor((template?.goldReward ?? 20) * difficulty.lootMultiplier * ENEMY_GOLD_REWARD_FACTOR * bossMultiplier))
 
-  run.player.gold += gold
-  grantXp(run, xp)
+  me.gold += gold
+  grantXp(run, pid, xp)
 
   const materialDrops = enemyMaterialDrops(enemy)
   for (const drop of materialDrops) {
-    addMaterial(run, drop.material, drop.quantity)
+    addMaterial(run, pid, drop.material, drop.quantity)
   }
 
   const shouldDropEquipment = enemy.isBoss || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE)
   const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
   const loots = Array.from({ length: lootCount }, () =>
-    buildLootItem({ run, isBoss: enemy.isBoss, sourceName: template?.name ?? 'Boss' }),
+    buildLootItem({ run, pid, isBoss: enemy.isBoss, sourceName: template?.name ?? 'Boss' }),
   )
   if (enemy.isBoss) {
-    const map = currentMap(run)
+    const map = currentMap(run, pid)
     const isBonusLootMap = Boolean(map?.isSecret || map?.isSecretRoom)
     if (chance(isBonusLootMap ? 0.28 : 0.15)) {
-      loots.push(buildSpiritStone(run, rarityRoll({ run, isBoss: true, bias: isBonusLootMap ? 'epic' : null })))
+      loots.push(buildSpiritStone(run, pid, rarityRoll({ run, pid, isBoss: true, bias: isBonusLootMap ? 'epic' : null })))
     }
   }
-  loots.forEach((item) => addInventoryItem(run, item))
+  loots.forEach((item) => addInventoryItem(run, pid, item))
 
-  run.pendingLootModal = {
+  me.pendingLootModal = {
     enemyName: template?.name ?? 'Ennemi',
     xp,
     gold,
@@ -2594,25 +2867,26 @@ function resolveEnemyDeath(run, enemyRef) {
   const lootLine = loots.length
     ? `loot ${loots.map((item) => `${RARITIES[item.rarity].label} ${item.name}`).join(', ')}`
     : 'aucun equipement'
-  appendLog(run, `${template?.name ?? 'Ennemi'} vaincu: +${xp} XP, +${gold} or, ${lootLine}.`)
+  appendLog(run, pid, `${template?.name ?? 'Ennemi'} vaincu: +${xp} XP, +${gold} or, ${lootLine}.`)
 
   if (enemy.isBoss) {
     mapState.bossDefeated = true
-    appendLog(run, `Boss de ${currentMap(run).name} vaincu. La sortie est desormais ouverte.`)
+    appendLog(run, pid, `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
   }
 }
 
-function transitionToMap(run, targetMapId) {
+function transitionToMap(run, pid, targetMapId) {
+  const me = playerOf(run, pid)
   if (targetMapId === 'ending') {
     run.victory = true
     run.gameOver = true
-    appendLog(run, `Victoire: ${run.player.name} referme la faille d\'onyx.`)
+    appendLog(run, pid, `Victoire: ${me.name} referme la faille d\'onyx.`)
     return { ok: true, ending: true }
   }
 
   let nextMapId = targetMapId
   if (targetMapId === 'return') {
-    nextMapId = run.world.returnMapId || MAP_ORDER[0]
+    nextMapId = me.returnMapId || MAP_ORDER[0]
   }
 
   const nextMap = currentMapById(nextMapId)
@@ -2621,31 +2895,31 @@ function transitionToMap(run, targetMapId) {
   }
   const nextState = ensureMapState(run, nextMapId)
 
-  const leavingMap = currentMap(run)
+  const leavingMap = currentMap(run, pid)
   const nextIsHidden = nextMap.isSecret || nextMap.isSecretRoom
   const leavingIsHidden = leavingMap.isSecret || leavingMap.isSecretRoom
   if (nextIsHidden && !leavingIsHidden) {
-    run.world.returnMapId = leavingMap.id
+    me.returnMapId = leavingMap.id
   }
   if (nextIsHidden) {
     for (const discoveredId of [nextMap.id, nextMap.originTemplateId].filter(Boolean)) {
-      if (!run.player.discoveredSecretRooms.includes(discoveredId)) {
-        run.player.discoveredSecretRooms.push(discoveredId)
+      if (!me.discoveredSecretRooms.includes(discoveredId)) {
+        me.discoveredSecretRooms.push(discoveredId)
       }
     }
   }
   if (!nextIsHidden && targetMapId === 'return') {
-    run.world.returnMapId = null
+    me.returnMapId = null
   }
 
-  run.world.currentMapId = nextMapId
+  me.mapId = nextMapId
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {
-    run.world.currentMapIndex = mapOrderIndex
+    me.mapIndex = mapOrderIndex
   }
-  run.world.playerPosition = { ...nextState.start }
+  me.position = { ...nextState.start }
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
-  appendLog(run, `Transition vers ${nextMap.name}.`)
+  appendLog(run, pid, `Transition vers ${nextMap.name}.`)
   return { ok: true, mapId: nextMapId }
 }
 
@@ -2670,77 +2944,85 @@ function portalAtPosition(run, mapState, x, y) {
   return null
 }
 
-function resolvePortal(run, portal, mapState) {
-  if (portal.type === 'exit' && MAP_ORDER.includes(run.world.currentMapId)) {
+function resolvePortal(run, pid, portal, mapState) {
+  const me = playerOf(run, pid)
+  if (portal.type === 'exit' && MAP_ORDER.includes(me.mapId)) {
     return { ok: true, exitChoice: true, portalType: 'exit' }
   }
   if (portal.type === 'secret') {
     return { ok: true, exitChoice: true, portalType: 'secret', targetMapId: portal.targetMapId }
   }
   if (portal.type === 'camp') {
-    return enterHub(run, run.world.currentMapId)
+    return enterHub(run, pid, me.mapId)
   }
-  return transitionToMap(run, portal.targetMapId)
+  return transitionToMap(run, pid, portal.targetMapId)
 }
 
-export function usePortalAtPosition(run) {
+export function usePortalAtPosition(run, pid) {
+  const me = playerOf(run, pid)
   if (run.gameOver) {
     return { ok: false, reason: 'Partie terminee.' }
   }
-  if (run.combat) {
+  if (combatOf(run, pid)) {
     return { ok: false, reason: 'Impossible de prendre un portail en combat.' }
   }
 
-  const mapState = currentMapState(run)
-  const position = run.world.playerPosition
+  const mapState = currentMapState(run, pid)
+  const position = me.position
   const portal = portalAtPosition(run, mapState, position.x, position.y)
   if (!portal) {
     return { ok: false, reason: 'Aucun portail sur cette case.' }
   }
   if (portal.type === 'exit' && !mapState.bossDefeated) {
-    appendLog(run, 'Sortie verrouillee: le boss de la zone est encore vivant.')
+    appendLog(run, pid, 'Sortie verrouillee: le boss de la zone est encore vivant.')
     return { ok: true, blockedExit: true }
   }
-  return resolvePortal(run, portal, mapState)
+  return resolvePortal(run, pid, portal, mapState)
 }
 
-export function attemptMove(run, dx, dy, options = {}) {
+export function attemptMove(run, pid, dx, dy, options = {}) {
+  const me = playerOf(run, pid)
   if (run.gameOver) {
     return { ok: false, reason: 'Partie terminée.' }
   }
-  if (run.combat) {
+  if (combatOf(run, pid)) {
     return { ok: false, reason: 'Impossible de se déplacer en combat.' }
   }
 
-  const map = currentMap(run)
-  const mapState = currentMapState(run)
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+  const map = currentMap(run, pid)
+  const mapState = currentMapState(run, pid)
+  const px = me.position.x
+  const py = me.position.y
   const nx = px + dx
   const ny = py + dy
 
   if (!mapIsWalkable(map, nx, ny, mapState.tiles)) {
     return { ok: false, reason: 'Case bloquee.' }
   }
+  // Un ennemi déjà aux prises avec un autre joueur garde sa case (rejoindre son combat viendra plus tard).
+  const occupant = enemyAtPosition(run, nx, ny, map.id)
+  if (occupant && enemyInCombat(run, map.id, occupant.id)) {
+    return { ok: false, reason: 'Cet ennemi est déjà en plein combat.' }
+  }
 
-  run.world.playerPosition = { x: nx, y: ny }
-  const visionBoost = run.player.visionBoostSteps ?? 0
+  me.position = { x: nx, y: ny }
+  const visionBoost = me.visionBoostSteps ?? 0
   revealAround(run, map.id, nx, ny, visionBoost > 0 ? 3 : 2)
   if (visionBoost > 0) {
-    run.player.visionBoostSteps = visionBoost - 1
+    me.visionBoostSteps = visionBoost - 1
   }
 
   const trap = trapAtPosition(run, nx, ny, map.id)
-  const trapEvent = trap ? triggerTrap(run, trap) : null
+  const trapEvent = trap ? triggerTrap(run, pid, trap) : null
 
-  const enemy = enemyAtPosition(run, nx, ny)
+  const enemy = enemyAtPosition(run, nx, ny, map.id)
   if (enemy) {
-    startCombat(run, enemy)
+    startCombat(run, pid, enemy)
     return { ok: true, combat: true, trapEvent }
   }
   const adjacentEnemy = enemyAdjacentToPosition(run, nx, ny, map.id)
   if (adjacentEnemy) {
-    startCombat(run, adjacentEnemy)
+    startCombat(run, pid, adjacentEnemy)
     return { ok: true, combat: true, trapEvent }
   }
 
@@ -2748,18 +3030,18 @@ export function attemptMove(run, dx, dy, options = {}) {
   const portal = portalAtPosition(run, mapState, nx, ny)
   if (portal) {
     if (portal.type === 'exit' && !mapState.bossDefeated) {
-      appendLog(run, 'Sortie verrouillee: le boss de la zone est encore vivant.')
+      appendLog(run, pid, 'Sortie verrouillee: le boss de la zone est encore vivant.')
       return { ok: true, blockedExit: true, trapEvent }
     }
     if (deferPortalTransition) {
       return { ok: true, portalPrompt: portal, trapEvent }
     }
-    return { ...resolvePortal(run, portal, mapState), trapEvent }
+    return { ...resolvePortal(run, pid, portal, mapState), trapEvent }
   }
 
-  const chest = chestAtPosition(run, nx, ny)
+  const chest = chestAtPosition(run, nx, ny, map.id)
   if (chest) {
-    appendLog(run, 'Un coffre ancien est à proximité. Ouvre-le pour récupèrer son contenu.')
+    appendLog(run, pid, 'Un coffre ancien est à proximité. Ouvre-le pour récupèrer son contenu.')
   }
 
   return { ok: true, trapEvent }
@@ -2971,7 +3253,8 @@ function consumeNextAttackMissChance(effects) {
   return chanceValue
 }
 
-function applyPassiveLifeSteal(run, battle, side, attacker, dealtDamage) {
+function applyPassiveLifeSteal(run, pid, battle, side, attacker, dealtDamage) {
+  const me = playerOf(run, pid)
   const ratio = clamp(attacker?.lifeStealPercent ?? 0, 0, PASSIVE_LIFESTEAL_MAX_RATIO)
   if (dealtDamage <= 0 || ratio <= 0) {
     return 0
@@ -2981,9 +3264,9 @@ function applyPassiveLifeSteal(run, battle, side, attacker, dealtDamage) {
   const healCap = Math.max(1, Math.floor(maxHp * PASSIVE_LIFESTEAL_HIT_CAP_MAX_HP_RATIO))
   const heal = Math.min(healCap, Math.max(1, Math.round(dealtDamage * ratio)))
   if (side === 'player') {
-    const before = run.player.hp
-    run.player.hp = clamp(run.player.hp + heal, 0, maxHp)
-    return Math.max(0, run.player.hp - before)
+    const before = me.hp
+    me.hp = clamp(me.hp + heal, 0, maxHp)
+    return Math.max(0, me.hp - before)
   }
 
   const before = battle.enemyHp
@@ -2992,12 +3275,12 @@ function applyPassiveLifeSteal(run, battle, side, attacker, dealtDamage) {
   return Math.max(0, battle.enemyHp - before)
 }
 
-function applySkillStatusEffect(run, side, statusEffect, attacker, defender, targetEffects, targetName) {
+function applySkillStatusEffect(run, pid, side, statusEffect, attacker, defender, targetEffects, targetName) {
   if (!statusEffect?.kind) {
     return null
   }
 
-  const battle = run.combat
+  const battle = combatOf(run, pid)
   const isBossTarget = side === 'player' && battle?.enemyIsBoss
   const baseChance = (isBossTarget && statusEffect.bossChance != null)
     ? statusEffect.bossChance
@@ -3080,22 +3363,23 @@ function applySkillStatusEffect(run, side, statusEffect, attacker, defender, tar
   return null
 }
 
-function currentEnemyTemplate(run) {
-  if (!run.combat) {
+function currentEnemyTemplate(run, pid) {
+  if (!combatOf(run, pid)) {
     return null
   }
-  return enemyById(run.combat.enemyTemplateId)
+  return enemyById(combatOf(run, pid).enemyTemplateId)
 }
 
-function startTurn(run) {
-  const battle = run.combat
+function startTurn(run, pid) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
   if (!battle) {
     return
   }
 
   if (battle.actor === 'player') {
     battle.bonusTurnUsed = false
-    const stats = derivedStats(run)
+    const stats = derivedStats(run, pid)
     battle.playerAp = stats.ap
     consumeCooldowns(battle.playerCooldowns)
 
@@ -3105,7 +3389,7 @@ function startTurn(run) {
     )
     if (apPenalty > 0) {
       battle.playerAp = Math.max(0, battle.playerAp - apPenalty)
-      appendLog(run, `Ralentissement: ${run.player.name} perd ${apPenalty} PA ce tour.`)
+      appendLog(run, pid, `Ralentissement: ${me.name} perd ${apPenalty} PA ce tour.`)
     }
 
     const stunEffect = battle.playerEffects.find((e) => e.type === 'debuff' && e.stat === 'stun' && e.turns > 0)
@@ -3113,17 +3397,17 @@ function startTurn(run) {
     const fearEffect = battle.playerEffects.find((e) => e.type === 'debuff' && e.stat === 'fear' && e.turns > 0)
     if (stunEffect) {
       battle.playerAp = 0
-      appendLog(run, `${run.player.name} est étourdi et ne peut pas agir.`)
+      appendLog(run, pid, `${me.name} est étourdi et ne peut pas agir.`)
     } else if (sleepEffect) {
       battle.playerAp = 0
-      appendLog(run, `${run.player.name} dort et ne peut pas agir.`)
+      appendLog(run, pid, `${me.name} dort et ne peut pas agir.`)
     } else if (fearEffect && !chance(fearEffect.value ?? 0.5)) {
       battle.playerAp = 0
       const selfDmg = Math.max(1, Math.floor(stats.attack * 0.4))
-      run.player.hp = clamp(run.player.hp - selfDmg, 0, stats.maxHp)
-      appendLog(run, `${run.player.name} cède à la peur et se blesse (${selfDmg} dégâts) !`)
-      if (run.player.hp <= 0) {
-        resolvePlayerDeath(run)
+      me.hp = clamp(me.hp - selfDmg, 0, stats.maxHp)
+      appendLog(run, pid, `${me.name} cède à la peur et se blesse (${selfDmg} dégâts) !`)
+      if (me.hp <= 0) {
+        resolvePlayerDeath(run, pid)
         return
       }
     }
@@ -3133,11 +3417,11 @@ function startTurn(run) {
       .reduce((sum, effect) => sum + effect.value, 0)
 
     if (dotDamage > 0) {
-      const result = takeDamage(run.player.hp, battle.playerEffects, dotDamage, stats, { ignoreAvoidance: true })
-      run.player.hp = result.hp
-      appendLog(run, `La corruption te blesse (${result.damage}).`)
-      if (run.player.hp <= 0) {
-        resolvePlayerDeath(run)
+      const result = takeDamage(me.hp, battle.playerEffects, dotDamage, stats, { ignoreAvoidance: true })
+      me.hp = result.hp
+      appendLog(run, pid, `La corruption te blesse (${result.damage}).`)
+      if (me.hp <= 0) {
+        resolvePlayerDeath(run, pid)
         return
       }
     }
@@ -3154,7 +3438,7 @@ function startTurn(run) {
   )
   if (enemyApPenalty > 0) {
     battle.enemyAp = Math.max(0, battle.enemyAp - enemyApPenalty)
-    appendLog(run, `${battle.enemyName} perd ${enemyApPenalty} PA ce tour.`)
+    appendLog(run, pid, `${battle.enemyName} perd ${enemyApPenalty} PA ce tour.`)
   }
 
   const enemyStunEffect = battle.enemyEffects.find((e) => e.type === 'debuff' && e.stat === 'stun' && e.turns > 0)
@@ -3162,17 +3446,17 @@ function startTurn(run) {
   const enemyFearEffect = battle.enemyEffects.find((e) => e.type === 'debuff' && e.stat === 'fear' && e.turns > 0)
   if (enemyStunEffect) {
     battle.enemyAp = 0
-    appendLog(run, `${battle.enemyName} est étourdi et ne peut pas agir.`)
+    appendLog(run, pid, `${battle.enemyName} est étourdi et ne peut pas agir.`)
   } else if (enemySleepEffect) {
     battle.enemyAp = 0
-    appendLog(run, `${battle.enemyName} dort et ne peut pas agir.`)
+    appendLog(run, pid, `${battle.enemyName} dort et ne peut pas agir.`)
   } else if (enemyFearEffect && !chance(enemyFearEffect.value ?? 0.5)) {
     battle.enemyAp = 0
     const enemySelfDmg = Math.max(1, Math.floor((battle.enemyStats.attack ?? 5) * 0.4))
     battle.enemyHp = clamp(battle.enemyHp - enemySelfDmg, 0, battle.enemyStats.maxHp)
-    appendLog(run, `${battle.enemyName} cède à la peur et se blesse (${enemySelfDmg} dégâts) !`)
+    appendLog(run, pid, `${battle.enemyName} cède à la peur et se blesse (${enemySelfDmg} dégâts) !`)
     if (battle.enemyHp <= 0) {
-      finishCombatVictory(run)
+      finishCombatVictory(run, pid)
       return
     }
   }
@@ -3184,9 +3468,9 @@ function startTurn(run) {
   if (dotDamage > 0) {
     const result = takeDamage(battle.enemyHp, battle.enemyEffects, dotDamage, battle.enemyStats, { ignoreAvoidance: true })
     battle.enemyHp = result.hp
-    appendLog(run, `Le dot ronge ${battle.enemyName} (${result.damage}).`)
+    appendLog(run, pid, `Le dot ronge ${battle.enemyName} (${result.damage}).`)
     if (battle.enemyHp <= 0) {
-      finishCombatVictory(run)
+      finishCombatVictory(run, pid)
     }
   }
 
@@ -3195,8 +3479,9 @@ function startTurn(run) {
   }
 }
 
-function endTurn(run) {
-  const battle = run.combat
+function endTurn(run, pid) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
   if (!battle) {
     return
   }
@@ -3205,36 +3490,37 @@ function endTurn(run) {
     battle.playerEffects = reduceEffects(battle.playerEffects)
 
     if (!battle.bonusTurnUsed) {
-      const playerStats = derivedStats(run)
+      const playerStats = derivedStats(run, pid)
       const speedAdvantage = playerStats.speed - (battle.enemyStats.speed ?? 5)
       if (speedAdvantage >= 4) {
         const bonusChance = Math.min(0.65, speedAdvantage * 0.05)
         if (chance(bonusChance)) {
           battle.bonusTurnUsed = true
           battle.playerAp = Math.ceil(playerStats.ap * 0.5)
-          appendLog(run, `Rapidité: ${run.player.name} agit à nouveau !`)
+          appendLog(run, pid, `Rapidité: ${me.name} agit à nouveau !`)
           return
         }
       }
     }
 
-    const endStats = derivedStats(run)
-    run.player.mana = clamp(run.player.mana + 2 + endStats.manaRegenFlat, 0, endStats.maxMana)
+    const endStats = derivedStats(run, pid)
+    me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat, 0, endStats.maxMana)
     battle.actor = 'enemy'
   } else {
     battle.enemyEffects = reduceEffects(battle.enemyEffects)
     battle.actor = 'player'
   }
   battle.turn += 1
-  startTurn(run)
+  startTurn(run, pid)
 }
-function applySkill(run, side, skill) {
-  const battle = run.combat
+function applySkill(run, pid, side, skill) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
   if (!battle) {
     return { ok: false, reason: 'Pas de combat en cours.' }
   }
 
-  const playerStats = derivedStats(run)
+  const playerStats = derivedStats(run, pid)
   const playerBuffAtk = effectAmount(battle.playerEffects, 'buff', 'attackPercent')
   const playerBuffDef = effectAmount(battle.playerEffects, 'buff', 'defensePercent')
   const playerBuffCrit = effectAmount(battle.playerEffects, 'buff', 'critChance')
@@ -3318,8 +3604,8 @@ function applySkill(run, side, skill) {
         (battle.enemyIsBoss ? playerStats.bossDamagePercent : 0)
       : 0
 
-  const actorName = side === 'player' ? run.player.name : battle.enemyName
-  const targetName = side === 'player' ? battle.enemyName : run.player.name
+  const actorName = side === 'player' ? me.name : battle.enemyName
+  const targetName = side === 'player' ? battle.enemyName : me.name
   let text = `${actorName} lance ${skill.name}.`
   let restoredAp = 0
   const isAttackSkill = ['damage', 'control', 'execute', 'dot', 'lifesteal', 'debuff'].includes(skill.effect)
@@ -3331,7 +3617,7 @@ function applySkill(run, side, skill) {
         const manaCost = skillManaCostFor('player', skill, playerStats)
         const cooldownValue = skillCooldownFor('player', skill, playerStats)
         battle.playerAp = Math.max(0, battle.playerAp - skill.apCost)
-        run.player.mana = clamp(run.player.mana - manaCost, 0, playerStats.maxMana)
+        me.mana = clamp(me.mana - manaCost, 0, playerStats.maxMana)
         battle.playerCooldowns[skill.id] = cooldownValue
       } else {
         const manaCost = skillManaCostFor('enemy', skill)
@@ -3340,7 +3626,7 @@ function applySkill(run, side, skill) {
         battle.enemyMana = clamp((battle.enemyMana ?? battle.enemyStats.maxMana) - manaCost, 0, battle.enemyStats.maxMana)
         battle.enemyCooldowns[skill.id] = cooldownValue
       }
-      appendLog(run, `${actorName} rate son coup à cause de la désorientation.`)
+      appendLog(run, pid, `${actorName} rate son coup à cause de la désorientation.`)
       return { ok: true, finished: false }
     }
   }
@@ -3350,30 +3636,30 @@ function applySkill(run, side, skill) {
     const rolled = computeDamage(attacker, defender, effectivePower, bonusPercent, skill.armorPen ?? 0)
     let damage = rolled.damage
     if (skill.effect === 'execute') {
-      const ratio = side === 'player' ? battle.enemyHp / battle.enemyStats.maxHp : run.player.hp / playerStats.maxHp
+      const ratio = side === 'player' ? battle.enemyHp / battle.enemyStats.maxHp : me.hp / playerStats.maxHp
       if (ratio <= 0.35) {
         damage = Math.floor(damage * (1 + (skill.executeBonus ?? 0.5)))
       }
     }
 
-    const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+    const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, damage, defender)
 
     if (side === 'player') {
       battle.enemyHp = result.hp
     } else {
-      run.player.hp = result.hp
+      me.hp = result.hp
     }
 
-    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, battle, side, attacker, result.damage) : 0
+    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
 
     const counter = effectAmount(targetEffects, 'buff', 'counterDamagePercent')
     if (counter > 0 && result.damage > 0) {
       const reflected = Math.floor(result.damage * counter)
       if (side === 'player') {
-        const reflectedResult = takeDamage(run.player.hp, battle.playerEffects, reflected)
-        run.player.hp = reflectedResult.hp
+        const reflectedResult = takeDamage(me.hp, battle.playerEffects, reflected)
+        me.hp = reflectedResult.hp
       } else {
         const reflectedResult = takeDamage(battle.enemyHp, battle.enemyEffects, reflected)
         battle.enemyHp = reflectedResult.hp
@@ -3403,7 +3689,7 @@ function applySkill(run, side, skill) {
     }
 
     if (!result.dodged && skill.statusEffect) {
-      const statusText = applySkillStatusEffect(run, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
+      const statusText = applySkillStatusEffect(run, pid, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
       if (statusText) {
         text += ` ${statusText}`
       }
@@ -3418,15 +3704,15 @@ function applySkill(run, side, skill) {
     if (impactPower > 0) {
       const impactPowerScaled = Math.max(impactPower, skillPowerByAp(side, skill, attacker) * 0.45)
       const impactDamage = computeDamage(attacker, defender, impactPowerScaled, bonusPercent, skill.armorPen ?? 0)
-      const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+      const currentHp = side === 'player' ? battle.enemyHp : me.hp
       const impactResult = takeDamage(currentHp, targetEffects, impactDamage.damage, defender)
       if (side === 'player') {
         battle.enemyHp = impactResult.hp
       } else {
-        run.player.hp = impactResult.hp
+        me.hp = impactResult.hp
       }
       const lifeStealHealed = !impactResult.dodged
-        ? applyPassiveLifeSteal(run, battle, side, attacker, impactResult.damage)
+        ? applyPassiveLifeSteal(run, pid, battle, side, attacker, impactResult.damage)
         : 0
       canApplyAilment = !impactResult.dodged
       text += impactResult.dodged
@@ -3472,7 +3758,7 @@ function applySkill(run, side, skill) {
       }
 
       if (skill.statusEffect) {
-        const statusText = applySkillStatusEffect(run, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
+        const statusText = applySkillStatusEffect(run, pid, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
         if (statusText) {
           text += ` ${statusText}`
         }
@@ -3486,8 +3772,8 @@ function applySkill(run, side, skill) {
     )
     if (side === 'player') {
       const healed = Math.floor(rawHeal * (1 + playerStats.healingTakenPercent))
-      run.player.hp = clamp(run.player.hp + healed, 0, maxHp)
-      text += ` ${run.player.name} récupère ${healed} PV.`
+      me.hp = clamp(me.hp + healed, 0, maxHp)
+      text += ` ${me.name} récupère ${healed} PV.`
     } else {
       battle.enemyHp = clamp(battle.enemyHp + rawHeal, 0, maxHp)
       text += ` ${battle.enemyName} récupère ${rawHeal} PV.`
@@ -3495,15 +3781,15 @@ function applySkill(run, side, skill) {
   } else if (skill.effect === 'heal_and_damage') {
     const effectivePower = skillPowerByAp(side, skill, attacker)
     const rolled = computeDamage(attacker, defender, effectivePower, bonusPercent, skill.armorPen ?? 0)
-    const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+    const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, rolled.damage, defender)
     if (side === 'player') {
       battle.enemyHp = result.hp
     } else {
-      run.player.hp = result.hp
+      me.hp = result.hp
     }
-    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, battle, side, attacker, result.damage) : 0
+    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
     if (rolled.crit && !result.dodged) {
       text += ' Critique.'
     }
@@ -3522,8 +3808,8 @@ function applySkill(run, side, skill) {
     )
     if (side === 'player') {
       const healed = Math.floor(rawHeal * (1 + playerStats.healingTakenPercent))
-      run.player.hp = clamp(run.player.hp + healed, 0, maxHp)
-      text += ` ${run.player.name} récupère ${healed} PV.`
+      me.hp = clamp(me.hp + healed, 0, maxHp)
+      text += ` ${me.name} récupère ${healed} PV.`
     } else {
       battle.enemyHp = clamp(battle.enemyHp + rawHeal, 0, maxHp)
       text += ` ${battle.enemyName} récupère ${rawHeal} PV.`
@@ -3531,19 +3817,19 @@ function applySkill(run, side, skill) {
   } else if (skill.effect === 'lifesteal') {
     const power = skillPowerByAp(side, skill, attacker)
     const damage = computeDamage(attacker, defender, power, bonusPercent)
-    const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+    const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
 
     if (side === 'player') {
       battle.enemyHp = result.hp
     } else {
-      run.player.hp = result.hp
+      me.hp = result.hp
     }
 
     const heal = Math.floor(result.damage * ((skill.stealRatio ?? 0.4) + (side === 'player' ? playerStats.lifeStealPercent : 0)))
     if (side === 'player') {
-      run.player.hp = clamp(run.player.hp + heal, 0, playerStats.maxHp)
+      me.hp = clamp(me.hp + heal, 0, playerStats.maxHp)
     } else {
       battle.enemyHp = clamp(battle.enemyHp + heal, 0, battle.enemyStats.maxHp)
     }
@@ -3579,22 +3865,22 @@ function applySkill(run, side, skill) {
     if (side === 'player') {
       const manaCost = skillManaCostFor('player', skill, playerStats)
       battle.playerAp = Math.max(0, battle.playerAp - skill.apCost)
-      run.player.mana = clamp(run.player.mana - manaCost, 0, playerStats.maxMana)
+      me.mana = clamp(me.mana - manaCost, 0, playerStats.maxMana)
       battle.playerCooldowns[skill.id] = skillCooldownFor('player', skill, playerStats)
     }
     const fleeChance = skill.fleeChance ?? 0.5
     if (chance(fleeChance)) {
-      persistBattleEnemy(run)
-      run.combat = null
-      appendLog(run, `${actorName} se téléporte hors du combat !`)
+      persistBattleEnemy(run, pid)
+      closeCombat(run, pid)
+      appendLog(run, pid, `${actorName} se téléporte hors du combat !`)
       return { ok: true, finished: false, fled: true }
     }
-    appendLog(run, `${actorName} tente de se téléporter... mais échoue !`)
+    appendLog(run, pid, `${actorName} tente de se téléporter... mais échoue !`)
     return { ok: true, finished: false }
   } else if (skill.effect === 'sleep_cast') {
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     if (skill.statusEffect) {
-      const statusText = applySkillStatusEffect(run, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
+      const statusText = applySkillStatusEffect(run, pid, side, skill.statusEffect, attacker, defender, targetEffects, targetName)
       if (statusText) text += ` ${statusText}`
     }
   } else if (skill.effect === 'buff') {
@@ -3636,15 +3922,15 @@ function applySkill(run, side, skill) {
     if (skill.power) {
       const scaledPower = Math.max(skill.power, skillPowerByAp(side, skill, attacker) * 0.7)
       const damage = computeDamage(attacker, defender, scaledPower, bonusPercent * 0.55)
-      const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+      const currentHp = side === 'player' ? battle.enemyHp : me.hp
       const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
       const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
       if (side === 'player') {
         battle.enemyHp = result.hp
       } else {
-        run.player.hp = result.hp
+        me.hp = result.hp
       }
-      const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, battle, side, attacker, result.damage) : 0
+      const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
       if (damage.crit && !result.dodged) {
         text += ' Critique.'
       }
@@ -3665,7 +3951,7 @@ function applySkill(run, side, skill) {
     text += debuffType === 'enemyApPenalty' || debuffType === 'enemyMpPenalty' ? ` ${targetName} perdra des PA.` : ` ${targetName} subit un affaiblissement.`
 
     if (skill.statusEffect) {
-      const statusText = applySkillStatusEffect(run, side, skill.statusEffect, attacker, defender, effects, targetName)
+      const statusText = applySkillStatusEffect(run, pid, side, skill.statusEffect, attacker, defender, effects, targetName)
       if (statusText) {
         text += ` ${statusText}`
       }
@@ -3676,7 +3962,7 @@ function applySkill(run, side, skill) {
     const manaCost = skillManaCostFor('player', skill, playerStats)
     const cooldownValue = skillCooldownFor('player', skill, playerStats)
     battle.playerAp = Math.max(0, battle.playerAp - skill.apCost + restoredAp)
-    run.player.mana = clamp(run.player.mana - manaCost, 0, playerStats.maxMana)
+    me.mana = clamp(me.mana - manaCost, 0, playerStats.maxMana)
     battle.playerCooldowns[skill.id] = cooldownValue
   } else {
     const manaCost = skillManaCostFor('enemy', skill)
@@ -3686,23 +3972,24 @@ function applySkill(run, side, skill) {
     battle.enemyCooldowns[skill.id] = cooldownValue
   }
 
-  appendLog(run, text)
+  appendLog(run, pid, text)
 
   if (battle.enemyHp <= 0) {
-    finishCombatVictory(run)
+    finishCombatVictory(run, pid)
     return { ok: true, finished: true }
   }
-  if (run.player.hp <= 0) {
-    resolvePlayerDeath(run)
+  if (me.hp <= 0) {
+    resolvePlayerDeath(run, pid)
     return { ok: true, finished: true }
   }
 
   return { ok: true, finished: false }
 }
 
-function normalAttackResult(run, side) {
-  const battle = run.combat
-  const playerStats = derivedStats(run)
+function normalAttackResult(run, pid, side) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
+  const playerStats = derivedStats(run, pid)
 
   const playerBuffAtk = effectAmount(battle.playerEffects, 'buff', 'attackPercent')
   const playerDebuffAtk = effectAmount(battle.playerEffects, 'debuff', 'attackPercent') + effectAmount(battle.playerEffects, 'debuff', 'enemyAttackPercent')
@@ -3757,24 +4044,24 @@ function normalAttackResult(run, side) {
   if (disorientMissChance > 0 && chance(disorientMissChance)) {
     if (side === 'player') {
       battle.playerAp = Math.max(0, battle.playerAp - playerStats.normalAttackCost)
-      appendLog(run, `${run.player.name} rate son attaque normale à cause de la désorientation.`)
+      appendLog(run, pid, `${me.name} rate son attaque normale à cause de la désorientation.`)
     } else {
       battle.enemyAp = Math.max(0, battle.enemyAp - COMBAT_NORMAL_ATTACK_COST)
-      appendLog(run, `${battle.enemyName} rate son attaque à cause de la désorientation.`)
+      appendLog(run, pid, `${battle.enemyName} rate son attaque à cause de la désorientation.`)
     }
     return { ok: true, finished: false }
   }
 
   const bonusPercent = side === 'player' ? playerBonusDamage : 0
   const damage = computeDamage(attacker, defender, 1, bonusPercent)
-  const currentHp = side === 'player' ? battle.enemyHp : run.player.hp
+  const currentHp = side === 'player' ? battle.enemyHp : me.hp
   const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
   const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
 
   if (side === 'player') {
     battle.enemyHp = result.hp
     battle.playerAp = Math.max(0, battle.playerAp - playerStats.normalAttackCost)
-    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, battle, side, attacker, result.damage) : 0
+    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
     let text = ''
     if (damage.crit && !result.dodged) {
       text += 'Critique. '
@@ -3806,11 +4093,11 @@ function normalAttackResult(run, side) {
       })
       text += ` ${battle.enemyName} est destabilise.`
     }
-    appendLog(run, text)
+    appendLog(run, pid, text)
   } else {
-    run.player.hp = result.hp
+    me.hp = result.hp
     battle.enemyAp = Math.max(0, battle.enemyAp - COMBAT_NORMAL_ATTACK_COST)
-    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, battle, side, attacker, result.damage) : 0
+    const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
     let text = ''
     if (damage.crit && !result.dodged) {
       text += 'Critique ennemi. '
@@ -3838,60 +4125,66 @@ function normalAttackResult(run, side) {
       })
       text += ' Tu es renverse.'
     }
-    appendLog(run, text)
+    appendLog(run, pid, text)
   }
 
   if (battle.enemyHp <= 0) {
-    finishCombatVictory(run)
+    finishCombatVictory(run, pid)
     return { ok: true, finished: true }
   }
-  if (run.player.hp <= 0) {
-    resolvePlayerDeath(run)
+  if (me.hp <= 0) {
+    resolvePlayerDeath(run, pid)
     return { ok: true, finished: true }
   }
 
   return { ok: true, finished: false }
 }
 
-function finishCombatVictory(run) {
-  const battle = run.combat
+function finishCombatVictory(run, pid) {
+  const battle = combatOf(run, pid)
   if (!battle) {
     return
   }
-  resolveEnemyDeath(run, { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss })
-  run.combat = null
+  resolveEnemyDeath(run, pid, { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss })
+  closeCombat(run, pid)
 }
 
-function resolvePlayerDeath(run) {
-  persistBattleEnemy(run)
+function resolvePlayerDeath(run, pid) {
+  const me = playerOf(run, pid)
+  persistBattleEnemy(run, pid)
   const difficulty = difficultyFor(run)
-  run.combat = null
-  run.player.deaths += 1
+  closeCombat(run, pid)
+  me.deaths += 1
 
-  if ((run.player.materials.revive_charm ?? 0) > 0) {
-    run.player.materials.revive_charm -= 1
-    const stats = derivedStats(run)
-    run.player.hp = Math.max(1, Math.floor(stats.maxHp * 0.5))
-    appendLog(run, `Idole de renaissance brisée ! Vous revenez à 50% de vos PV (${run.player.materials.revive_charm} restante(s)).`)
+  if ((me.materials.revive_charm ?? 0) > 0) {
+    me.materials.revive_charm -= 1
+    const stats = derivedStats(run, pid)
+    me.hp = Math.max(1, Math.floor(stats.maxHp * 0.5))
+    appendLog(run, pid, `Idole de renaissance brisée ! Vous revenez à 50% de vos PV (${me.materials.revive_charm} restante(s)).`)
     return
   }
 
   if (difficulty.permadeath) {
     run.gameOver = true
     run.hardcoreDeath = true
-    appendLog(run, 'Mort definitive en mode hardcore. Campagne perdue.')
+    appendLog(run, pid, 'Mort definitive en mode hardcore. Campagne perdue.')
     return
   }
 
-  const penalty = Math.floor(run.player.gold * 0.2)
-  run.player.gold = Math.max(0, run.player.gold - penalty)
-  run.world.playerPosition = { ...currentMapState(run).start }
-  syncVitals(run, true)
-  appendLog(run, `Defaite: respawn et perte de ${penalty} or.`)
+  const penalty = Math.floor(me.gold * 0.2)
+  me.gold = Math.max(0, me.gold - penalty)
+  me.position = { ...currentMapState(run, pid).start }
+  syncVitals(run, pid, true)
+  appendLog(run, pid, `Defaite: respawn et perte de ${penalty} or.`)
 }
 
-export function startCombat(run, enemy) {
-  if (run.combat || !enemy || !enemy.alive) {
+export function startCombat(run, pid, enemy) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || !enemy || !enemy.alive) {
+    return
+  }
+  // Déjà aux prises avec un autre joueur : rejoindre un combat viendra avec le combat partagé.
+  if (enemyInCombat(run, me.mapId, enemy.id)) {
     return
   }
 
@@ -3901,19 +4194,19 @@ export function startCombat(run, enemy) {
   }
 
   const difficulty = difficultyFor(run)
-  const map = currentMap(run)
-  const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
+  const map = currentMap(run, pid)
+  const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run, pid) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
   const scaled = applyDifficultyToEnemy(template, difficulty, mapLevelScale)
   const hpRatio = clamp(enemy.currentHp / Math.max(1, template.maxHp), 0.05, 1)
   const manaRatio = clamp(enemy.currentMana / Math.max(1, template.maxMana || 1), 0, 1)
-  const playerStats = derivedStats(run)
-  const preparedBuffs = (run.player.preparedBuffs ?? []).map((effect) => ({
+  const playerStats = derivedStats(run, pid)
+  const preparedBuffs = (me.preparedBuffs ?? []).map((effect) => ({
     ...effect,
     id: uid('prep'),
   }))
-  run.player.preparedBuffs = []
+  me.preparedBuffs = []
 
-  run.combat = {
+  openCombat(run, pid, {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
     enemyName: template.name,
@@ -3931,13 +4224,13 @@ export function startCombat(run, enemy) {
     bonusTurnUsed: false,
     actor: playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
-  }
+  })
 
   if (preparedBuffs.length) {
-    appendLog(run, `Effets prepares actifs: ${preparedBuffs.length}.`)
+    appendLog(run, pid, `Effets prepares actifs: ${preparedBuffs.length}.`)
   }
-  appendLog(run, `Combat lance contre ${template.name}${enemy.isBoss ? ' (BOSS)' : ''}.`)
-  startTurn(run)
+  appendLog(run, pid, `Combat lance contre ${template.name}${enemy.isBoss ? ' (BOSS)' : ''}.`)
+  startTurn(run, pid)
 }
 
 function skillManaCostFor(side, skill, stats = null) {
@@ -3976,51 +4269,52 @@ function skillCanBeUsed(side, skill, ap, mana, cooldowns, stats = null) {
   return true
 }
 
-export function playerUseSkill(run, skillId) {
-  const battle = run.combat
+export function playerUseSkill(run, pid, skillId) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Ce n\'est pas ton tour.' }
   }
 
-  const skill = unlockedSkills(run).find((entry) => entry.id === skillId)
+  const skill = unlockedSkills(run, pid).find((entry) => entry.id === skillId)
   if (!skill) {
     return { ok: false, reason: 'Competence indisponible.' }
   }
 
-  const playerStats = derivedStats(run)
-  if (!skillCanBeUsed('player', skill, battle.playerAp, run.player.mana, battle.playerCooldowns, playerStats)) {
+  const playerStats = derivedStats(run, pid)
+  if (!skillCanBeUsed('player', skill, battle.playerAp, me.mana, battle.playerCooldowns, playerStats)) {
     return { ok: false, reason: 'PA, mana ou cooldown insuffisants.' }
   }
 
-  return applySkill(run, 'player', skill)
+  return applySkill(run, pid, 'player', skill)
 }
 
-export function playerNormalAttack(run) {
-  const battle = run.combat
+export function playerNormalAttack(run, pid) {
+  const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Ce n\'est pas ton tour.' }
   }
 
-  const stats = derivedStats(run)
+  const stats = derivedStats(run, pid)
   if (battle.playerAp < stats.normalAttackCost) {
     return { ok: false, reason: 'PA insuffisants pour attaque normale.' }
   }
 
-  return normalAttackResult(run, 'player')
+  return normalAttackResult(run, pid, 'player')
 }
 
-export function playerMoveCombat(run, direction) {
+export function playerMoveCombat(run, pid, direction) {
   void direction
-  const battle = run.combat
+  const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Ce n\'est pas ton tour.' }
   }
   return { ok: false, reason: 'Cette action n\'est plus disponible.' }
 }
 
-function bestEnemySkill(run) {
-  const battle = run.combat
-  const template = currentEnemyTemplate(run)
+function bestEnemySkill(run, pid) {
+  const battle = combatOf(run, pid)
+  const template = currentEnemyTemplate(run, pid)
   if (!template) {
     return null
   }
@@ -4049,8 +4343,8 @@ function bestEnemySkill(run) {
   return scored[0]?.skill ?? null
 }
 
-function enemyCanNormalAttack(run) {
-  const battle = run.combat
+function enemyCanNormalAttack(run, pid) {
+  const battle = combatOf(run, pid)
   return battle.enemyAp >= COMBAT_NORMAL_ATTACK_COST
 }
 
@@ -4060,12 +4354,12 @@ function enemyMove(run) {
 }
 
 // ── Patterns de boss (voir data/bossPatterns.js) ───────────────────────────
-function enterBossPhase(run, phase) {
-  const battle = run.combat
+function enterBossPhase(run, pid, phase) {
+  const battle = combatOf(run, pid)
   const maxHp = battle.enemyStats.maxHp
   const enter = phase.onEnter ?? {}
   if (enter.text) {
-    appendLog(run, `${battle.enemyName} : ${enter.text}`)
+    appendLog(run, pid, `${battle.enemyName} : ${enter.text}`)
   }
   if (enter.cleanse) {
     battle.enemyEffects = battle.enemyEffects.filter((e) => e.type !== 'debuff' && e.type !== 'dot')
@@ -4081,8 +4375,8 @@ function enterBossPhase(run, phase) {
   }
 }
 
-function updateBossPattern(run, pattern) {
-  const battle = run.combat
+function updateBossPattern(run, pid, pattern) {
+  const battle = combatOf(run, pid)
   const ratio = battle.enemyHp / Math.max(1, battle.enemyStats.maxHp)
   let target = 0
   pattern.phases.forEach((phase, index) => {
@@ -4092,19 +4386,19 @@ function updateBossPattern(run, pattern) {
   while (battle.patternPhase < target) {
     battle.patternPhase += 1
     battle.patternStep = 0
-    enterBossPhase(run, pattern.phases[battle.patternPhase])
+    enterBossPhase(run, pid, pattern.phases[battle.patternPhase])
   }
   if (pattern.enrage && !battle.enraged && (battle.turn ?? 1) >= pattern.enrage.turn) {
     battle.enraged = true
-    appendLog(run, `${battle.enemyName} : ${pattern.enrage.text}`)
+    appendLog(run, pid, `${battle.enemyName} : ${pattern.enrage.text}`)
     battle.enemyEffects.push({ id: uid('buff'), type: 'buff', stat: pattern.enrage.buff.stat, value: pattern.enrage.buff.value, turns: 99 })
   }
 }
 
-function patternEnemyAction(run, template) {
-  const battle = run.combat
+function patternEnemyAction(run, pid, template) {
+  const battle = combatOf(run, pid)
   const pattern = template.pattern
-  updateBossPattern(run, pattern)
+  updateBossPattern(run, pid, pattern)
 
   if (battle.enemyCharge) {
     const charge = battle.enemyCharge
@@ -4127,32 +4421,32 @@ function patternEnemyAction(run, template) {
   return { skill: null }
 }
 
-export function runEnemyTurn(run) {
-  const battle = run.combat
+export function runEnemyTurn(run, pid) {
+  const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'enemy') {
     return
   }
 
-  const bossTemplate = currentEnemyTemplate(run)
+  const bossTemplate = currentEnemyTemplate(run, pid)
   if (battle.enemyCharge && battle.enemyAp <= 0) {
     battle.enemyCharge = null
-    appendLog(run, `${battle.enemyName} est interrompu : sa attaque chargée échoue !`)
+    appendLog(run, pid, `${battle.enemyName} est interrompu : sa attaque chargée échoue !`)
   }
 
   let safety = 10
-  while (run.combat?.actor === 'enemy' && safety > 0) {
+  while (combatOf(run, pid)?.actor === 'enemy' && safety > 0) {
     safety -= 1
-    const action = bossTemplate?.pattern ? patternEnemyAction(run, bossTemplate) : { skill: bestEnemySkill(run) }
+    const action = bossTemplate?.pattern ? patternEnemyAction(run, pid, bossTemplate) : { skill: bestEnemySkill(run, pid) }
     const skill = action.skill
     if (skill?.telegraph && !action.charged) {
       battle.enemyCharge = { skillId: skill.id, mult: skill.telegraph.chargeMult ?? 1.5, text: skill.telegraph.text }
-      appendLog(run, `${battle.enemyName} : ${skill.telegraph.text} (attaque puissante au prochain tour — étourdissez-le ou tenez-vous prêt !)`)
+      appendLog(run, pid, `${battle.enemyName} : ${skill.telegraph.text} (attaque puissante au prochain tour — étourdissez-le ou tenez-vous prêt !)`)
       battle.enemyAp = 0
       break
     }
     if (skill) {
-      applySkill(run, 'enemy', skill)
-      if (!run.combat || run.combat.actor !== 'enemy') {
+      applySkill(run, pid, 'enemy', skill)
+      if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'enemy') {
         break
       }
       if (battle.enemyAp <= 1) {
@@ -4161,9 +4455,9 @@ export function runEnemyTurn(run) {
       continue
     }
 
-    if (enemyCanNormalAttack(run)) {
-      normalAttackResult(run, 'enemy')
-      if (!run.combat || run.combat.actor !== 'enemy') {
+    if (enemyCanNormalAttack(run, pid)) {
+      normalAttackResult(run, pid, 'enemy')
+      if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'enemy') {
         break
       }
       if (battle.enemyAp <= 1) {
@@ -4178,42 +4472,43 @@ export function runEnemyTurn(run) {
     }
   }
 
-  if (run.combat?.actor === 'enemy') {
-    endTurn(run)
+  if (combatOf(run, pid)?.actor === 'enemy') {
+    endTurn(run, pid)
   }
 }
 
-export function endPlayerTurn(run) {
-  if (!run.combat || run.combat.actor !== 'player') {
+export function endPlayerTurn(run, pid) {
+  const me = playerOf(run, pid)
+  if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'player') {
     return
   }
-  const stats = derivedStats(run)
+  const stats = derivedStats(run, pid)
   if (stats.lifeRegenFlat > 0) {
-    const before = run.player.hp
+    const before = me.hp
     const regenAmount = Math.floor(stats.lifeRegenFlat * (1 + (stats.healingDonePercent ?? 0)))
-    run.player.hp = clamp(run.player.hp + regenAmount, 0, stats.maxHp)
-    const gained = run.player.hp - before
+    me.hp = clamp(me.hp + regenAmount, 0, stats.maxHp)
+    const gained = me.hp - before
     if (gained > 0) {
-      appendLog(run, `Régénération: +${gained} PV.`)
+      appendLog(run, pid, `Régénération: +${gained} PV.`)
     }
   }
-  endTurn(run)
+  endTurn(run, pid)
 }
 
-export function getFleeChance(run) {
-  if (!run.combat) {
+export function getFleeChance(run, pid) {
+  if (!combatOf(run, pid)) {
     return 0
   }
-  const battle = run.combat
-  const stats = derivedStats(run)
+  const battle = combatOf(run, pid)
+  const stats = derivedStats(run, pid)
   const speedDelta = stats.speed - battle.enemyStats.speed
   const bossPenalty = battle.enemyIsBoss ? 0.22 : 0
   const raw = 0.42 + speedDelta * 0.028 - (battle.enemyFleeResist ?? 0.2) - bossPenalty
   return clamp(raw, 0.05, 0.9)
 }
 
-export function fleeCombat(run) {
-  const battle = run.combat
+export function fleeCombat(run, pid) {
+  const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Impossible de fuir maintenant.' }
   }
@@ -4221,26 +4516,27 @@ export function fleeCombat(run) {
     return { ok: false, reason: 'Il faut 2 PA pour tenter de fuir.' }
   }
 
-  const fleeChance = getFleeChance(run)
+  const fleeChance = getFleeChance(run, pid)
   battle.playerAp -= 2
 
   if (chance(fleeChance)) {
-    persistBattleEnemy(run)
-    run.combat = null
-    appendLog(run, `Fuite reussie (${Math.round(fleeChance * 100)}%).`)
+    persistBattleEnemy(run, pid)
+    closeCombat(run, pid)
+    appendLog(run, pid, `Fuite reussie (${Math.round(fleeChance * 100)}%).`)
     return { ok: true, success: true, fleeChance }
   }
 
-  appendLog(run, `Fuite echouee (${Math.round(fleeChance * 100)}%).`)
+  appendLog(run, pid, `Fuite echouee (${Math.round(fleeChance * 100)}%).`)
   if (battle.playerAp <= 0) {
-    endTurn(run)
+    endTurn(run, pid)
   }
   return { ok: true, success: false, fleeChance }
 }
 
-function pushPreparedBuff(run, effect) {
-  run.player.preparedBuffs ??= []
-  run.player.preparedBuffs.push({
+function pushPreparedBuff(run, pid, effect) {
+  const me = playerOf(run, pid)
+  me.preparedBuffs ??= []
+  me.preparedBuffs.push({
     type: effect.type ?? 'buff',
     stat: effect.stat,
     value: effect.value,
@@ -4248,34 +4544,35 @@ function pushPreparedBuff(run, effect) {
   })
 }
 
-function applyBuffConsumable(run, effect, textInCombat, textPrepared) {
-  if (run.combat) {
-    run.combat.playerEffects.push({ ...effect, id: uid('consumable') })
-    appendLog(run, textInCombat)
+function applyBuffConsumable(run, pid, effect, textInCombat, textPrepared) {
+  if (combatOf(run, pid)) {
+    combatOf(run, pid).playerEffects.push({ ...effect, id: uid('consumable') })
+    appendLog(run, pid, textInCombat)
   } else {
-    pushPreparedBuff(run, effect)
-    appendLog(run, textPrepared)
+    pushPreparedBuff(run, pid, effect)
+    appendLog(run, pid, textPrepared)
   }
 }
 
-function consumableUsageBlockReason(run, effect) {
-  const stats = derivedStats(run)
-  if (run.combat && run.combat.actor === 'player' && run.combat.playerAp < 2) {
+function consumableUsageBlockReason(run, pid, effect) {
+  const me = playerOf(run, pid)
+  const stats = derivedStats(run, pid)
+  if (combatOf(run, pid) && combatOf(run, pid).actor === 'player' && combatOf(run, pid).playerAp < 2) {
     return 'Il faut 2 PA pour utiliser un consommable.'
   }
 
-  if ((effect === 'heal_50' || effect === 'heal_80') && run.player.hp >= stats.maxHp) {
+  if ((effect === 'heal_50' || effect === 'heal_80') && me.hp >= stats.maxHp) {
     return 'PV déjà au maximum.'
   }
-  if (effect === 'mana_60' && run.player.mana >= stats.maxMana) {
+  if (effect === 'mana_60' && me.mana >= stats.maxMana) {
     return 'Mana déjà au maximum.'
   }
-  if (effect === 'heal_45_mana_35' && run.player.hp >= stats.maxHp && run.player.mana >= stats.maxMana) {
+  if (effect === 'heal_45_mana_35' && me.hp >= stats.maxHp && me.mana >= stats.maxMana) {
     return 'PV et mana déjà au maximum.'
   }
   if (effect === 'campfire') {
-    if (run.combat) return 'Le feu de camp ne peut être utilisé qu\'en dehors du combat.'
-    if (run.player.hp >= stats.maxHp && run.player.mana >= stats.maxMana) return 'PV et mana déjà au maximum.'
+    if (combatOf(run, pid)) return 'Le feu de camp ne peut être utilisé qu\'en dehors du combat.'
+    if (me.hp >= stats.maxHp && me.mana >= stats.maxMana) return 'PV et mana déjà au maximum.'
   }
 
   return ''
@@ -4286,28 +4583,29 @@ function healAmountForPotion(effect, itemRarity) {
   return itemRarity === 'common' ? 50 : 80
 }
 
-function applyConsumable(run, effect, itemRarity = null) {
-  const stats = derivedStats(run)
+function applyConsumable(run, pid, effect, itemRarity = null) {
+  const me = playerOf(run, pid)
+  const stats = derivedStats(run, pid)
   if (effect === 'heal_50' || effect === 'heal_80') {
     const amount = healAmountForPotion(effect, itemRarity)
-    run.player.hp = clamp(run.player.hp + amount, 0, stats.maxHp)
-    appendLog(run, `Potion utilisée: +${amount} PV.`)
+    me.hp = clamp(me.hp + amount, 0, stats.maxHp)
+    appendLog(run, pid, `Potion utilisée: +${amount} PV.`)
     return true
   }
   if (effect === 'mana_60') {
-    run.player.mana = clamp(run.player.mana + 60, 0, stats.maxMana)
-    appendLog(run, 'Elixir utilise: +60 mana.')
+    me.mana = clamp(me.mana + 60, 0, stats.maxMana)
+    appendLog(run, pid, 'Elixir utilise: +60 mana.')
     return true
   }
   if (effect === 'heal_45_mana_35') {
-    run.player.hp = clamp(run.player.hp + 45, 0, stats.maxHp)
-    run.player.mana = clamp(run.player.mana + 35, 0, stats.maxMana)
-    appendLog(run, 'Kit de recuperation: +45 PV, +35 mana.')
+    me.hp = clamp(me.hp + 45, 0, stats.maxHp)
+    me.mana = clamp(me.mana + 35, 0, stats.maxMana)
+    appendLog(run, pid, 'Kit de recuperation: +45 PV, +35 mana.')
     return true
   }
   if (effect === 'buff_resistance') {
     applyBuffConsumable(
-      run,
+      run, pid,
       { type: 'buff', stat: 'defensePercent', value: 0.24, turns: 3 },
       'Tonique de resistance: defense renforcee pour 3 tours.',
       'Tonique de resistance prepare pour le prochain combat.',
@@ -4316,7 +4614,7 @@ function applyConsumable(run, effect, itemRarity = null) {
   }
   if (effect === 'buff_damage') {
     applyBuffConsumable(
-      run,
+      run, pid,
       { type: 'buff', stat: 'attackPercent', value: 0.24, turns: 3 },
       'Fiole de furie: degats augmentes pour 3 tours.',
       'Fiole de furie preparee pour le prochain combat.',
@@ -4324,76 +4622,78 @@ function applyConsumable(run, effect, itemRarity = null) {
     return true
   }
   if (effect === 'buff_crit') {
-    if (run.combat) {
-      run.combat.playerEffects.push({ id: uid('consumable'), type: 'buff', stat: 'critChance', value: 0.12, turns: 3 })
-      run.combat.playerEffects.push({ id: uid('consumable'), type: 'buff', stat: 'critDamage', value: 0.15, turns: 3 })
-      appendLog(run, 'Huile de focus: critique renforce pour 3 tours.')
+    if (combatOf(run, pid)) {
+      combatOf(run, pid).playerEffects.push({ id: uid('consumable'), type: 'buff', stat: 'critChance', value: 0.12, turns: 3 })
+      combatOf(run, pid).playerEffects.push({ id: uid('consumable'), type: 'buff', stat: 'critDamage', value: 0.15, turns: 3 })
+      appendLog(run, pid, 'Huile de focus: critique renforce pour 3 tours.')
     } else {
-      pushPreparedBuff(run, { type: 'buff', stat: 'critChance', value: 0.12, turns: 3 })
-      pushPreparedBuff(run, { type: 'buff', stat: 'critDamage', value: 0.15, turns: 3 })
-      appendLog(run, 'Huile de focus preparee pour le prochain combat.')
+      pushPreparedBuff(run, pid, { type: 'buff', stat: 'critChance', value: 0.12, turns: 3 })
+      pushPreparedBuff(run, pid, { type: 'buff', stat: 'critDamage', value: 0.15, turns: 3 })
+      appendLog(run, pid, 'Huile de focus preparee pour le prochain combat.')
     }
     return true
   }
   if (effect === 'cleanse_and_guard') {
-    if (run.combat) {
-      run.combat.playerEffects = run.combat.playerEffects.filter((entry) => entry.type !== 'dot' && entry.type !== 'debuff')
-      run.combat.playerEffects.push({ id: uid('consumable'), type: 'shield', value: 42, turns: 2 })
-      appendLog(run, 'Orbe de clarte: debuffs retires et bouclier obtenu.')
+    if (combatOf(run, pid)) {
+      combatOf(run, pid).playerEffects = combatOf(run, pid).playerEffects.filter((entry) => entry.type !== 'dot' && entry.type !== 'debuff')
+      combatOf(run, pid).playerEffects.push({ id: uid('consumable'), type: 'shield', value: 42, turns: 2 })
+      appendLog(run, pid, 'Orbe de clarte: debuffs retires et bouclier obtenu.')
     } else {
-      pushPreparedBuff(run, { type: 'shield', value: 42, turns: 2 })
-      appendLog(run, 'Orbe de clarte prepare: bouclier au prochain combat.')
+      pushPreparedBuff(run, pid, { type: 'shield', value: 42, turns: 2 })
+      appendLog(run, pid, 'Orbe de clarte prepare: bouclier au prochain combat.')
     }
     return true
   }
   if (effect === 'vision_boost' || effect === 'torch') {
-    run.player.visionBoostSteps = (run.player.visionBoostSteps ?? 0) + 14
-    appendLog(run, 'Torche : champ de vision élargi pour 14 pas.')
+    me.visionBoostSteps = (me.visionBoostSteps ?? 0) + 14
+    appendLog(run, pid, 'Torche : champ de vision élargi pour 14 pas.')
     return true
   }
   if (effect === 'campfire') {
-    if (run.combat) return false
-    const stats = derivedStats(run)
-    run.player.hp = stats.maxHp
-    run.player.mana = stats.maxMana
-    appendLog(run, 'Feu de camp : PV et mana entièrement restaurés.')
+    if (combatOf(run, pid)) return false
+    const stats = derivedStats(run, pid)
+    me.hp = stats.maxHp
+    me.mana = stats.maxMana
+    appendLog(run, pid, 'Feu de camp : PV et mana entièrement restaurés.')
     return true
   }
   return false
 }
 
-export function useConsumable(run, itemId) {
-  const item = run.player.inventory.find((entry) => entry.id === itemId && entry.kind === 'consumable')
+export function useConsumable(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = me.inventory.find((entry) => entry.id === itemId && entry.kind === 'consumable')
   if (!item) {
     return { ok: false, reason: 'Consommable introuvable.' }
   }
 
-  if (run.combat && run.combat.actor !== 'player') {
+  if (combatOf(run, pid) && combatOf(run, pid).actor !== 'player') {
     return { ok: false, reason: 'Attends ton tour.' }
   }
 
-  const blockReason = consumableUsageBlockReason(run, item.effect)
+  const blockReason = consumableUsageBlockReason(run, pid, item.effect)
   if (blockReason) {
     return { ok: false, reason: blockReason }
   }
 
-  if (!applyConsumable(run, item.effect, item.rarity)) {
+  if (!applyConsumable(run, pid, item.effect, item.rarity)) {
     return { ok: false, reason: 'Effet non gere.' }
   }
 
   item.quantity -= 1
   if (item.quantity <= 0) {
-    removeInventoryItem(run, item.id)
+    removeInventoryItem(run, pid, item.id)
   }
 
-  if (run.combat && run.combat.actor === 'player') {
-    run.combat.playerAp = Math.max(0, run.combat.playerAp - 2)
+  if (combatOf(run, pid) && combatOf(run, pid).actor === 'player') {
+    combatOf(run, pid).playerAp = Math.max(0, combatOf(run, pid).playerAp - 2)
   }
 
   return { ok: true }
 }
 
-export function buyConsumable(run, shopId) {
+export function buyConsumable(run, pid, shopId) {
+  const me = playerOf(run, pid)
   const entry = CONSUMABLES_SHOP.find((shop) => shop.id === shopId)
   if (!entry) {
     return { ok: false, reason: 'Objet boutique inconnu.' }
@@ -4402,16 +4702,16 @@ export function buyConsumable(run, shopId) {
   if ((entry.stock ?? 0) > 0 && (currentStock ?? 0) <= 0) {
     return { ok: false, reason: 'Stock epuise.' }
   }
-  if (run.player.gold < entry.price) {
+  if (me.gold < entry.price) {
     return { ok: false, reason: 'Or insuffisant.' }
   }
 
-  run.player.gold -= entry.price
+  me.gold -= entry.price
   if ((entry.stock ?? 0) > 0) {
     run.world.shopStock[entry.id] = Math.max(0, (run.world.shopStock[entry.id] ?? entry.stock) - 1)
   }
   const isHealPotion = entry.effect === 'heal_80'
-  addInventoryItem(run, {
+  addInventoryItem(run, pid, {
     id: uid('consumable'),
     kind: 'consumable',
     name: entry.name,
@@ -4424,7 +4724,7 @@ export function buyConsumable(run, shopId) {
   })
   const stockText =
     (entry.stock ?? 0) > 0 ? ` Stock restant: ${run.world.shopStock[entry.id] ?? 0}.` : ''
-  appendLog(run, `${entry.name} achete pour ${entry.price} or.${stockText}`)
+  appendLog(run, pid, `${entry.name} achete pour ${entry.price} or.${stockText}`)
   return { ok: true, remainingStock: run.world.shopStock?.[entry.id] ?? null }
 }
 
@@ -4451,8 +4751,9 @@ function recycleMaterialEntriesForItem(item) {
   return gained
 }
 
-export function recycleItem(run, itemId) {
-  const item = run.player.inventory.find((entry) => entry.id === itemId)
+export function recycleItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = me.inventory.find((entry) => entry.id === itemId)
   if (!item) {
     return { ok: false, reason: 'Objet introuvable.' }
   }
@@ -4462,27 +4763,28 @@ export function recycleItem(run, itemId) {
 
   const gained = recycleMaterialEntriesForItem(item)
   for (const entry of gained) {
-    addMaterial(run, entry.material, entry.quantity)
+    addMaterial(run, pid, entry.material, entry.quantity)
   }
-  removeInventoryItem(run, item.id)
+  removeInventoryItem(run, pid, item.id)
 
   const materialLine = gained.length
     ? gained.map((entry) => `${entry.quantity} ${MATERIAL_LABELS[entry.material] ?? entry.material}`).join(', ')
     : 'aucun materiau'
-  appendLog(run, `${item.name} recycle: ${materialLine}.`)
+  appendLog(run, pid, `${item.name} recycle: ${materialLine}.`)
   return { ok: true, gained }
 }
 
-export function sellItem(run, itemId) {
-  const item = run.player.inventory.find((entry) => entry.id === itemId)
+export function sellItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = me.inventory.find((entry) => entry.id === itemId)
   if (!item) {
     return { ok: false, reason: 'Objet introuvable.' }
   }
 
   const value = sellValueForItem(item)
-  run.player.gold += value
-  removeInventoryItem(run, item.id)
-  appendLog(run, `${item.name} vendu pour ${value} or.`)
+  me.gold += value
+  removeInventoryItem(run, pid, item.id)
+  appendLog(run, pid, `${item.name} vendu pour ${value} or.`)
   return { ok: true }
 }
 
@@ -4540,34 +4842,36 @@ export function recipeMaterialRequirements(recipeId) {
   return effectiveRecipeMaterials(recipe)
 }
 
-export function canCraft(run, recipeId) {
+export function canCraft(run, pid, recipeId) {
+  const me = playerOf(run, pid)
   const recipe = recipeById(recipeId)
   if (!recipe) {
     return false
   }
   const materials = effectiveRecipeMaterials(recipe)
-  return Object.entries(materials).every(([material, qty]) => (run.player.materials[material] ?? 0) >= qty)
+  return Object.entries(materials).every(([material, qty]) => (me.materials[material] ?? 0) >= qty)
 }
 
-export function craftItem(run, recipeId, options = {}) {
+export function craftItem(run, pid, recipeId, options = {}) {
+  const me = playerOf(run, pid)
   const recipe = recipeById(recipeId)
   if (!recipe) {
     return { ok: false, reason: 'Recette inconnue.' }
   }
-  if (!canCraft(run, recipeId)) {
+  if (!canCraft(run, pid, recipeId)) {
     return { ok: false, reason: 'Materiaux insuffisants.' }
   }
 
   const effectiveMaterials = effectiveRecipeMaterials(recipe)
   for (const [material, qty] of Object.entries(effectiveMaterials)) {
-    run.player.materials[material] -= qty
+    me.materials[material] -= qty
   }
   let craftedItem = null
 
   if (recipe.result.kind === 'material') {
-    addMaterial(run, recipe.result.material, recipe.result.quantity ?? 1)
+    addMaterial(run, pid, recipe.result.material, recipe.result.quantity ?? 1)
   } else if (recipe.result.kind === 'consumable') {
-    addInventoryItem(run, {
+    addInventoryItem(run, pid, {
       id: uid('consumable'),
       kind: 'consumable',
       name: recipe.result.name,
@@ -4605,34 +4909,35 @@ export function craftItem(run, recipeId, options = {}) {
 
     item.sockets = new Array(SOCKET_CAP_BY_RARITY[recipe.result.rarity] ?? 0).fill(null)
 
-    craftedItem = applyRandomBonusesToItem(run, item)
-    addInventoryItem(run, craftedItem)
+    craftedItem = applyRandomBonusesToItem(run, pid, item)
+    addInventoryItem(run, pid, craftedItem)
     if (quality === 'perfect') {
-      run.player.quests.perfectForges = (run.player.quests.perfectForges ?? 0) + 1
+      me.quests.perfectForges = (me.quests.perfectForges ?? 0) + 1
     }
   }
 
-  appendLog(run, `Artisanat: ${recipe.name} forge.`)
+  appendLog(run, pid, `Artisanat: ${recipe.name} forge.`)
   return { ok: true, recipe, item: craftedItem }
 }
 
-export function healAtNpc(run) {
+export function healAtNpc(run, pid) {
+  const me = playerOf(run, pid)
   const price = 55
-  const stats = derivedStats(run)
-  if (run.player.hp >= stats.maxHp) {
+  const stats = derivedStats(run, pid)
+  if (me.hp >= stats.maxHp) {
     return { ok: false, reason: "Tu n'as pas besoin de soins." }
   }
-  if (run.player.gold < price) {
+  if (me.gold < price) {
     return { ok: false, reason: 'Or insuffisant.' }
   }
-  run.player.gold -= price
-  syncVitals(run, true)
-  appendLog(run, `Soin complet reçu pour ${price} or.`)
+  me.gold -= price
+  syncVitals(run, pid, true)
+  appendLog(run, pid, `Soin complet reçu pour ${price} or.`)
   return { ok: true }
 }
 
-function npcOnCurrentMap(run, npcId) {
-  return currentMapState(run).npcs.find((entry) => entry.id === npcId) ?? null
+function npcOnCurrentMap(run, pid, npcId) {
+  return currentMapState(run, pid).npcs.find((entry) => entry.id === npcId) ?? null
 }
 
 function riddlePoolForNpc(npc) {
@@ -4648,8 +4953,8 @@ function riddlePoolForNpc(npc) {
   return []
 }
 
-function activeNpcRiddle(run, npc) {
-  const mapState = currentMapState(run)
+function activeNpcRiddle(run, pid, npc) {
+  const mapState = currentMapState(run, pid)
   const pool = riddlePoolForNpc(npc)
   if (!pool.length) {
     return null
@@ -4671,13 +4976,13 @@ function riddleAttemptKey(npcId, riddleId) {
   return `${npcId}:${riddleId}`
 }
 
-export function getNpcRiddle(run, npcId) {
-  const npc = npcOnCurrentMap(run, npcId)
-  const riddle = activeNpcRiddle(run, npc)
+export function getNpcRiddle(run, pid, npcId) {
+  const npc = npcOnCurrentMap(run, pid, npcId)
+  const riddle = activeNpcRiddle(run, pid, npc)
   if (!riddle) {
     return null
   }
-  const mapState = currentMapState(run)
+  const mapState = currentMapState(run, pid)
   const key = riddleAttemptKey(npc.id, riddle.id)
   const solved = mapState.solvedRiddles.includes(key)
   const failed = mapState.failedRiddles.includes(key)
@@ -4689,14 +4994,15 @@ export function getNpcRiddle(run, npcId) {
   }
 }
 
-export function answerNpcRiddle(run, npcId, optionId) {
-  const npc = npcOnCurrentMap(run, npcId)
-  const riddle = activeNpcRiddle(run, npc)
+export function answerNpcRiddle(run, pid, npcId, optionId) {
+  const me = playerOf(run, pid)
+  const npc = npcOnCurrentMap(run, pid, npcId)
+  const riddle = activeNpcRiddle(run, pid, npc)
   if (!riddle) {
     return { ok: false, reason: 'Aucune énigme pour ce PNJ.' }
   }
 
-  const mapState = currentMapState(run)
+  const mapState = currentMapState(run, pid)
   const wasPortalRevealed = Boolean(mapState.secretPortalRevealed)
   const key = riddleAttemptKey(npc.id, riddle.id)
   if (mapState.solvedRiddles.includes(key)) {
@@ -4709,44 +5015,45 @@ export function answerNpcRiddle(run, npcId, optionId) {
   const correct = optionId === riddle.correctOptionId
   if (!correct) {
     mapState.failedRiddles.push(key)
-    appendLog(run, riddle.failText ?? 'Mauvaise reponse.')
+    appendLog(run, pid, riddle.failText ?? 'Mauvaise reponse.')
     return {
       ok: true,
       correct: false,
       text: riddle.failText ?? 'Mauvaise reponse.',
       portalOpened: false,
-      mapId: run.world.currentMapId,
+      mapId: me.mapId,
     }
   }
 
   mapState.solvedRiddles.push(key)
   const reward = riddle.reward ?? {}
   if (reward.gold) {
-    run.player.gold += reward.gold
+    me.gold += reward.gold
   }
   if (reward.materials) {
     for (const [material, qty] of Object.entries(reward.materials)) {
-      addMaterial(run, material, qty)
+      addMaterial(run, pid, material, qty)
     }
   }
   if (reward.revealSecretPortal && mapState.secretPortal) {
     // Génère un donjon secret frais et recalibré sur le niveau de cette map, plutôt
     // que de renvoyer toujours vers la même destination fixe partagée par tout le jeu.
-    mapState.secretPortal.targetMapId = generateProceduralSecretDungeon(run)
+    mapState.secretPortal.targetMapId = generateProceduralSecretDungeon(run, pid)
     mapState.secretPortalRevealed = true
   }
 
-  appendLog(run, riddle.successText ?? 'Enigme resolue.')
+  appendLog(run, pid, riddle.successText ?? 'Enigme resolue.')
   return {
     ok: true,
     correct: true,
     text: riddle.successText ?? 'Enigme resolue.',
     portalOpened: !wasPortalRevealed && Boolean(mapState.secretPortalRevealed),
-    mapId: run.world.currentMapId,
+    mapId: me.mapId,
   }
 }
 
-export function progressSummary(run) {
+export function progressSummary(run, pid) {
+  const me = playerOf(run, pid)
   const maps = Object.entries(run.world.maps).map(([mapId, state]) => ({
     mapId,
     bossDefeated: state.bossDefeated,
@@ -4756,25 +5063,24 @@ export function progressSummary(run) {
     solvedRiddles: state.solvedRiddles.length,
     secretPortalRevealed: state.secretPortalRevealed,
   }))
-  const allItems = [...run.player.inventory, ...Object.values(run.player.equipment ?? {}).filter(Boolean)]
+  const allItems = [...me.inventory, ...Object.values(me.equipment ?? {}).filter(Boolean)]
 
   return {
     maps,
     mythicCount: allItems.filter((item) => item.rarity === 'mythic').length,
-    totalDeaths: run.player.deaths,
+    totalDeaths: me.deaths,
     difficulty: run.metadata.difficulty,
-    classId: run.player.classId,
-    level: run.player.level,
+    classId: me.classId,
+    level: me.level,
     availableRarities: RARITY_ORDER,
   }
 }
 
-export function stepWanderingNpcs(run) {
-  if (run.combat) return
-  const mapState = currentMapState(run)
-  const map = currentMap(run)
-  const px = run.world.playerPosition.x
-  const py = run.world.playerPosition.y
+/** Fait errer les marchands ambulants de la carte `mapId`, sans marcher sur un joueur. */
+export function stepWanderingNpcs(run, mapId) {
+  const mapState = ensureMapState(run, mapId)
+  const map = currentMapById(mapId)
+  const players = playersOnMap(run, mapId)
   const dirs = [[0, -1], [0, 1], [-1, 0], [1, 0]]
 
   for (const npc of mapState.npcs) {
@@ -4785,7 +5091,7 @@ export function stepWanderingNpcs(run) {
       const nx = npc.x + dx
       const ny = npc.y + dy
       if (!mapIsWalkable(map, nx, ny, mapState.tiles)) continue
-      if (nx === px && ny === py) continue
+      if (players.some((player) => player.position.x === nx && player.position.y === ny)) continue
       if (mapState.enemies.some((e) => e.alive && e.x === nx && e.y === ny)) continue
       if (mapState.npcs.some((n) => n.id !== npc.id && n.x === nx && n.y === ny)) continue
       if (mapState.chests.some((c) => !c.opened && c.x === nx && c.y === ny)) continue
@@ -4796,8 +5102,9 @@ export function stepWanderingNpcs(run) {
   }
 }
 
-export function performChallengeRoll(run, npcId) {
-  const mapState = currentMapState(run)
+export function performChallengeRoll(run, pid, npcId) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
   const npc = mapState.npcs.find((n) => n.id === npcId && n.role === 'challenger')
   if (!npc || npc.completed) {
     return { ok: false, reason: 'Défi déjà terminé ou introuvable.' }
@@ -4818,24 +5125,25 @@ export function performChallengeRoll(run, npcId) {
   if (won) {
     gold = randomInt(80, 200)
     xp = randomInt(100, 250)
-    appendLog(run, `Défi remporté ! (${playerRoll} vs ${npcRoll}).`)
+    appendLog(run, pid, `Défi remporté ! (${playerRoll} vs ${npcRoll}).`)
   } else {
-    penalty = Math.min(run.player.gold, randomInt(20, 65))
-    run.player.gold = Math.max(0, run.player.gold - penalty)
-    appendLog(run, `Défi perdu. (${playerRoll} vs ${npcRoll}): −${penalty} or.`)
+    penalty = Math.min(me.gold, randomInt(20, 65))
+    me.gold = Math.max(0, me.gold - penalty)
+    appendLog(run, pid, `Défi perdu. (${playerRoll} vs ${npcRoll}): −${penalty} or.`)
   }
   return { ok: true, won, playerRoll, npcRoll, playerDice, npcDice, gold, xp, penalty }
 }
 
-export function claimChallengeReward(run, gold, xp) {
-  run.player.gold += gold
-  grantXp(run, xp)
-  appendLog(run, `Récompense du défi récupérée : +${gold} or, +${xp} XP.`)
+export function claimChallengeReward(run, pid, gold, xp) {
+  const me = playerOf(run, pid)
+  me.gold += gold
+  grantXp(run, pid, xp)
+  appendLog(run, pid, `Récompense du défi récupérée : +${gold} or, +${xp} XP.`)
   return { ok: true }
 }
 
-export function getWanderingMerchantStock(run, npcId) {
-  const mapState = currentMapState(run)
+export function getWanderingMerchantStock(run, pid, npcId) {
+  const mapState = currentMapState(run, pid)
   const npc = mapState.npcs.find((n) => n.id === npcId && n.role === 'wandering_merchant')
   if (!npc) return []
   if (!npc.stock) {
@@ -4848,7 +5156,7 @@ export function getWanderingMerchantStock(run, npcId) {
     ]
     npc.stock = Array.from({ length: 6 }, () => {
       const rarity = weightedChoice(merchantRarityWeights)
-      const item = buildLootItem({ run, isBoss: false, forcedRarity: rarity })
+      const item = buildLootItem({ run, pid, isBoss: false, forcedRarity: rarity })
       item.merchantPrice = Math.max(100, Math.floor((item.value ?? 50) * 2.2 + randomInt(20, 80)))
       item.soldOut = false
       return item
@@ -4869,98 +5177,102 @@ export function getWanderingMerchantStock(run, npcId) {
   return npc.stock
 }
 
-export function buyWanderingItem(run, npcId, itemId) {
-  const mapState = currentMapState(run)
+export function buyWanderingItem(run, pid, npcId, itemId) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
   const npc = mapState.npcs.find((n) => n.id === npcId && n.role === 'wandering_merchant')
   if (!npc?.stock) return { ok: false, reason: 'Marchand introuvable.' }
   const item = npc.stock.find((i) => i.id === itemId)
   if (!item) return { ok: false, reason: 'Article introuvable.' }
   if (item.soldOut) return { ok: false, reason: 'Cet article a déjà été vendu.' }
-  if (run.player.gold < item.merchantPrice) return { ok: false, reason: `Il faut ${item.merchantPrice} or pour cet article.` }
-  run.player.gold -= item.merchantPrice
+  if (me.gold < item.merchantPrice) return { ok: false, reason: `Il faut ${item.merchantPrice} or pour cet article.` }
+  me.gold -= item.merchantPrice
   item.soldOut = true
   if (item.materialKey) {
-    addMaterial(run, item.materialKey, item.quantity ?? 1)
-    appendLog(run, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
+    addMaterial(run, pid, item.materialKey, item.quantity ?? 1)
+    appendLog(run, pid, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
     return { ok: true, item, isMaterial: true }
   }
   const itemCopy = { ...item }
   delete itemCopy.merchantPrice
   delete itemCopy.soldOut
-  addInventoryItem(run, itemCopy)
-  appendLog(run, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
+  addInventoryItem(run, pid, itemCopy)
+  appendLog(run, pid, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
   return { ok: true, item }
 }
 
 // ─── Hub inter-niveaux ────────────────────────────────────────────────────────
 
-export function enterHub(run, returnToMapId = null) {
-  run.phase = 'hub'
-  run.hubReturnMapId = returnToMapId ?? null
-  const mapName = currentMap(run)?.name ?? 'zone inconnue'
+export function enterHub(run, pid, returnToMapId = null) {
+  const me = playerOf(run, pid)
+  me.phase = 'hub'
+  me.hubReturnMapId = returnToMapId ?? null
+  const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'
   if (returnToMapId) {
-    appendLog(run, `Campement. Prépare-toi avant de continuer.`)
+    appendLog(run, pid, `Campement. Prépare-toi avant de continuer.`)
   } else {
-    appendLog(run, `Niveau terminé : ${mapName}. Vous vous reposez au campement.`)
+    appendLog(run, pid, `Niveau terminé : ${mapName}. Vous vous reposez au campement.`)
   }
   return { ok: true, hub: true }
 }
 
-export function startNextLevel(run) {
+export function startNextLevel(run, pid) {
+  const me = playerOf(run, pid)
   // Mode retour : l'joueur venait d'un portail secret → retour sur la map d'origine
-  if (run.hubReturnMapId) {
-    const targetMapId = run.hubReturnMapId
+  if (me.hubReturnMapId) {
+    const targetMapId = me.hubReturnMapId
     const targetMap = MAPS[targetMapId]
-    const originMapId = run.world.currentMapId
-    run.hubReturnMapId = null
-    run.phase = 'exploring'
+    const originMapId = me.mapId
+    me.hubReturnMapId = null
+    me.phase = 'exploring'
     // Zone secrète : mémoriser l'origine pour que le portail de retour fonctionne
     if (targetMap?.isSecret || targetMap?.isSecretRoom) {
-      run.world.returnMapId = originMapId
+      me.returnMapId = originMapId
     }
     const targetState = ensureMapState(run, targetMapId)
-    run.world.currentMapId = targetMapId
-    run.world.playerPosition = { ...targetState.start }
+    me.mapId = targetMapId
+    me.position = { ...targetState.start }
     revealAround(run, targetMapId, targetState.start.x, targetState.start.y, 2)
-    appendLog(run, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
+    appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
     return { ok: true, mapId: targetMapId }
   }
 
-  const nextIndex = (run.world.currentMapIndex ?? 0) + 1
+  const nextIndex = (me.mapIndex ?? 0) + 1
   if (nextIndex >= MAP_ORDER.length) {
     run.victory = true
     run.gameOver = true
-    appendLog(run, `Victoire : ${run.player.name} referme la faille d\'onyx.`)
+    appendLog(run, pid, `Victoire : ${me.name} referme la faille d\'onyx.`)
     return { ok: true, ending: true }
   }
   const nextMapId = MAP_ORDER[nextIndex]
-  run.world.currentMapIndex = nextIndex
+  me.mapIndex = nextIndex
   const nextState = ensureMapState(run, nextMapId)
-  run.world.currentMapId = nextMapId
+  me.mapId = nextMapId
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {
-    run.world.currentMapIndex = mapOrderIndex
+    me.mapIndex = mapOrderIndex
   }
-  run.world.playerPosition = { ...nextState.start }
-  run.phase = 'exploring'
+  me.position = { ...nextState.start }
+  me.phase = 'exploring'
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
-  appendLog(run, `Arrivée dans ${MAPS[nextMapId].name}.`)
+  appendLog(run, pid, `Arrivée dans ${MAPS[nextMapId].name}.`)
   return { ok: true, mapId: nextMapId }
 }
 
-export function nextLevelInfo(run) {
-  if (run.hubReturnMapId) {
-    const mapId = run.hubReturnMapId
+export function nextLevelInfo(run, pid) {
+  const me = playerOf(run, pid)
+  if (me.hubReturnMapId) {
+    const mapId = me.hubReturnMapId
     return { mapId, name: MAPS[mapId]?.name ?? mapId, isReturn: true }
   }
-  const nextIndex = (run.world.currentMapIndex ?? 0) + 1
+  const nextIndex = (me.mapIndex ?? 0) + 1
   if (nextIndex >= MAP_ORDER.length) return null
   const mapId = MAP_ORDER[nextIndex]
   return { mapId, name: MAPS[mapId]?.name ?? mapId, isReturn: false }
 }
 
-export function navigateToMap(run, mapId) {
-  return transitionToMap(run, mapId)
+export function navigateToMap(run, pid, mapId) {
+  return transitionToMap(run, pid, mapId)
 }
 
 // ─── Nom affiché avec niveau d'amélioration ───────────────────────────────────
@@ -4973,11 +5285,12 @@ export function itemDisplayName(item) {
 
 // ─── Forge d'amélioration ─────────────────────────────────────────────────────
 
-function findItemAnywhere(run, itemId) {
-  const inv = run.player.inventory.find((i) => i.id === itemId)
+function findItemAnywhere(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const inv = me.inventory.find((i) => i.id === itemId)
   if (inv) return inv
   for (const slot of ['weapon', 'armor', 'trinket']) {
-    if (run.player.equipment[slot]?.id === itemId) return run.player.equipment[slot]
+    if (me.equipment[slot]?.id === itemId) return me.equipment[slot]
   }
   return null
 }
@@ -5004,8 +5317,9 @@ function stabilityShardCostFor(item, currentLevel) {
   return item.rarity === 'legendary' && currentLevel === 4 ? 2 : 1
 }
 
-export function upgradeItem(run, itemId, useStabilityShard = false) {
-  const item = findItemAnywhere(run, itemId)
+export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item) return { ok: false, reason: 'Objet introuvable.' }
   if (item.kind !== 'equipment') return { ok: false, reason: 'Seuls les équipements peuvent être améliorés.' }
   const currentLevel = item.enhancementLevel ?? 0
@@ -5013,23 +5327,23 @@ export function upgradeItem(run, itemId, useStabilityShard = false) {
 
   const wantsShard = Boolean(useStabilityShard)
   const shardCost = stabilityShardCostFor(item, currentLevel)
-  if (wantsShard && (run.player.materials.stability_shard ?? 0) < shardCost) {
+  if (wantsShard && (me.materials.stability_shard ?? 0) < shardCost) {
     return { ok: false, reason: `${shardCost}× Éclat de stabilité requis pour protéger cette tentative.` }
   }
 
   const cost = upgradeCostsForItem(item)[currentLevel]
-  if (run.player.gold < cost.goldCost) {
+  if (me.gold < cost.goldCost) {
     return { ok: false, reason: `Or insuffisant — ${cost.goldCost} requis.` }
   }
   for (const [mat, qty] of Object.entries(cost.materials)) {
-    if ((run.player.materials[mat] ?? 0) < qty) {
+    if ((me.materials[mat] ?? 0) < qty) {
       return { ok: false, reason: `${qty}× ${MATERIAL_LABELS[mat]} requis.` }
     }
   }
 
-  run.player.gold -= cost.goldCost
+  me.gold -= cost.goldCost
   for (const [mat, qty] of Object.entries(cost.materials)) {
-    run.player.materials[mat] -= qty
+    me.materials[mat] -= qty
   }
 
   if (currentLevel === 0) {
@@ -5041,19 +5355,19 @@ export function upgradeItem(run, itemId, useStabilityShard = false) {
     item.enhancementLevel = currentLevel + 1
     applyEnhancementStats(item)
     const name = itemDisplayName(item)
-    appendLog(run, `Forge réussie ! ${name} obtenu.`)
+    appendLog(run, pid, `Forge réussie ! ${name} obtenu.`)
     return { ok: true, success: true, newLevel: item.enhancementLevel }
   } else if (wantsShard) {
-    run.player.materials.stability_shard -= shardCost
+    me.materials.stability_shard -= shardCost
     applyEnhancementStats(item)
     const name = itemDisplayName(item)
-    appendLog(run, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).`)
+    appendLog(run, pid, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).`)
     return { ok: true, success: false, protectedByShard: true, newLevel: item.enhancementLevel }
   } else {
     item.enhancementLevel = Math.max(0, currentLevel - 1)
     applyEnhancementStats(item)
     const name = itemDisplayName(item)
-    appendLog(run, `Forge échouée — rétrogradé à ${name}.`)
+    appendLog(run, pid, `Forge échouée — rétrogradé à ${name}.`)
     return { ok: true, success: false, newLevel: item.enhancementLevel }
   }
 }
@@ -5081,8 +5395,9 @@ function rarityUpgradeCost(item) {
   return { goldCost: 0, materials: {}, successRate }
 }
 
-export function upgradeItemRarity(run, itemId) {
-  const item = findItemAnywhere(run, itemId)
+export function upgradeItemRarity(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item) return { ok: false, reason: 'Objet introuvable.' }
   if (item.kind !== 'equipment') return { ok: false, reason: 'Seuls les équipements peuvent être élevés en rareté.' }
   if ((item.enhancementLevel ?? 0) < 5) return { ok: false, reason: "L'objet doit être +5 pour élever sa rareté." }
@@ -5093,24 +5408,24 @@ export function upgradeItemRarity(run, itemId) {
   }
 
   const cost = rarityUpgradeCost(item)
-  if (run.player.gold < cost.goldCost) {
+  if (me.gold < cost.goldCost) {
     return { ok: false, reason: `Or insuffisant — ${cost.goldCost} requis.` }
   }
   for (const [mat, qty] of Object.entries(cost.materials)) {
-    if ((run.player.materials[mat] ?? 0) < qty) {
+    if ((me.materials[mat] ?? 0) < qty) {
       return { ok: false, reason: `${qty}× ${MATERIAL_LABELS[mat]} requis.` }
     }
   }
 
-  run.player.gold -= cost.goldCost
+  me.gold -= cost.goldCost
   for (const [mat, qty] of Object.entries(cost.materials)) {
-    run.player.materials[mat] = (run.player.materials[mat] ?? 0) - qty
+    me.materials[mat] = (me.materials[mat] ?? 0) - qty
   }
 
   const newRarityId = RARITY_ORDER[currentRarityIndex + 1]
 
   if (!chance(cost.successRate)) {
-    appendLog(run, `Transcendance échouée — ${itemDisplayName(item)} reste ${RARITIES[item.rarity].label} (matériaux perdus).`)
+    appendLog(run, pid, `Transcendance échouée — ${itemDisplayName(item)} reste ${RARITIES[item.rarity].label} (matériaux perdus).`)
     return { ok: true, success: false, newRarity: item.rarity }
   }
 
@@ -5124,38 +5439,40 @@ export function upgradeItemRarity(run, itemId) {
   applyEnhancementStats(item)
   item.bonusStats = null
   item.affixes = []
-  applyRandomBonusesToItem(run, item)
+  applyRandomBonusesToItem(run, pid, item)
   item.value = Math.round((item.value ?? 0) * newRarity.valueMultiplier / (oldRarity.valueMultiplier || 1))
   const capBefore = item.sockets?.length ?? 0
   const capAfter = SOCKET_CAP_BY_RARITY[newRarityId] ?? capBefore
   if (capAfter > capBefore) {
     item.sockets = [...(item.sockets ?? []), ...new Array(capAfter - capBefore).fill(null)]
   }
-  appendLog(run, `Transcendance réussie ! ${itemDisplayName(item)} est maintenant ${newRarity.label}.`)
+  appendLog(run, pid, `Transcendance réussie ! ${itemDisplayName(item)} est maintenant ${newRarity.label}.`)
   return { ok: true, success: true, newRarity: newRarityId, affixes: item.affixes ?? [] }
 }
 
-export function upgradeCostInfo(run, itemId) {
-  const item = findItemAnywhere(run, itemId)
+export function upgradeCostInfo(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return null
   const level = item.enhancementLevel ?? 0
   if (level >= 5) return null
   const cost = upgradeCostsForItem(item)[level]
-  const canAfford = run.player.gold >= cost.goldCost &&
-    Object.entries(cost.materials).every(([mat, qty]) => (run.player.materials[mat] ?? 0) >= qty)
+  const canAfford = me.gold >= cost.goldCost &&
+    Object.entries(cost.materials).every(([mat, qty]) => (me.materials[mat] ?? 0) >= qty)
   return { ...cost, canAfford }
 }
 
-export function rarityUpgradeCostInfo(run, itemId) {
-  const item = findItemAnywhere(run, itemId)
+export function rarityUpgradeCostInfo(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return null
   if ((item.enhancementLevel ?? 0) < 5) return null
   const currentRarityIndex = RARITY_ORDER.indexOf(item.rarity)
   if (currentRarityIndex >= RARITY_ORDER.length - 1) return null
   const nextRarityId = RARITY_ORDER[currentRarityIndex + 1]
   const cost = rarityUpgradeCost(item)
-  const canAfford = run.player.gold >= cost.goldCost &&
-    Object.entries(cost.materials).every(([mat, qty]) => (run.player.materials[mat] ?? 0) >= qty)
+  const canAfford = me.gold >= cost.goldCost &&
+    Object.entries(cost.materials).every(([mat, qty]) => (me.materials[mat] ?? 0) >= qty)
   return { ...cost, canAfford, nextRarity: nextRarityId, requiresMistyHeart: nextRarityId === 'mythic' }
 }
 
@@ -5170,10 +5487,11 @@ function stoneValueForRarity(rarity) {
   return Math.round(40 * (rarityData?.valueMultiplier ?? 1))
 }
 
-function rollSpiritStoneBonuses(run, rarity) {
+function rollSpiritStoneBonuses(run, pid, rarity) {
+  const me = playerOf(run, pid)
   const count = SPIRIT_STONE_BONUS_COUNT_BY_RARITY[rarity] ?? 1
   const rarityIndex = Math.max(0, RARITY_ORDER.indexOf(rarity))
-  const scale = 1 + rarityIndex * 0.15 + (run.player.level ?? 1) * 0.01
+  const scale = 1 + rarityIndex * 0.15 + (me.level ?? 1) * 0.01
   const bonusStats = {}
   const affixes = []
   const pool = EQUIPMENT_BONUS_POOL.map((entry) => ({ ...entry }))
@@ -5193,9 +5511,9 @@ function rollSpiritStoneBonuses(run, rarity) {
   return { bonusStats, affixes }
 }
 
-export function buildSpiritStone(run, rarity) {
+export function buildSpiritStone(run, pid, rarity) {
   const rarityData = RARITIES[rarity] ?? RARITIES.common
-  const { bonusStats, affixes } = rollSpiritStoneBonuses(run, rarity)
+  const { bonusStats, affixes } = rollSpiritStoneBonuses(run, pid, rarity)
   return {
     id: uid('spirit_stone'),
     kind: 'spirit_stone',
@@ -5216,8 +5534,9 @@ export function identifyXpCostForStone(stone) {
 // Révèle les bonus réels d'une pierre non identifiée contre de l'XP. Garde-fou :
 // ne fait jamais redescendre le joueur de niveau (on ne ponctionne que l'XP
 // courante du palier, jamais en dessous de 0), et refuse si l'XP est insuffisante.
-export function identifySpiritStone(run, stoneItemId) {
-  const stone = run.player.inventory.find((i) => i.id === stoneItemId && i.kind === 'spirit_stone')
+export function identifySpiritStone(run, pid, stoneItemId) {
+  const me = playerOf(run, pid)
+  const stone = me.inventory.find((i) => i.id === stoneItemId && i.kind === 'spirit_stone')
   if (!stone) {
     return { ok: false, reason: 'Pierre introuvable.' }
   }
@@ -5225,12 +5544,12 @@ export function identifySpiritStone(run, stoneItemId) {
     return { ok: false, reason: 'Cette pierre est déjà identifiée.' }
   }
   const cost = identifyXpCostForStone(stone)
-  if (run.player.xp < cost) {
+  if (me.xp < cost) {
     return { ok: false, reason: `Expérience insuffisante (${cost} XP requis) — le PNJ refuse.` }
   }
-  run.player.xp -= cost
+  me.xp -= cost
   stone.identified = true
-  appendLog(run, `${stone.name} identifiée contre ${cost} XP.`)
+  appendLog(run, pid, `${stone.name} identifiée contre ${cost} XP.`)
   return { ok: true, stone, cost }
 }
 
@@ -5241,14 +5560,15 @@ const LUNAR_SHRINE_BLESSING = {
   critChanceFlat: 0.02,
 }
 
-export function activateLunarShrine(run) {
-  if (run.player.lunarBlessingReceived) {
+export function activateLunarShrine(run, pid) {
+  const me = playerOf(run, pid)
+  if (me.lunarBlessingReceived) {
     return { ok: false, reason: 'L\'autel est apaisé. Sa lumière ne répondra plus.' }
   }
-  run.player.shrineBlessing ??= {}
-  addBonuses(run.player.shrineBlessing, LUNAR_SHRINE_BLESSING)
-  run.player.lunarBlessingReceived = true
-  appendLog(run, 'L\'autel lunaire répond à votre présence : une bénédiction permanente vous imprègne.')
+  me.shrineBlessing ??= {}
+  addBonuses(me.shrineBlessing, LUNAR_SHRINE_BLESSING)
+  me.lunarBlessingReceived = true
+  appendLog(run, pid, 'L\'autel lunaire répond à votre présence : une bénédiction permanente vous imprègne.')
   return {
     ok: true,
     blessing: LUNAR_SHRINE_BLESSING,
@@ -5271,24 +5591,26 @@ function socketSuccessRateFor(run, stoneRarity, atNpc = false) {
   return Math.min(1, base + (atNpc ? SOCKETER_NPC_SUCCESS_BONUS : 0))
 }
 
-export function socketInfoForItem(run, itemId, options = {}) {
-  const item = findItemAnywhere(run, itemId)
+export function socketInfoForItem(run, pid, itemId, options = {}) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return null
   const cap = SOCKET_CAP_BY_RARITY[item.rarity] ?? 0
   const sockets = item.sockets ?? []
   return {
     sockets: sockets.map((socket) => (socket ? { ...socket } : null)),
     cap,
-    canAddSocket: sockets.length < cap && (run.player.materials.spirit_chisel ?? 0) >= 1,
-    chiselStock: run.player.materials.spirit_chisel ?? 0,
-    availableStones: run.player.inventory
+    canAddSocket: sockets.length < cap && (me.materials.spirit_chisel ?? 0) >= 1,
+    chiselStock: me.materials.spirit_chisel ?? 0,
+    availableStones: me.inventory
       .filter((i) => i.kind === 'spirit_stone')
       .map((stone) => ({ ...stone, successRate: socketSuccessRateFor(run, stone.rarity, options.atNpc) })),
   }
 }
 
-export function insertSpiritStone(run, itemId, socketIndex, stoneItemId, options = {}) {
-  const item = findItemAnywhere(run, itemId)
+export function insertSpiritStone(run, pid, itemId, socketIndex, stoneItemId, options = {}) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const sockets = item.sockets ?? []
   if (socketIndex < 0 || socketIndex >= sockets.length) {
@@ -5297,30 +5619,30 @@ export function insertSpiritStone(run, itemId, socketIndex, stoneItemId, options
   if (sockets[socketIndex]) {
     return { ok: false, reason: 'Emplacement déjà occupé, retire la pierre en place avant.' }
   }
-  const stoneIndex = run.player.inventory.findIndex((i) => i.id === stoneItemId && i.kind === 'spirit_stone')
+  const stoneIndex = me.inventory.findIndex((i) => i.id === stoneItemId && i.kind === 'spirit_stone')
   if (stoneIndex < 0) {
     return { ok: false, reason: 'Pierre introuvable.' }
   }
-  const stone = run.player.inventory[stoneIndex]
+  const stone = me.inventory[stoneIndex]
   if (!stone.identified) {
     return { ok: false, reason: 'Cette pierre doit d\'abord être identifiée pour être sertie.' }
   }
   const successRate = socketSuccessRateFor(run, stone.rarity, options.atNpc)
-  run.player.inventory.splice(stoneIndex, 1)
+  me.inventory.splice(stoneIndex, 1)
 
   if (!chance(successRate)) {
-    appendLog(run, `${stone.name} s'est brisée en tentant de la sertir sur ${itemDisplayName(item)}.`)
+    appendLog(run, pid, `${stone.name} s'est brisée en tentant de la sertir sur ${itemDisplayName(item)}.`)
     return { ok: true, success: false, broken: true, stoneName: stone.name }
   }
 
   sockets[socketIndex] = { rarity: stone.rarity, bonusStats: stone.bonusStats, affixes: stone.affixes, name: stone.name }
   item.sockets = sockets
-  appendLog(run, `${stone.name} sertie sur ${itemDisplayName(item)}.`)
+  appendLog(run, pid, `${stone.name} sertie sur ${itemDisplayName(item)}.`)
   return { ok: true, success: true }
 }
 
-export function removeSpiritStone(run, itemId, socketIndex) {
-  const item = findItemAnywhere(run, itemId)
+export function removeSpiritStone(run, pid, itemId, socketIndex) {
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const sockets = item.sockets ?? []
   if (!sockets[socketIndex]) {
@@ -5328,23 +5650,24 @@ export function removeSpiritStone(run, itemId, socketIndex) {
   }
   sockets[socketIndex] = null
   item.sockets = sockets
-  appendLog(run, `Pierre d'esprit retirée de ${itemDisplayName(item)} (perdue).`)
+  appendLog(run, pid, `Pierre d'esprit retirée de ${itemDisplayName(item)} (perdue).`)
   return { ok: true }
 }
 
-export function addSocketToItem(run, itemId) {
-  const item = findItemAnywhere(run, itemId)
+export function addSocketToItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const cap = SOCKET_CAP_BY_RARITY[item.rarity] ?? 0
   const sockets = item.sockets ?? []
   if (sockets.length >= cap) {
     return { ok: false, reason: `Plafond d'emplacements atteint pour cette rareté (${cap}).` }
   }
-  if ((run.player.materials.spirit_chisel ?? 0) < 1) {
+  if ((me.materials.spirit_chisel ?? 0) < 1) {
     return { ok: false, reason: 'Aucun Ciseau des esprits en stock.' }
   }
-  run.player.materials.spirit_chisel -= 1
+  me.materials.spirit_chisel -= 1
   item.sockets = [...sockets, null]
-  appendLog(run, `Nouvel emplacement de pierre d'esprit ouvert sur ${itemDisplayName(item)}.`)
+  appendLog(run, pid, `Nouvel emplacement de pierre d'esprit ouvert sur ${itemDisplayName(item)}.`)
   return { ok: true }
 }

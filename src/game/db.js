@@ -24,9 +24,23 @@ function base64ToUint8(base64String) {
   return bytes
 }
 
+/*
+ * Deux tables de sauvegarde :
+ *   save_state      — l'ancien format, à un seul héros. Le jeu ne l'écrit plus : il la laisse
+ *                     telle quelle pour qu'une version d'avant le coop y retrouve la partie
+ *                     dans l'état où elle était au moment de la conversion.
+ *   campaign_state  — le format actuel (plusieurs personnages), seul à être écrit.
+ * Au chargement, la plus récente des deux l'emporte.
+ */
 function ensureSchema() {
   db.run(`
     CREATE TABLE IF NOT EXISTS save_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      payload TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS campaign_state (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       payload TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -98,7 +112,7 @@ export function saveSnapshot(snapshot) {
   const now = new Date().toISOString()
   db.run(
     `
-      INSERT INTO save_state (id, payload, updated_at)
+      INSERT INTO campaign_state (id, payload, updated_at)
       VALUES (1, $payload, $updatedAt)
       ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updated_at = excluded.updated_at
     `,
@@ -111,7 +125,10 @@ export function saveSnapshot(snapshot) {
 }
 
 export function loadSnapshot() {
-  const row = queryOne('SELECT payload, updated_at FROM save_state WHERE id = 1')
+  const current = queryOne('SELECT payload, updated_at FROM campaign_state WHERE id = 1')
+  const legacy = queryOne('SELECT payload, updated_at FROM save_state WHERE id = 1')
+  // l'ancienne table ne l'emporte que si une ancienne version du jeu a rejoué depuis
+  const row = current && legacy ? (legacy.updated_at > current.updated_at ? legacy : current) : (current ?? legacy)
   if (!row) {
     return null
   }
@@ -126,6 +143,7 @@ export function loadSnapshot() {
 }
 
 export function clearSnapshot() {
+  db.run('DELETE FROM campaign_state WHERE id = 1')
   db.run('DELETE FROM save_state WHERE id = 1')
   persistDbToLocalStorage()
 }

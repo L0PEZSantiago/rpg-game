@@ -1,0 +1,360 @@
+/**
+ * Joueur automatique pour les tests du moteur.
+ *
+ * Il enchaîne des actions tirées au hasard (avec son propre générateur, à graine fixée)
+ * à travers une « session » : l'objet qui lie un moteur, une partie et un personnage
+ * (voir session.mjs). Il ne cherche pas à bien jouer mais à passer partout : déplacements,
+ * combats, coffres, PNJ, artisanat, forge, quêtes, portails, campement, rechargement.
+ * Pour aller loin sans stratégie, il triche ouvertement (or, matériaux, soins, téléportation).
+ *
+ *   const bot = createBot({ session, data, rng })
+ *   const entry = bot.step()      // { action, result }
+ */
+
+const DIRS = [
+  [0, -1],
+  [0, 1],
+  [-1, 0],
+  [1, 0],
+]
+
+export function createBot({ session: S, data, rng }) {
+  const pick = (list) => (list.length ? list[Math.floor(rng() * list.length)] : null)
+  const roll = (probability) => rng() < probability
+  const int = (min, max) => min + Math.floor(rng() * (max - min + 1))
+
+  const equipmentOf = (me) => [
+    ...me.inventory.filter((item) => item.kind === 'equipment'),
+    ...Object.values(me.equipment).filter(Boolean),
+  ]
+
+  /** Suite donnée à un portail, comme le fait l'interface (campement, niveau suivant, zone secrète). */
+  function followPortal(result) {
+    if (!result?.exitChoice) return result
+    if (result.portalType === 'secret' && result.targetMapId) {
+      return roll(0.5) ? S.call('enterHub', result.targetMapId) : S.call('navigateToMap', result.targetMapId)
+    }
+    return roll(0.5) ? S.call('enterHub', null) : S.call('startNextLevel')
+  }
+
+  function placeNear(entity) {
+    const map = S.map()
+    const tiles = S.mapState().tiles
+    const around = DIRS.map(([dx, dy]) => ({ x: entity.x + dx, y: entity.y + dy })).filter((cell) =>
+      data.mapIsWalkable(map, cell.x, cell.y, tiles),
+    )
+    S.setPos(roll(0.7) && around.length ? pick(around) : { x: entity.x, y: entity.y })
+  }
+
+  /* ── Combat ── */
+  function combatStep() {
+    const battle = S.combat()
+    if (battle.actor === 'enemy') return ['runEnemyTurn', S.call('runEnemyTurn')]
+    const r = rng()
+    const me = S.me()
+    if (r < 0.42) {
+      const skill = pick(S.call('unlockedSkills'))
+      return ['playerUseSkill', skill ? S.call('playerUseSkill', skill.id) : null]
+    }
+    if (r < 0.68) return ['playerNormalAttack', S.call('playerNormalAttack')]
+    if (r < 0.76) {
+      const item = pick(me.inventory.filter((entry) => entry.kind === 'consumable'))
+      return ['useConsumable', item ? S.call('useConsumable', item.id) : null]
+    }
+    if (r < 0.8) return ['fleeCombat', [S.call('getFleeChance'), S.call('fleeCombat')]]
+    if (r < 0.82) return ['playerMoveCombat', S.call('playerMoveCombat', 'up')]
+    if (r < 0.86) return ['cheat:heal', S.call('syncVitals', true)]
+    if (r < 0.88) {
+      me.hp = 1
+      return ['cheat:nearDeath', null]
+    }
+    return ['endPlayerTurn', S.call('endPlayerTurn')]
+  }
+
+  /* ── Objets, artisanat, forge ── */
+  function inventoryStep() {
+    const me = S.me()
+    const r = rng()
+    if (r < 0.2) {
+      const item = pick(me.inventory.filter((entry) => entry.kind === 'equipment'))
+      return ['equipItem', item ? S.call('equipItem', item.id) : null]
+    }
+    if (r < 0.28) return ['unequipItem', S.call('unequipItem', pick(['weapon', 'armor', 'trinket']))]
+    if (r < 0.4) {
+      const item = pick(me.inventory.filter((entry) => entry.kind === 'consumable'))
+      return ['useConsumable', item ? S.call('useConsumable', item.id) : null]
+    }
+    if (r < 0.48) {
+      const item = pick(me.inventory)
+      return ['sellItem', item ? [S.call('sellValueForItem', item), S.call('sellItem', item.id)] : null]
+    }
+    if (r < 0.56) {
+      const item = pick(me.inventory.filter((entry) => entry.kind === 'equipment'))
+      return ['recycleItem', item ? S.call('recycleItem', item.id) : null]
+    }
+    if (r < 0.68) {
+      const recipe = pick(data.RECIPES)
+      return [
+        'craftItem',
+        recipe
+          ? [
+              S.call('recipeMaterialRequirements', recipe.id),
+              S.call('canCraft', recipe.id),
+              S.call('craftItem', recipe.id, roll(0.5) ? { quality: pick(['normal', 'good', 'excellent', 'perfect']) } : {}),
+            ]
+          : null,
+      ]
+    }
+    if (r < 0.78) {
+      const item = pick(equipmentOf(me))
+      return ['upgradeItem', item ? [S.call('upgradeCostInfo', item.id), S.call('upgradeItem', item.id, roll(0.3))] : null]
+    }
+    if (r < 0.84) {
+      const item = pick(equipmentOf(me))
+      return [
+        'upgradeItemRarity',
+        item ? [S.call('rarityUpgradeCostInfo', item.id), S.call('upgradeItemRarity', item.id)] : null,
+      ]
+    }
+    if (r < 0.88) {
+      const stone = S.call('buildSpiritStone', pick(data.RARITY_ORDER))
+      me.inventory.push(stone)
+      return ['cheat:spiritStone', [stone.rarity, S.call('identifyXpCostForStone', stone)]]
+    }
+    if (r < 0.92) {
+      const stone = pick(me.inventory.filter((entry) => entry.kind === 'spirit_stone'))
+      return ['identifySpiritStone', stone ? S.call('identifySpiritStone', stone.id) : null]
+    }
+    const item = pick(equipmentOf(me))
+    if (!item) return ['socket', null]
+    const atNpc = roll(0.5)
+    const stone = pick(me.inventory.filter((entry) => entry.kind === 'spirit_stone'))
+    const socketIndex = int(0, 2)
+    const kind = rng()
+    if (kind < 0.3) return ['addSocketToItem', S.call('addSocketToItem', item.id)]
+    if (kind < 0.5) return ['socketInfoForItem', S.call('socketInfoForItem', item.id, { atNpc })]
+    if (kind < 0.85) {
+      return ['insertSpiritStone', stone ? S.call('insertSpiritStone', item.id, socketIndex, stone.id, { atNpc }) : null]
+    }
+    return ['removeSpiritStone', S.call('removeSpiritStone', item.id, socketIndex)]
+  }
+
+  function questStep() {
+    const quest = pick(data.QUESTS)
+    if (!quest) return ['quest', null]
+    const r = rng()
+    if (r < 0.35) return ['acceptQuest', S.call('acceptQuest', quest.id)]
+    if (r < 0.7) return ['questProgress', [S.call('questProgress', quest.id), S.call('isQuestComplete', quest.id)]]
+    return ['turnInQuest', S.call('turnInQuest', quest.id)]
+  }
+
+  function passiveStep() {
+    const me = S.me()
+    if (roll(0.08)) return ['resetPassiveTree', S.call('resetPassiveTree')]
+    const playerClass = data.CLASS_DEFINITIONS.find((entry) => entry.id === me.classId)
+    const passive = pick(playerClass?.passives ?? [])
+    return ['unlockPassive', passive ? S.call('unlockPassive', passive.id) : null]
+  }
+
+  function cheatStep() {
+    const me = S.me()
+    const r = rng()
+    if (r < 0.25) {
+      me.gold += 800
+      return ['cheat:gold', null]
+    }
+    if (r < 0.5) {
+      for (const key of Object.keys(me.materials)) me.materials[key] += int(0, 6)
+      return ['cheat:materials', null]
+    }
+    if (r < 0.75) return ['cheat:xp', S.call('claimChallengeReward', int(0, 50), int(200, 2500))]
+    if (r < 0.9) return ['cheat:heal', S.call('syncVitals', true)]
+    S.mapState().bossDefeated = true
+    return ['cheat:bossDefeated', null]
+  }
+
+  function readStep() {
+    const me = S.me()
+    const map = S.map()
+    const item = pick(me.inventory)
+    return [
+      'reads',
+      [
+        S.call('derivedStats'),
+        S.call('progressSummary'),
+        S.call('nextLevelInfo'),
+        S.call('maxRarityForRun'),
+        S.call('nearbyInteractions').map((entry) => entry.key),
+        S.call('nearbyNpc')?.id ?? null,
+        Boolean(S.call('nearbyResource')),
+        Boolean(S.call('nearbyChest')),
+        S.call('nearbyLever')?.id ?? null,
+        S.call('isTileDiscovered', S.mapId(), int(0, map.width - 1), int(0, map.height - 1)),
+        S.call('currentMap')?.id ?? null,
+        item ? S.call('itemDisplayName', item) : null,
+      ],
+    ]
+  }
+
+  /* ── PNJ ── */
+  function npcStep(npc) {
+    const out = [npc.role]
+    const r = rng()
+    if (r < 0.2) out.push(S.call('healAtNpc'))
+    else if (r < 0.4) {
+      const riddle = S.call('getNpcRiddle', npc.id)
+      const option = pick(riddle?.options ?? [])
+      out.push(riddle?.id ?? null, S.call('answerNpcRiddle', npc.id, option?.id ?? 'none'))
+    } else if (r < 0.55) {
+      const quest = pick(S.call('availableQuestsForNpc', npc.id))
+      out.push(quest ? S.call('acceptQuest', quest.id) : null)
+    } else if (r < 0.7) {
+      const result = S.call('performChallengeRoll', npc.id)
+      out.push(result)
+      if (result?.ok && result.won) out.push(S.call('claimChallengeReward', result.gold, result.xp))
+    } else if (r < 0.85) {
+      const stock = S.call('getWanderingMerchantStock', npc.id)
+      const item = pick(stock)
+      out.push(stock.length, item ? S.call('buyWanderingItem', npc.id, item.id) : null)
+    } else if (r < 0.93) out.push(S.call('activateLunarShrine'))
+    else out.push(S.call('buyConsumable', pick(data.CONSUMABLES_SHOP)?.id))
+    return ['npc', out]
+  }
+
+  /** Va se placer près d'une entité de la carte puis interagit avec elle. */
+  function visitStep() {
+    const map = S.map()
+    const state = S.mapState()
+    const kinds = []
+    if (state.npcs.length) kinds.push('npc')
+    if (state.chests.some((chest) => !chest.opened)) kinds.push('chest')
+    if (state.resources.some((resource) => resource.charges > 0)) kinds.push('resource')
+    if ((map.levers ?? []).length) kinds.push('lever')
+    if (state.enemies.some((enemy) => enemy.alive)) kinds.push('enemy')
+    const portals = [state.exit, state.secretPortal, state.backPortal, state.campPortal].filter(Boolean)
+    if (portals.length) kinds.push('portal')
+    const kind = pick(kinds)
+    if (!kind) return ['visit', null]
+
+    if (kind === 'npc') {
+      const npc = pick(state.npcs)
+      placeNear(npc)
+      return npcStep(npc)
+    }
+    if (kind === 'chest') {
+      const chest = pick(state.chests.filter((entry) => !entry.opened))
+      placeNear(chest)
+      return ['openNearbyChest', S.call('openNearbyChest', roll(0.5) ? chest : null)]
+    }
+    if (kind === 'resource') {
+      const resource = pick(state.resources.filter((entry) => entry.charges > 0))
+      placeNear(resource)
+      const target = roll(0.5) ? resource : null
+      return roll(0.5)
+        ? ['harvestNearby', S.call('harvestNearby', target)]
+        : ['harvestNearbyAllCharges', S.call('harvestNearbyAllCharges', target)]
+    }
+    if (kind === 'lever') {
+      const lever = pick(map.levers)
+      placeNear(lever)
+      return ['activateLever', S.call('activateLever', lever.id)]
+    }
+    if (kind === 'enemy') {
+      const enemy = pick(state.enemies.filter((entry) => entry.alive))
+      placeNear(enemy)
+      return ['startCombat', S.call('startCombat', enemy)]
+    }
+    const portal = pick(portals)
+    S.setPos({ x: portal.x, y: portal.y })
+    return ['usePortalAtPosition', followPortal(S.call('usePortalAtPosition'))]
+  }
+
+  /** Ce que l'interface fait tourner sur un minuteur : ennemis et marchands errants. */
+  function worldTickStep() {
+    const state = S.mapState()
+    const enemy = pick(state.enemies.filter((entry) => entry.alive))
+    const out = []
+    if (enemy) {
+      const options = S.enemyMoveOptions(enemy)
+      const choice = pick(options)
+      out.push(options.length)
+      if (choice) {
+        S.moveEnemy(enemy, choice.nx, choice.ny)
+        const position = S.pos()
+        if (Math.abs(choice.nx - position.x) + Math.abs(choice.ny - position.y) === 1) {
+          out.push(S.call('startCombat', enemy))
+        }
+      }
+      out.push(S.isCellFree(enemy.x + 1, enemy.y), Boolean(S.enemyAt(enemy.x, enemy.y)))
+    }
+    if (!S.combat()) out.push(S.stepNpcs())
+    return ['worldTick', out]
+  }
+
+  function travelStep() {
+    const r = rng()
+    if (r < 0.45) {
+      const mapId = pick(data.MAP_ORDER)
+      return ['navigateToMap', S.call('navigateToMap', mapId)]
+    }
+    if (r < 0.6) {
+      const secret = pick(Object.keys(data.MAPS).filter((id) => data.MAPS[id].isSecret || data.MAPS[id].isSecretRoom))
+      return ['navigateToMap:secret', secret ? S.call('navigateToMap', secret) : null]
+    }
+    if (r < 0.7) return ['navigateToMap:return', S.call('navigateToMap', 'return')]
+    return ['enterHub', S.call('enterHub', roll(0.3) ? S.mapId() : null)]
+  }
+
+  function exploreStep() {
+    const r = rng()
+    if (r < 0.34) {
+      const [dx, dy] = pick(DIRS)
+      const result = S.call('attemptMove', dx, dy, { deferPortalTransition: roll(0.5) })
+      if (result?.portalPrompt && roll(0.7)) return ['attemptMove:portal', followPortal(S.call('usePortalAtPosition'))]
+      return ['attemptMove', followPortal(result)]
+    }
+    if (r < 0.44) return worldTickStep()
+    if (r < 0.62) return visitStep()
+    if (r < 0.72) return inventoryStep()
+    if (r < 0.77) return questStep()
+    if (r < 0.82) return passiveStep()
+    if (r < 0.88) return cheatStep()
+    if (r < 0.92) return travelStep()
+    if (r < 0.96) return readStep()
+    if (r < 0.985) return ['reload', S.reload()]
+    return ['appendLog', S.call('appendLog', `note ${int(1, 999)}`)]
+  }
+
+  function hubStep() {
+    const r = rng()
+    if (r < 0.45) return inventoryStep()
+    if (r < 0.55) return questStep()
+    if (r < 0.62) return passiveStep()
+    if (r < 0.7) return cheatStep()
+    if (r < 0.78) return readStep()
+    if (r < 0.82) return ['reload', S.reload()]
+    return ['startNextLevel', S.call('startNextLevel')]
+  }
+
+  function step() {
+    if (S.over()) return ['over', null]
+    if (S.levelUp() && roll(0.7)) return ['dismissLevelUpModal', S.call('dismissLevelUpModal')]
+    if (S.loot() && !S.combat() && roll(0.7)) return ['clearLoot', S.clearLoot()]
+    if (S.combat()) return combatStep()
+    if (S.phase() === 'hub') return hubStep()
+    return exploreStep()
+  }
+
+  return {
+    step() {
+      let action = 'error'
+      let result
+      try {
+        ;[action, result] = step()
+      } catch (error) {
+        result = `!${error?.message ?? error}`
+      }
+      return { action, result }
+    },
+  }
+}
