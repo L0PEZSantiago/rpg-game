@@ -55,6 +55,7 @@ import {
   availableQuestsForNpc,
   buyConsumable,
   buyWanderingItem,
+  campaignSummary,
   canCraft,
   craftItem,
   createRun,
@@ -106,6 +107,7 @@ import {
   resetPassiveTree,
   revealAround,
   recycleItem,
+  runProblems,
   sellItem,
   sellValueForItem,
   turnInQuest,
@@ -119,21 +121,40 @@ import {
   useConsumable,
 } from './game/engine'
 import {
-  clearSnapshot,
+  MAX_CAMPAIGNS,
+  campaignInfo,
+  deleteCampaign,
   exportRawDatabaseBase64,
+  flushDatabase,
+  importCampaign,
   initDatabase,
+  listCampaigns,
   listRunHistory,
-  loadSnapshot,
+  loadCampaign,
   logRun,
-  saveSnapshot,
+  onCampaignWritten,
+  saveCampaign,
 } from './game/db'
+import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import { toKey } from './game/utils'
 
 const loading = ref(true)
 const dbReady = ref(false)
 const dbError = ref('')
-const hasSave = ref(false)
-const saveTimestamp = ref('')
+/** Les campagnes enregistrées sur l'appareil (une par emplacement), la dernière jouée en premier. */
+const campaigns = ref([])
+/** L'emplacement de la campagne en cours, ou null à l'écran-titre. */
+const currentCampaignId = ref(null)
+/** Un avertissement à montrer à l'écran-titre (campagne illisible, appareil plein). */
+const titleNotice = ref('')
+/** Export ou import d'une campagne en cours à l'écran-titre. */
+const transfer = reactive({ message: '', error: '', exportText: '', preview: null })
+/** La campagne lue dans un fichier, en attente de confirmation : { id, run, saveCount }. */
+let pendingImport = null
+let exportFileName = ''
+let transferTicket = 0
+/** L'application Android ne sait pas télécharger un fichier : il y reste le code à copier. */
+const canDownloadFiles = !window.Capacitor?.isNativePlatform?.()
 const runHistory = ref([])
 const run = ref(null)
 /**
@@ -3141,11 +3162,67 @@ function refreshHistory() {
   runHistory.value = listRunHistory(8)
 }
 
-function updateSaveState() {
-  const loaded = loadSnapshot()
-  hasSave.value = Boolean(loaded)
-  saveTimestamp.value = loaded?.updatedAt ?? ''
+function refreshCampaigns() {
+  campaigns.value = dbReady.value ? listCampaigns() : []
 }
+
+function formatPlayTime(ms) {
+  const minutes = Math.floor((Number(ms) || 0) / 60000)
+  if (minutes < 1) return ''
+  if (minutes < 60) return `${minutes} min`
+  return `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')}`
+}
+
+/** Ce que l'écran-titre montre d'une campagne, à partir de son résumé (campaignSummary). */
+function campaignCard(summary, { id = null, savedAt = null } = {}) {
+  return {
+    id,
+    title: summary?.title || 'Campagne',
+    players: (summary?.players ?? []).map((player) => ({ ...player, className: classDisplayName(player.classId) })),
+    difficultyLabel: summary?.difficultyLabel ?? '',
+    where: summary?.atCamp ? 'Au campement' : (summary?.mapName ?? ''),
+    playTime: formatPlayTime(summary?.playTimeMs),
+    savedAt,
+    isTutorial: Boolean(summary?.isTutorial),
+    ended: summary?.ended ?? null,
+  }
+}
+
+const campaignCards = computed(() =>
+  campaigns.value.map((entry) => campaignCard(entry.summary, { id: entry.id, savedAt: entry.updatedAt })),
+)
+/** Le tutoriel a son propre emplacement, qui ne compte pas. */
+const campaignSlotsFull = computed(() => campaigns.value.filter((entry) => !entry.summary?.isTutorial).length >= MAX_CAMPAIGNS)
+
+const STORAGE_FULL_NOTICE =
+  'La mémoire de l’appareil est pleine : la dernière partie n’a pas pu être enregistrée. Exporte-la depuis « Campagnes », puis efface une campagne.'
+let storageWarnedAt = 0
+
+/** Appelé après chaque écriture d'une campagne sur l'appareil : réussie ou refusée. */
+function noteStorage(stored) {
+  if (stored) {
+    if (titleNotice.value === STORAGE_FULL_NOTICE) titleNotice.value = ''
+    return
+  }
+  titleNotice.value = STORAGE_FULL_NOTICE
+  if (run.value && Date.now() - storageWarnedAt > 60000) {
+    storageWarnedAt = Date.now()
+    setInfo('Mémoire de l’appareil pleine : la partie n’est plus enregistrée.')
+  }
+}
+
+// retour à l'écran-titre, d'où qu'il vienne : plus de campagne en cours, la liste est relue
+watch(
+  () => run.value,
+  (current) => {
+    if (!current) {
+      currentCampaignId.value = null
+      flushDatabase()
+      refreshCampaigns()
+    }
+  },
+  { flush: 'sync' },
+)
 
 function closeMetaModals() {
   inventoryModalOpen.value = false
@@ -3179,17 +3256,21 @@ function persistRun() {
         : run.value.hardcoreDeath
           ? 'Mort definitive.'
           : 'Run terminee.',
+      party: run.value.playerOrder.map((id) => {
+        const { name, classId, level } = run.value.players[id]
+        return { name, classId, level }
+      }),
     })
     run.value.metadata.loggedInHistory = true
   }
 
+  currentCampaignId.value ??= newCampaignId()
   if (run.value.hardcoreDeath) {
-    clearSnapshot()
-    hasSave.value = false
+    // la mort définitive n'efface que cette campagne
+    deleteCampaign(currentCampaignId.value)
   } else {
-    saveSnapshot(run.value)
-    hasSave.value = true
-    saveTimestamp.value = new Date().toISOString()
+    // en mémoire tout de suite ; l'écriture sur l'appareil suit de peu (noteStorage en est averti)
+    saveCampaign(currentCampaignId.value, run.value)
   }
 
   refreshHistory()
@@ -3286,11 +3367,15 @@ function showLocationToast(mapName) {
 }
 
 function startNewGame() {
+  if (campaignSlotsFull.value) {
+    return
+  }
   run.value = createRun({
     name: creation.name,
     classId: creation.classId,
     difficulty: creation.difficulty,
   })
+  currentCampaignId.value = newCampaignId()
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
@@ -3554,11 +3639,15 @@ watch(
 )
 
 function startTutorial() {
+  for (const entry of campaigns.value) {
+    if (entry.summary?.isTutorial) deleteCampaign(entry.id)
+  }
   run.value = createRun({
     name: creation.name,
     classId: creation.classId,
     difficulty: creation.difficulty,
   })
+  currentCampaignId.value = newCampaignId()
   const tutMap = MAPS[TUTORIAL_MAP_ID]
   if (tutMap) {
     hero.value.mapId = TUTORIAL_MAP_ID
@@ -3591,9 +3680,16 @@ function startTutorial() {
 }
 
 function startGameFromTutorial() {
+  if (campaignSlotsFull.value) {
+    returnToMenuFromTutorial()
+    return
+  }
   const { name, classId } = hero.value
   const { difficulty } = run.value.metadata
+  // le tutoriel est fini : son emplacement disparaît, la vraie campagne prend le sien
+  if (currentCampaignId.value) deleteCampaign(currentCampaignId.value)
   run.value = createRun({ name, classId, difficulty })
+  currentCampaignId.value = newCampaignId()
   tutorialEndModal.value = false
   syncMapPlayerToRun()
   npcOpen.value = false
@@ -3782,25 +3878,37 @@ function handleAddSocket() {
 
 function returnToMenuFromTutorial() {
   tutorialEndModal.value = false
-  clearSnapshot()
+  if (currentCampaignId.value) deleteCampaign(currentCampaignId.value)
   run.value = null
   stopMapPlayerMotion()
   npcOpen.value = false
   closeMetaModals()
 }
 
-function continueSavedGame() {
-  const loaded = loadSnapshot()
-  if (!loaded?.snapshot) {
-    setInfo('Aucune sauvegarde disponible.')
+/** Reprend la campagne de l'emplacement donné ou, sans précision, la dernière jouée. */
+function continueSavedGame(campaignId = null) {
+  const id = typeof campaignId === 'string' ? campaignId : campaigns.value[0]?.id
+  const loaded = id ? loadCampaign(id) : null
+  if (!loaded) {
+    titleNotice.value = 'Aucune campagne à reprendre.'
     return
   }
-  const loadedRun = hydrateRun(loaded.snapshot)
+  let loadedRun = null
+  let unreadable = false
+  try {
+    loadedRun = hydrateRun(loaded.snapshot)
+  } catch {
+    unreadable = true
+  }
   if (!loadedRun) {
-    setInfo('Sauvegarde illisible : elle vient d’une version plus récente du jeu.')
+    titleNotice.value = unreadable
+      ? 'Cette campagne est abîmée : impossible de la reprendre.'
+      : 'Campagne illisible : elle vient d’une version plus récente du jeu.'
     return
   }
+  titleNotice.value = ''
   run.value = loadedRun
+  currentCampaignId.value = id
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
@@ -3812,8 +3920,9 @@ function continueSavedGame() {
   setInfo('Sauvegarde chargee.')
 }
 
+/** Abandonne la campagne en cours : son emplacement est effacé, les autres ne bougent pas. */
 function abandonAndDeleteSave() {
-  clearSnapshot()
+  if (currentCampaignId.value) deleteCampaign(currentCampaignId.value)
   run.value = null
   stopMapPlayerMotion()
   npcOpen.value = false
@@ -3822,8 +3931,134 @@ function abandonAndDeleteSave() {
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
   closeMetaModals()
-  updateSaveState()
-  setInfo('Sauvegarde supprimee.')
+}
+
+/* ── Écran-titre : effacer, exporter, importer une campagne ── */
+
+function resetTransfer() {
+  transferTicket += 1
+  pendingImport = null
+  exportFileName = ''
+  transfer.message = ''
+  transfer.error = ''
+  transfer.exportText = ''
+  transfer.preview = null
+}
+
+function deleteSavedCampaign(campaignId) {
+  deleteCampaign(campaignId)
+  refreshCampaigns()
+}
+
+/** Prépare le texte à partager pour la campagne de cet emplacement. */
+async function openCampaignExport(campaignId) {
+  resetTransfer()
+  const ticket = transferTicket
+  const loaded = loadCampaign(campaignId)
+  if (!loaded) {
+    transfer.error = 'Campagne introuvable.'
+    return
+  }
+  try {
+    const text = await encodeCampaignFile({ campaignId, saveCount: loaded.saveCount, snapshot: loaded.snapshot })
+    if (ticket !== transferTicket) return
+    exportFileName = campaignFileName(campaigns.value.find((entry) => entry.id === campaignId)?.summary?.title)
+    transfer.exportText = text
+  } catch {
+    if (ticket === transferTicket) transfer.error = 'Impossible de préparer cette campagne pour l’export.'
+  }
+}
+
+async function copyCampaignExport() {
+  if (!transfer.exportText) return
+  transfer.error = ''
+  try {
+    await navigator.clipboard.writeText(transfer.exportText)
+    transfer.message = 'Code copié. Colle-le dans un message ou une note pour le transmettre.'
+  } catch {
+    transfer.message = ''
+    transfer.error = 'Copie impossible ici : touche le code pour le sélectionner, puis copie-le à la main.'
+  }
+}
+
+function downloadCampaignExport() {
+  if (!transfer.exportText) return
+  const url = URL.createObjectURL(new Blob([transfer.exportText], { type: 'text/plain;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = exportFileName || campaignFileName('')
+  document.body.append(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 2000)
+  transfer.error = ''
+  transfer.message = `Téléchargement de « ${link.download} » lancé.`
+}
+
+/**
+ * Lit une campagne reçue (fichier ou code collé) et en montre l'aperçu. Rien n'est rangé tant
+ * que le joueur n'a pas confirmé. Ce texte vient de l'extérieur : il est contrôlé avant tout.
+ */
+async function readCampaignImport(text) {
+  resetTransfer()
+  const ticket = transferTicket
+  const file = await decodeCampaignFile(text)
+  if (ticket !== transferTicket) return
+  if (!file.ok) {
+    transfer.error = file.reason
+    return
+  }
+  let imported = null
+  let unreadable = false
+  try {
+    imported = hydrateRun(file.snapshot)
+  } catch {
+    unreadable = true
+  }
+  if (!imported) {
+    transfer.error = unreadable
+      ? 'Le fichier est abîmé : la campagne qu’il contient est illisible.'
+      : 'Cette campagne vient d’une version plus récente du jeu. Mets le jeu à jour pour l’importer.'
+    return
+  }
+  const problems = runProblems(imported)
+  if (problems.length) {
+    transfer.error = `Le fichier est abîmé (${problems[0]}) : import refusé.`
+    return
+  }
+  if (imported.metadata.isTutorial) {
+    transfer.error = 'Ce fichier contient un tutoriel, pas une campagne.'
+    return
+  }
+  const local = campaignInfo(file.campaignId)
+  if (!local && campaignSlotsFull.value) {
+    transfer.error = `Les ${MAX_CAMPAIGNS} emplacements sont pris. Efface une campagne avant d’importer celle-ci.`
+    return
+  }
+  pendingImport = { id: file.campaignId, run: imported, saveCount: file.saveCount }
+  transfer.preview = {
+    campaign: campaignCard(campaignSummary(imported)),
+    exportedAt: file.exportedAt,
+    replaces: local
+      ? {
+          campaign: campaignCard(local.summary, { id: file.campaignId, savedAt: local.updatedAt }),
+          localIsAhead: local.saveCount > file.saveCount,
+        }
+      : null,
+  }
+}
+
+function confirmCampaignImport() {
+  if (!pendingImport) return
+  const stored = importCampaign(pendingImport)
+  if (!stored) {
+    transfer.error = 'Pas assez de place sur l’appareil pour cette campagne. Efface une campagne, puis réessaie.'
+    return
+  }
+  const title = transfer.preview?.campaign.title ?? 'Campagne'
+  resetTransfer()
+  transfer.message = `« ${title} » est importée. Tu peux la reprendre.`
+  refreshCampaigns()
 }
 
 function portalModalFromPrompt(prompt) {
@@ -5663,7 +5898,8 @@ onMounted(async () => {
   try {
     await initDatabase()
     dbReady.value = true
-    updateSaveState()
+    onCampaignWritten(noteStorage)
+    refreshCampaigns()
     refreshHistory()
   } catch (error) {
     dbError.value = `Erreur SQLite: ${error instanceof Error ? error.message : String(error)}`
@@ -5730,16 +5966,25 @@ onBeforeUnmount(() => {
       :class-sprite="selectedClassSprite"
       :sprite-style="animatedSpriteStripStyle"
       :class-label="classDisplayName"
-      :has-save="hasSave"
-      :save-timestamp="saveTimestamp"
+      :campaigns="campaignCards"
+      :max-campaigns="MAX_CAMPAIGNS"
+      :slots-full="campaignSlotsFull"
+      :transfer="transfer"
+      :can-download="canDownloadFiles"
       :run-history="runHistory"
-      :db-error="dbError"
+      :db-error="dbError || titleNotice"
       :export-message="exportMessage"
       @start="startNewGame"
       @continue="continueSavedGame"
-      @erase="abandonAndDeleteSave"
       @tutorial="startTutorial"
       @export="exportSqliteBase64"
+      @delete-campaign="deleteSavedCampaign"
+      @export-open="openCampaignExport"
+      @export-copy="copyCampaignExport"
+      @export-file="downloadCampaignExport"
+      @import-read="readCampaignImport"
+      @import-confirm="confirmCampaignImport"
+      @import-cancel="resetTransfer"
     />
 
     <HubScreen
@@ -6605,10 +6850,19 @@ onBeforeUnmount(() => {
     <!-- Tutorial end modal (shows when completing the tutorial) -->
     <div v-if="tutorialEndModal" class="overlay-meta" @click.self="tutorialEndModal = false">
       <article class="meta-modal rpg-win portal-confirm-modal" @click.stop>
-        <WinFrame title="Tutoriel terminé !" :icon="GLYPHS.check" tone="good" sub="Bravo ! Tu maîtrises les bases. Que veux-tu faire maintenant ?" :closable="false" center>
+        <WinFrame
+          title="Tutoriel terminé !"
+          :icon="GLYPHS.check"
+          tone="good"
+          :sub="campaignSlotsFull
+            ? `Bravo ! Tu maîtrises les bases. Tes ${MAX_CAMPAIGNS} emplacements de campagne sont pris : efface-en une depuis le menu pour lancer une nouvelle partie.`
+            : 'Bravo ! Tu maîtrises les bases. Que veux-tu faire maintenant ?'"
+          :closable="false"
+          center
+        >
           <template #actions>
             <RpgButton variant="slate" @click="returnToMenuFromTutorial">Menu principal</RpgButton>
-            <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="startGameFromTutorial">Lancer la partie</RpgButton>
+            <RpgButton variant="gold" icon="/assets/Icons/sword.png" :disabled="campaignSlotsFull" @click="startGameFromTutorial">Lancer la partie</RpgButton>
           </template>
         </WinFrame>
       </article>

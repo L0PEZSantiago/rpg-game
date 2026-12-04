@@ -2,7 +2,8 @@
  * Charge un module du jeu hors navigateur, via le chargeur SSR de Vite
  * (imports sans extension, JSON, alias : exactement comme dans l'application).
  *
- *   const { engine, data, close } = await loadGame()
+ *   const { engine, data, load, close } = await loadGame()
+ *   const files = await load('/src/game/campaignFile.js')   // tout autre module du jeu
  *   …
  *   await close()
  */
@@ -22,5 +23,5 @@ export async function loadGame({ enginePath = '/src/game/engine.js' } = {}) {
   })
   const engine = await server.ssrLoadModule(enginePath)
   const data = await server.ssrLoadModule('/src/game/data/index.js')
-  return { engine, data, close: () => server.close() }
+  return { engine, data, load: (path) => server.ssrLoadModule(path), close: () => server.close() }
 }

@@ -1,11 +1,12 @@
 <script setup>
 /**
- * Écran-titre : création du héros, reprise de sauvegarde, tutoriel.
+ * Écran-titre : création du héros, campagnes enregistrées (reprise, export, import), tutoriel.
  * Purement présentatif — toute la logique de partie reste dans App.vue,
  * qui reçoit les intentions via les événements émis.
  */
-import { computed, ref } from 'vue'
-import { RpgButton, RpgIconButton, RpgModal, RpgPanel, RpgSelect } from '../components'
+import { computed, ref, watch } from 'vue'
+import { CampaignCard, RpgButton, RpgIconButton, RpgModal, RpgPanel, RpgSelect } from '../components'
+import { trimmedIcon } from '../icons/trimIcon'
 
 const heroName = defineModel('name', { type: String, required: true })
 const classId = defineModel('classId', { type: String, required: true })
@@ -21,13 +22,39 @@ const props = defineProps({
   /** (source, frames, pace) => style CSS animant la planche de sprites. */
   spriteStyle: { type: Function, required: true },
   classLabel: { type: Function, required: true },
-  hasSave: { type: Boolean, default: false },
-  saveTimestamp: { type: String, default: '' },
+  /**
+   * Campagnes enregistrées sur l'appareil, la dernière jouée en premier :
+   * { id, title, players, difficultyLabel, where, playTime, savedAt, isTutorial, ended }.
+   */
+  campaigns: { type: Array, default: () => [] },
+  maxCampaigns: { type: Number, default: 6 },
+  /** Vrai quand tous les emplacements sont pris : « Jouer » ouvre alors la liste des campagnes. */
+  slotsFull: { type: Boolean, default: false },
+  /**
+   * Export ou import en cours : { message, error, exportText, preview }.
+   * `preview` décrit la campagne lue dans un fichier, avant confirmation :
+   * { campaign, exportedAt, replaces: null | { campaign, localIsAhead } }.
+   */
+  transfer: { type: Object, default: () => ({}) },
+  /** Faux là où télécharger un fichier n'est pas possible (application Android) : il reste le code à copier. */
+  canDownload: { type: Boolean, default: true },
   runHistory: { type: Array, default: () => [] },
   dbError: { type: String, default: '' },
   exportMessage: { type: String, default: '' },
 })
-const emit = defineEmits(['start', 'continue', 'erase', 'tutorial', 'export'])
+const emit = defineEmits([
+  'start',
+  'continue',
+  'tutorial',
+  'export',
+  'delete-campaign',
+  'export-open',
+  'export-copy',
+  'export-file',
+  'import-read',
+  'import-confirm',
+  'import-cancel',
+])
 
 const ICON = '/assets/Icons'
 const DIFFICULTY_META = {
@@ -56,36 +83,122 @@ const history = computed(() =>
     ...entry,
     meta: RESULT_META[entry.result] ?? { icon: `${ICON}/ui/scroll.png`, label: entry.result },
     difficultyLabel: props.difficulties.find((d) => d.id === entry.difficulty)?.label ?? entry.difficulty,
+    // une campagne à plusieurs se raconte avec tous ses personnages
+    who: entry.party?.length > 1 ? entry.party.map((member) => props.classLabel(member.classId)).join(', ') : props.classLabel(entry.classId),
   })),
 )
 
-const saveLabel = computed(() => {
-  const date = new Date(props.saveTimestamp)
-  if (!props.saveTimestamp || Number.isNaN(date.getTime())) return props.saveTimestamp
+/** Icône recadrée sur son dessin : lisible même petite, dans un bouton. */
+const icon = (name) => trimmedIcon(`${ICON}/${name}`)
+
+function dateLabel(iso) {
+  const date = new Date(iso)
+  if (!iso || Number.isNaN(date.getTime())) return ''
   return date.toLocaleString('fr-FR', { dateStyle: 'medium', timeStyle: 'short' })
-})
+}
 
 const loreOpen = ref(false)
 const historyOpen = ref(false)
-/** Action destructrice en attente de confirmation : 'start' | 'tutorial' | 'erase' | null */
-const pending = ref(null)
 
-const CONFIRM = {
-  start: { title: 'Nouvelle campagne', action: 'Lancer', icon: `${ICON}/sword.png` },
-  tutorial: { title: 'Tutoriel', action: 'Lancer', icon: `${ICON}/ui/book_green.png` },
-  erase: { title: 'Effacer', action: 'Effacer', icon: `${ICON}/ui/skull_red.png` },
+/* ── Campagnes enregistrées ── */
+const latest = computed(() => props.campaigns[0] ?? null)
+const usedSlots = computed(() => props.campaigns.filter((entry) => !entry.isTutorial).length)
+
+const campaignsOpen = ref(false)
+/** Ce que montre la fenêtre des campagnes : 'list' | 'delete' | 'export' | 'import' */
+const view = ref('list')
+/** La campagne visée par l'effacement ou l'export. */
+const selected = ref(null)
+/** Vrai quand la fenêtre s'est ouverte parce qu'il n'y a plus d'emplacement libre. */
+const fullNotice = ref(false)
+const importText = ref('')
+const fileError = ref('')
+const fileInput = ref(null)
+
+const VIEW_TITLE = {
+  list: 'Campagnes',
+  delete: 'Effacer',
+  export: 'Exporter',
+  import: 'Importer',
+}
+const preview = computed(() => props.transfer.preview ?? null)
+
+function requestStart() {
+  if (props.slotsFull) openCampaigns(true)
+  else emit('start')
 }
 
-function request(action) {
-  if (props.hasSave) pending.value = action
-  else emit(action)
+function openCampaigns(full = false) {
+  emit('import-cancel')
+  view.value = 'list'
+  selected.value = null
+  fullNotice.value = full
+  campaignsOpen.value = true
 }
 
-function confirmPending() {
-  const action = pending.value
-  pending.value = null
-  if (action) emit(action)
+function backToList() {
+  // efface l'export préparé, l'aperçu d'import et leurs messages
+  emit('import-cancel')
+  view.value = 'list'
+  selected.value = null
 }
+
+function closeCampaigns() {
+  backToList()
+  campaignsOpen.value = false
+}
+
+function resume(campaign) {
+  campaignsOpen.value = false
+  emit('continue', campaign.id)
+}
+
+function askDelete(campaign) {
+  selected.value = campaign
+  view.value = 'delete'
+}
+
+function confirmDelete() {
+  emit('delete-campaign', selected.value.id)
+  backToList()
+}
+
+function openExport(campaign) {
+  selected.value = campaign
+  view.value = 'export'
+  emit('export-open', campaign.id)
+}
+
+function openImport() {
+  emit('import-cancel')
+  importText.value = ''
+  fileError.value = ''
+  view.value = 'import'
+}
+
+async function onFilePicked(event) {
+  const file = event.target.files?.[0]
+  event.target.value = ''
+  if (!file) return
+  fileError.value = ''
+  if (file.size > 8 * 1024 * 1024) {
+    fileError.value = 'Ce fichier est trop gros pour être une campagne.'
+    return
+  }
+  try {
+    emit('import-read', await file.text())
+  } catch {
+    fileError.value = 'Impossible de lire ce fichier.'
+  }
+}
+
+// l'import confirmé (ou annulé) fait disparaître l'aperçu : retour à la liste
+watch(preview, (now, before) => {
+  if (before && !now && view.value === 'import') {
+    importText.value = ''
+    view.value = 'list'
+  }
+})
 </script>
 
 <template>
@@ -152,15 +265,19 @@ function confirmPending() {
         </p>
 
         <div class="title-actions">
-          <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" @click="request('start')">
+          <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" @click="requestStart">
             Jouer
           </RpgButton>
-          <RpgButton block :icon="`${ICON}/ui/key.png`" :disabled="!hasSave" @click="emit('continue')">
+          <RpgButton block :icon="`${ICON}/ui/key.png`" :disabled="!latest" @click="emit('continue')">
             Continuer
           </RpgButton>
-          <p v-if="saveTimestamp" class="title-actions__save">Sauvegarde du {{ saveLabel }}</p>
+          <p v-if="latest" class="title-actions__save">{{ latest.title }} · {{ dateLabel(latest.savedAt) }}</p>
+          <RpgButton block variant="slate" :icon="icon('firecamp.png')" class="title-actions__campaigns" @click="openCampaigns()">
+            Campagnes
+            <span class="title-actions__count">{{ usedSlots }} / {{ maxCampaigns }}</span>
+          </RpgButton>
           <div class="title-actions__row">
-            <RpgIconButton :icon="`${ICON}/ui/book_green.png`" label="Tutoriel" tip-side="top" @click="request('tutorial')" />
+            <RpgIconButton :icon="`${ICON}/ui/book_green.png`" label="Tutoriel" tip-side="top" @click="emit('tutorial')" />
             <RpgIconButton :icon="`${ICON}/ui/book.png`" label="Légende du Voile" tip-side="top" @click="loreOpen = true" />
             <RpgIconButton
               :icon="`${ICON}/ui/scroll.png`"
@@ -168,13 +285,6 @@ function confirmPending() {
               tip-side="top"
               :badge="runHistory.length"
               @click="historyOpen = true"
-            />
-            <RpgIconButton
-              :icon="`${ICON}/ui/skull_red.png`"
-              label="Effacer la sauvegarde"
-              tip-side="top"
-              :disabled="!hasSave"
-              @click="request('erase')"
             />
           </div>
         </div>
@@ -192,8 +302,8 @@ function confirmPending() {
         <li v-for="entry in history" :key="`${entry.createdAt}-${entry.result}`" class="title-history__row">
           <img class="title-history__icon" :src="entry.meta.icon" :alt="entry.meta.label" :title="entry.meta.label" />
           <span class="title-history__main">
-            <strong>{{ classLabel(entry.classId) }}</strong>
-            <small>{{ entry.createdAt }}</small>
+            <strong>{{ entry.who }}</strong>
+            <small>{{ dateLabel(entry.createdAt) || entry.createdAt }}</small>
           </span>
           <span class="rpg-chip">Niv. {{ entry.level }}</span>
           <span class="rpg-chip">{{ entry.difficultyLabel }}</span>
@@ -211,17 +321,128 @@ function confirmPending() {
       </template>
     </RpgModal>
 
-    <!-- Confirmation d'une action qui écrase la sauvegarde -->
-    <RpgModal :open="pending != null" :title="CONFIRM[pending]?.title ?? ''" width="440px" @close="pending = null">
-      <p class="title-confirm">
-        <img :src="`${ICON}/ui/skull_red.png`" alt="" />
-        <span>La sauvegarde en cours sera <strong>effacée</strong>. Cette action est irréversible.</span>
-      </p>
+    <!-- Campagnes enregistrées : reprise, export, import, effacement -->
+    <RpgModal :open="campaignsOpen" :title="VIEW_TITLE[view]" width="820px" @close="closeCampaigns">
+      <div class="title-camps" :data-view="view">
+        <template v-if="view === 'list'">
+          <p v-if="fullNotice" class="title-camps__note title-camps__note--warn" role="alert">
+            <img :src="`${ICON}/ui/skull_red.png`" alt="" />
+            <span>Les {{ maxCampaigns }} emplacements sont pris. Efface une campagne (exporte-la d’abord pour la garder) avant d’en commencer une nouvelle.</span>
+          </p>
+          <ul v-if="campaigns.length" class="title-camps__list">
+            <li v-for="campaign in campaigns" :key="campaign.id">
+              <CampaignCard :campaign="campaign" :date-label="`Jouée le ${dateLabel(campaign.savedAt)}`">
+                <RpgButton size="sm" variant="gold" :icon="icon('ui/key.png')" @click="resume(campaign)">Reprendre</RpgButton>
+                <RpgButton v-if="!campaign.isTutorial" size="sm" variant="slate" :icon="icon('ui/scroll.png')" @click="openExport(campaign)">
+                  Exporter
+                </RpgButton>
+                <RpgButton size="sm" variant="red" :icon="icon('ui/skull_red.png')" @click="askDelete(campaign)">Effacer</RpgButton>
+              </CampaignCard>
+            </li>
+          </ul>
+          <p v-else class="title-history__empty">
+            <img :src="`${ICON}/ui/candle.png`" alt="" />
+            Aucune campagne enregistrée sur cet appareil.
+          </p>
+          <p v-if="transfer.message" class="title-camps__status" role="status">{{ transfer.message }}</p>
+        </template>
+
+        <template v-else-if="view === 'delete' && selected">
+          <CampaignCard :campaign="selected" :date-label="`Jouée le ${dateLabel(selected.savedAt)}`" />
+          <p class="title-camps__note title-camps__note--warn">
+            <img :src="`${ICON}/ui/skull_red.png`" alt="" />
+            <span>Cette campagne sera <strong>effacée</strong> de cet appareil. C’est irréversible : exporte-la d’abord si tu veux la garder.</span>
+          </p>
+        </template>
+
+        <template v-else-if="view === 'export' && selected">
+          <CampaignCard :campaign="selected" :date-label="`Jouée le ${dateLabel(selected.savedAt)}`" />
+          <p class="title-camps__note">
+            <img :src="`${ICON}/ui/scroll.png`" alt="" />
+            <span>
+              Donne {{ canDownload ? 'ce fichier ou ce code' : 'ce code' }} à la personne qui continuera la campagne sur un autre appareil.
+              Elle l’ajoute depuis «&nbsp;Campagnes&nbsp;», puis «&nbsp;Importer&nbsp;».
+            </span>
+          </p>
+          <label class="rpg-field">
+            <span class="rpg-label">Code de la campagne</span>
+            <textarea class="rpg-input title-camps__code" readonly rows="4" :value="transfer.exportText" @focus="$event.target.select()"></textarea>
+          </label>
+          <p v-if="transfer.message" class="title-camps__status" role="status">{{ transfer.message }}</p>
+          <p v-if="transfer.error" class="title-camps__status title-camps__status--bad" role="alert">{{ transfer.error }}</p>
+        </template>
+
+        <template v-else-if="view === 'import'">
+          <template v-if="preview">
+            <div class="rpg-field">
+              <span class="rpg-label">Dans le fichier</span>
+              <CampaignCard :campaign="preview.campaign" :date-label="preview.exportedAt ? `Exportée le ${dateLabel(preview.exportedAt)}` : ''" />
+            </div>
+            <template v-if="preview.replaces">
+              <p class="title-camps__note" :class="{ 'title-camps__note--warn': preview.replaces.localIsAhead }">
+                <img :src="`${ICON}/ui/${preview.replaces.localIsAhead ? 'skull_red' : 'scroll'}.png`" alt="" />
+                <span v-if="preview.replaces.localIsAhead">
+                  Cette campagne existe déjà ici, et <strong>ta version est plus avancée</strong> que celle du fichier.
+                  L’importer la remplacera : tu perdras ce que tu as joué depuis.
+                </span>
+                <span v-else>Cette campagne existe déjà sur cet appareil. Celle du fichier la remplacera.</span>
+              </p>
+              <div class="rpg-field">
+                <span class="rpg-label">Sur cet appareil</span>
+                <CampaignCard :campaign="preview.replaces.campaign" :date-label="`Jouée le ${dateLabel(preview.replaces.campaign.savedAt)}`" />
+              </div>
+            </template>
+            <p v-else class="title-camps__note">
+              <img :src="`${ICON}/ui/scroll.png`" alt="" />
+              <span>Elle sera ajoutée à tes campagnes. Rien d’autre n’est modifié.</span>
+            </p>
+          </template>
+          <template v-else>
+            <p class="title-camps__note">
+              <img :src="`${ICON}/ui/scroll.png`" alt="" />
+              <span>Choisis le fichier de campagne qu’on t’a donné, ou colle son code ci-dessous.</span>
+            </p>
+            <input ref="fileInput" class="title-camps__file" type="file" accept=".txt,.json,text/plain,application/json" @change="onFilePicked" />
+            <RpgButton block variant="slate" :icon="icon('ui/book.png')" @click="fileInput?.click()">Choisir un fichier</RpgButton>
+            <label class="rpg-field">
+              <span class="rpg-label">Ou coller le code</span>
+              <textarea v-model="importText" class="rpg-input title-camps__code" rows="4" placeholder="CVB1:…" spellcheck="false" autocomplete="off"></textarea>
+            </label>
+          </template>
+          <p v-if="fileError || transfer.error" class="title-camps__status title-camps__status--bad" role="alert">{{ fileError || transfer.error }}</p>
+        </template>
+      </div>
+
       <template #actions>
-        <RpgButton variant="slate" @click="pending = null">Annuler</RpgButton>
-        <RpgButton variant="red" :icon="CONFIRM[pending]?.icon" @click="confirmPending">
-          {{ CONFIRM[pending]?.action }}
-        </RpgButton>
+        <template v-if="view === 'list'">
+          <span class="title-camps__count">{{ usedSlots }} / {{ maxCampaigns }} emplacements</span>
+          <RpgButton variant="slate" :icon="icon('ui/book.png')" @click="openImport">Importer une campagne</RpgButton>
+        </template>
+        <template v-else-if="view === 'delete'">
+          <RpgButton variant="slate" @click="backToList">Annuler</RpgButton>
+          <RpgButton variant="red" :icon="icon('ui/skull_red.png')" @click="confirmDelete">Effacer</RpgButton>
+        </template>
+        <template v-else-if="view === 'export'">
+          <RpgButton variant="slate" @click="backToList">Retour</RpgButton>
+          <RpgButton :variant="canDownload ? 'slate' : 'gold'" :icon="icon('ui/scroll.png')" :disabled="!transfer.exportText" @click="emit('export-copy')">
+            Copier le code
+          </RpgButton>
+          <RpgButton v-if="canDownload" variant="gold" :icon="icon('ui/book.png')" :disabled="!transfer.exportText" @click="emit('export-file')">
+            Télécharger le fichier
+          </RpgButton>
+        </template>
+        <template v-else-if="preview">
+          <RpgButton variant="slate" @click="backToList">Annuler</RpgButton>
+          <RpgButton :variant="preview.replaces?.localIsAhead ? 'red' : 'gold'" :icon="icon('ui/key.png')" @click="emit('import-confirm')">
+            {{ preview.replaces ? 'Remplacer' : 'Importer' }}
+          </RpgButton>
+        </template>
+        <template v-else>
+          <RpgButton variant="slate" @click="backToList">Retour</RpgButton>
+          <RpgButton variant="gold" :icon="icon('ui/key.png')" :disabled="!importText.trim()" @click="emit('import-read', importText)">
+            Lire le code
+          </RpgButton>
+        </template>
       </template>
     </RpgModal>
   </section>
@@ -477,7 +698,14 @@ function confirmPending() {
 .title-actions__save {
   margin: -4px 0 0;
   font-size: 0.86rem;
-  color: var(--text-faint);
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+
+.title-actions__count {
+  margin-left: auto;
+  font: 600 0.86rem/1 var(--font-ui);
+  opacity: 0.85;
 }
 
 .title-actions__row {
@@ -534,19 +762,87 @@ function confirmPending() {
   color: var(--text-faint);
 }
 
-.title-history__empty,
-.title-confirm {
+.title-history__empty {
   display: flex;
   align-items: center;
   gap: 12px;
   margin: 0;
 }
 
-.title-history__empty img,
-.title-confirm img {
+.title-history__empty img {
   flex: none;
   width: 40px;
   height: 40px;
+}
+
+/* ── Fenêtre des campagnes ── */
+.title-camps {
+  display: grid;
+  gap: calc(var(--px-ui) * 6);
+}
+
+.title-camps__list {
+  display: grid;
+  gap: calc(var(--px-ui) * 4);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.title-camps__note {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin: 0;
+  line-height: 1.4;
+}
+
+.title-camps__note img {
+  flex: none;
+  width: 36px;
+  height: 36px;
+}
+
+.title-camps__note--warn {
+  padding: 8px 10px;
+  background: rgba(74, 16, 12, 0.6);
+  box-shadow: inset 0 0 0 var(--px-ui) #a8472f;
+}
+
+.title-camps__note--warn strong {
+  color: #ffb39c;
+}
+
+/* sur le bois sombre de la fenêtre, l'étiquette de champ s'éclaircit */
+.title-camps .rpg-label {
+  color: var(--text-dim);
+}
+
+.title-camps__code.title-camps__code {
+  min-height: 6.5rem;
+  resize: vertical;
+  font: 500 0.86rem/1.35 ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  word-break: break-all;
+}
+
+.title-camps__file {
+  display: none;
+}
+
+.title-camps__status {
+  margin: 0;
+  color: #b9e6a0;
+}
+
+.title-camps__status--bad {
+  color: #ffb39c;
+}
+
+.title-camps__count {
+  margin-right: auto;
+  align-self: center;
+  color: var(--text-dim);
+  font-size: 0.9rem;
 }
 
 .title-history__msg {
@@ -554,10 +850,6 @@ function confirmPending() {
   align-self: center;
   font-size: 0.9rem;
   color: var(--text-dim);
-}
-
-.title-confirm strong {
-  color: #ff9a80;
 }
 
 /* ── Mobile ── */

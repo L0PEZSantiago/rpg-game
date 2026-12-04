@@ -1318,6 +1318,27 @@ function migrateLegacySnapshot(run) {
   }
 }
 
+/** Les cartes écrites dans le jeu : une sauvegarde ne peut pas les redéfinir. */
+const STATIC_MAP_IDS = new Set(Object.keys(MAPS))
+/** La forme des identifiants que le jeu donne aux cartes qu'il génère (salles et donjons secrets). */
+const GENERATED_MAP_ID = /^secret_(?:room|dungeon)_gen_[a-z0-9_]{1,80}$/
+
+/**
+ * Inscrit au registre des cartes celles que la campagne a générées. Une sauvegarde peut venir
+ * d'un fichier reçu : seules les cartes générées y entrent — jamais une carte du jeu, ni une
+ * clé qui toucherait au registre lui-même (__proto__). Le reste est écarté de la campagne.
+ */
+function registerGeneratedMaps(run) {
+  const kept = {}
+  for (const [mapId, map] of Object.entries(run.world.generatedMaps ?? {})) {
+    if (STATIC_MAP_IDS.has(mapId) || !GENERATED_MAP_ID.test(mapId)) continue
+    if (!map || typeof map !== 'object' || map.id !== mapId) continue
+    MAPS[mapId] = map
+    kept[mapId] = map
+  }
+  run.world.generatedMaps = kept
+}
+
 /**
  * Remet en état une sauvegarde : complète les champs apparus depuis qu'elle a été écrite et
  * convertit l'ancien format à un seul héros. Renvoie null si elle vient d'une version plus
@@ -1342,10 +1363,9 @@ export function hydrateRun(rawSnapshot) {
   run.playerSeq ??= run.playerOrder.length
   run.combats ??= []
   run.combatSeq ??= run.combats.length
-  run.world.generatedMaps ??= {}
   // Réinjecte les maps procédurales générées lors de parties précédentes dans le
   // registre global MAPS (celui-ci n'est pas sérialisé — seule sa définition l'est).
-  Object.assign(MAPS, run.world.generatedMaps)
+  registerGeneratedMaps(run)
   run.world.shopStock ??= createShopStock()
   run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
   run.gameOver ??= false
@@ -1423,6 +1443,89 @@ export function hydrateRun(rawSnapshot) {
     run.clock.combats[combat.id] = { introUntil: WORLD_TIMING.combatIntro, enemyActsAt: null }
   }
   return run
+}
+
+/**
+ * Ce qu'il faut pour présenter une campagne dans une liste sans la charger :
+ * son nom, ses personnages, où elle en est, depuis combien de temps on y joue.
+ */
+export function campaignSummary(run) {
+  const players = playerList(run)
+  const lead = players[0] ?? null
+  return {
+    title: run.metadata?.name || (lead ? `Campagne de ${lead.name}` : 'Campagne'),
+    difficulty: run.metadata?.difficulty ?? 'normal',
+    difficultyLabel: difficultyFor(run).label,
+    createdAt: run.metadata?.createdAt ?? null,
+    playTimeMs: Math.round(run.metadata?.playTimeMs ?? 0),
+    players: players.map((player) => ({ id: player.id, name: player.name, classId: player.classId, level: player.level })),
+    mapId: lead?.mapId ?? null,
+    mapName: lead ? (currentMapById(lead.mapId)?.name ?? null) : null,
+    atCamp: lead?.phase === 'hub',
+    isTutorial: Boolean(run.metadata?.isTutorial),
+    ended: run.victory ? 'victory' : run.hardcoreDeath ? 'hardcore_death' : run.gameOver ? 'retired' : null,
+  }
+}
+
+/**
+ * Ce qui rendrait une campagne injouable. Sert à refuser un fichier importé abîmé ou trafiqué
+ * avant qu'il ne remplace quoi que ce soit. Liste vide si tout va bien.
+ * À appeler sur une campagne passée par hydrateRun.
+ */
+export function runProblems(run) {
+  if (!run || typeof run !== 'object') {
+    return ['campagne vide']
+  }
+  const problems = []
+  if (run.saveVersion !== SAVE_VERSION) problems.push('version de sauvegarde inattendue')
+  if (!DIFFICULTY_CONFIG[run.metadata?.difficulty]) problems.push('difficulté inconnue')
+  if (!run.world?.maps || typeof run.world.maps !== 'object') problems.push('monde manquant')
+
+  const order = Array.isArray(run.playerOrder) ? run.playerOrder : []
+  if (!order.length) problems.push('aucun personnage')
+  if (order.length > MAX_PLAYERS) problems.push('trop de personnages')
+  if (new Set(order).size !== order.length) problems.push('personnage en double')
+
+  for (const id of order) {
+    const player = run.players?.[id]
+    if (!player || typeof player !== 'object') {
+      problems.push(`personnage ${id} manquant`)
+      continue
+    }
+    if (player.id !== id) problems.push(`personnage ${id} mal étiqueté`)
+    if (typeof player.name !== 'string' || !player.name.trim() || player.name.length > 40) problems.push(`nom du personnage ${id} invalide`)
+    if (!CLASS_BY_ID[player.classId]) problems.push(`classe inconnue pour ${id}`)
+    if (!Number.isFinite(player.level) || player.level < 1) problems.push(`niveau invalide pour ${id}`)
+    if (!Number.isFinite(player.hp) || !Number.isFinite(player.gold)) problems.push(`fiche de ${id} incomplète`)
+    if (!Array.isArray(player.inventory) || !player.equipment || typeof player.equipment !== 'object') problems.push(`sac de ${id} manquant`)
+    if (!Array.isArray(player.eventLog)) problems.push(`journal de ${id} manquant`)
+    if (!['exploring', 'hub'].includes(player.phase)) problems.push(`état inconnu pour ${id}`)
+    const map = currentMapById(player.mapId)
+    if (!map || !run.world?.maps?.[player.mapId]) {
+      problems.push(`carte inconnue pour ${id}`)
+      continue
+    }
+    const { x, y } = player.position ?? {}
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= map.width || y >= map.height) {
+      problems.push(`position de ${id} hors de la carte`)
+    }
+  }
+
+  const fighters = new Set()
+  for (const combat of Array.isArray(run.combats) ? run.combats : []) {
+    const participants = Array.isArray(combat?.participants) ? combat.participants : []
+    if (!combat?.id || !participants.length) {
+      problems.push('combat incomplet')
+      continue
+    }
+    for (const pid of participants) {
+      if (!run.players?.[pid] || fighters.has(pid)) problems.push(`combat ${combat.id} : participant invalide`)
+      fighters.add(pid)
+    }
+    const enemy = run.world?.maps?.[combat.mapId]?.enemies?.find((entry) => entry.id === combat.enemyRefId)
+    if (!enemy || !enemy.alive) problems.push(`combat ${combat.id} : ennemi introuvable`)
+  }
+  return problems
 }
 
 function addBonuses(target, source) {
@@ -5286,9 +5389,14 @@ export function tickWorld(run, elapsedMs) {
     return events
   }
   const clock = clockOf(run)
-  clock.t += clamp(Number(elapsedMs) || 0, 0, WORLD_TIMING.maxTick)
+  const elapsed = clamp(Number(elapsedMs) || 0, 0, WORLD_TIMING.maxTick)
+  clock.t += elapsed
 
   const inhabited = new Set(playerList(run).filter((player) => !player.away).map((player) => player.mapId))
+  if (inhabited.size && elapsed > 0) {
+    // temps de jeu de la campagne : il ne compte que lorsqu'un personnage est présent
+    run.metadata.playTimeMs = (run.metadata.playTimeMs ?? 0) + elapsed
+  }
   for (const mapId of Object.keys(clock.maps)) {
     if (!inhabited.has(mapId)) {
       // carte désertée : ses minuteurs repartiront à la prochaine arrivée
