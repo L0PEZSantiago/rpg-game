@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, toRaw, watch } from 'vue'
 import {
   CLASS_DEFINITIONS,
   CONSUMABLES_SHOP,
@@ -49,78 +49,40 @@ import { controlPrefs } from './ui/input/controlPrefs'
 import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
-  acceptQuest,
-  answerNpcRiddle,
-  appendLog,
-  attemptMove,
   addPlayer,
   availableQuestsForNpc,
-  buyConsumable,
-  buyWanderingItem,
   campaignSummary,
   canCraft,
-  craftItem,
   createRun,
   currentMap,
   currentMapState,
   derivedStats,
-  dismissLevelUpModal,
-  endPlayerTurn,
   enemyAtPosition,
-  enterHub,
-  equipItem,
-  fleeCombat,
   getFleeChance,
   getNpcRiddle,
   getWanderingMerchantStock,
-  harvestNearbyAllCharges,
-  healAtNpc,
   hydrateRun,
   isQuestComplete,
   isTileDiscovered,
   itemDisplayName,
-  activateLever,
   nearbyChest,
   nearbyInteractions,
   nearbyNpc,
   nearbyResource,
-  navigateToMap,
   nextLevelInfo,
-  openNearbyChest,
-  performChallengeRoll,
-  claimChallengeReward,
   combatOf,
-  skipCombatIntro,
   tickWorld,
   rarityUpgradeCostInfo,
   socketInfoForItem,
-  insertSpiritStone,
-  removeSpiritStone,
-  addSocketToItem,
-  identifySpiritStone,
-  activateLunarShrine,
   identifyXpCostForStone,
-  startNextLevel,
-  playerNormalAttack,
-  playerUseSkill,
   progressSummary,
   questProgress,
   recipeMaterialRequirements,
-  resetPassiveTree,
   revealAround,
-  recycleItem,
   runProblems,
-  sellItem,
   sellValueForItem,
-  turnInQuest,
   upgradeCostInfo,
-  upgradeItem,
-  upgradeItemRarity,
-  usePortalAtPosition,
-  unequipItem,
-  unlockPassive,
   unlockedSkills,
-  useConsumable,
 } from './game/engine'
 import {
   MAX_CAMPAIGNS,
@@ -138,6 +100,14 @@ import {
   saveCampaign,
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
+import * as gameEngine from './game/engine'
+import { SAVE_VERSION, alliesInReach, combatViewOf, isGroupCampaign, setPlayerPresence } from './game/engine'
+import { MAP_ORDER } from './game/data'
+import { createGuestSession, createHostSession } from './net/coop'
+import { applyOps } from './net/patch'
+import { deviceId, localTransport, normalizeRoomCode, webrtcTransport } from './net/transports'
+import CoopPanel from './ui/screens/CoopPanel.vue'
+import packageInfo from '../package.json'
 import { toKey } from './game/utils'
 
 const loading = ref(true)
@@ -159,16 +129,434 @@ let transferTicket = 0
 const canDownloadFiles = !window.Capacitor?.isNativePlatform?.()
 const runHistory = ref([])
 const run = ref(null)
+
+/*
+ * Le jeu à plusieurs. Cet appareil joue seul ('solo'), héberge une partie ('host') ou rejoint celle
+ * d'un autre ('guest'). L'hôte fait tourner le moteur pour tout le monde ; un invité garde une copie
+ * de la campagne, tenue à jour par l'hôte, et lui envoie ses actions (act).
+ */
+const coop = reactive({
+  role: 'solo',
+  /** Code du salon : celui que l'hôte donne, ou celui que l'invité a rejoint. */
+  code: '',
+  /** Hôte : 'opening' | 'open'. Invité : 'connecting' | 'choosing' | 'playing' | 'reconnecting'. */
+  status: '',
+  error: '',
+  /** Hôte : les invités présents [{ pid, name, rtt }]. Invité : les autres invités. */
+  guests: [],
+  roster: [],
+  /** Invité, avant de jouer : la campagne de l'hôte et les personnages qu'il peut reprendre. */
+  offer: null,
+  /** Le personnage de cet appareil quand ce n'est pas le premier de la campagne. */
+  localPid: null,
+  rtt: null,
+  /** Les fenêtres du jeu à plusieurs : à l'écran-titre (lobby) et en jeu (salon). */
+  lobbyOpen: false,
+  roomOpen: false,
+  /** Invité : la campagne de l'hôte telle qu'au moment de partir, à garder s'il le veut. */
+  copy: null,
+  /** Invité : identifiant de la campagne chez l'hôte (pour qu'une copie la remplace plutôt que de la doubler). */
+  campaignId: null,
+  /** Essai entre deux onglets du même navigateur, sans internet (développement). */
+  sameDevice: import.meta.env.DEV && new URLSearchParams(window.location.search).has('local'),
+})
+let hostSession = null
+let guestSession = null
+let lastFlushAt = 0
+const isDevBuild = import.meta.env.DEV
+
 /**
  * Le personnage joué sur cet appareil. Une campagne peut en contenir plusieurs (run.players) :
  * l'interface n'affiche et ne pilote que celui-ci. En solo, c'est le seul.
  */
-const heroId = computed(() => run.value?.playerOrder?.[0] ?? null)
+const heroId = computed(() => {
+  if (!run.value) return null
+  return coop.localPid && run.value.players?.[coop.localPid] ? coop.localPid : (run.value.playerOrder?.[0] ?? null)
+})
 const hero = computed(() => (heroId.value ? run.value.players[heroId.value] : null))
-/** Le combat auquel ce personnage participe, ou null. */
-const heroCombat = computed(() => (heroId.value ? combatOf(run.value, heroId.value) : null))
+/**
+ * Le combat auquel ce personnage participe, ou null, tel qu'il le voit : en groupe, ses points
+ * d'action, ses effets et l'ennemi qu'il vise (avec `foes`, `party` et `group: true`).
+ */
+const heroCombat = computed(() => (heroId.value ? combatViewOf(run.value, heroId.value) : null))
+/** En groupe : ce joueur a fini son tour, ou il est à terre. */
+const heroWaiting = computed(() => {
+  const view = heroCombat.value
+  if (!view?.group) return false
+  const self = view.party?.[heroId.value]
+  return Boolean(self?.down || (view.actor === 'player' && self?.ready))
+})
+/** La campagne compte plusieurs personnages (absents compris) : règles du jeu à plusieurs. */
+const groupCampaign = computed(() => Boolean(run.value && isGroupCampaign(run.value)))
+
+/**
+ * Une action du joueur de cet appareil : une fonction du moteur, jouée pour son personnage. Chez un
+ * invité, elle part chez l'hôte et rend une promesse du résultat ; ailleurs elle est jouée sur place.
+ */
+function act(name, ...args) {
+  if (coop.role === 'guest') {
+    return guestSession ? guestSession.act(name, args) : Promise.resolve({ ok: false, reason: 'Pas de connexion avec l’hôte.' })
+  }
+  if (!run.value || !heroId.value) {
+    return { ok: false }
+  }
+  return gameEngine[name](run.value, heroId.value, ...args)
+}
+
+/** La version du jeu, que l'hôte et ses invités comparent avant de jouer ensemble. */
+const GAME_BUILD = (() => {
+  const text = JSON.stringify([ENEMY_TEMPLATES, CLASS_DEFINITIONS, MAP_ORDER, RECIPES])
+  let hash = 2166136261
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${packageInfo.version}-${SAVE_VERSION}-${(hash >>> 0).toString(36)}`
+})()
+
+function makeTransport() {
+  return coop.sameDevice ? localTransport() : webrtcTransport()
+}
+
+function describeCampaignForGuests() {
+  const host = run.value.players[heroId.value]
+  return {
+    hostName: host?.name ?? '?',
+    difficulty: run.value.metadata.difficultyLabel ?? run.value.metadata.difficulty,
+    where: MAPS[host?.mapId]?.name ?? '',
+    players: run.value.playerOrder.length,
+    campaignId: currentCampaignId.value,
+  }
+}
+
+/** Ouvre la partie en cours à d'autres joueurs : rend le code du salon à leur donner. */
+async function openRoom() {
+  if (!run.value || coop.role !== 'solo' || run.value.metadata?.isTutorial) {
+    return
+  }
+  coop.error = ''
+  coop.status = 'opening'
+  const session = createHostSession({
+    engine: gameEngine,
+    getRun: () => run.value,
+    raw: (value) => toRaw(value),
+    build: GAME_BUILD,
+    hostPid: () => heroId.value,
+    describeCampaign: describeCampaignForGuests,
+    onChange: () => {
+      coop.guests = session.guests()
+    },
+    // ce qu'un invité fait change la campagne de l'hôte : elle est enregistrée
+    onGuestAction: () => persistRun(),
+  })
+  try {
+    coop.code = await session.open(makeTransport())
+    hostSession = session
+    coop.role = 'host'
+    coop.status = 'open'
+  } catch (error) {
+    coop.status = ''
+    coop.error = error?.message ?? 'Impossible d’ouvrir le salon.'
+  }
+}
+
+/** Ferme le salon : les invités sont prévenus, leurs personnages restent dans la campagne. */
+function closeRoom() {
+  if (!hostSession) {
+    return
+  }
+  const session = hostSession
+  hostSession = null
+  session.close()
+  coop.role = 'solo'
+  coop.code = ''
+  coop.status = ''
+  coop.guests = []
+  persistRun()
+}
+
+/** Rejoint la partie d'un autre joueur par le code de son salon. */
+async function joinRoom({ code, name, classId }) {
+  if (run.value || guestSession) {
+    return
+  }
+  const room = normalizeRoomCode(code)
+  if (room.length < 4) {
+    coop.error = 'Entre le code que l’hôte t’a donné.'
+    return
+  }
+  coop.error = ''
+  coop.offer = null
+  coop.code = room
+  coop.role = 'guest'
+  const session = createGuestSession({
+    transport: makeTransport(),
+    code: room,
+    device: deviceId(),
+    name: name || creation.name,
+    build: GAME_BUILD,
+    onCampaign: (offer) => {
+      coop.offer = { ...offer, classId }
+      coop.campaignId = offer.info?.campaignId ?? null
+    },
+    onWelcome: (pid, state) => enterGuestGame(pid, state),
+    onPatch: (ops) => {
+      if (run.value) applyOps(run.value, ops)
+    },
+    onEvents: (list) => handleWorldEvents(list),
+    onRoster: (players) => {
+      coop.roster = players
+    },
+    onLatency: (ms) => {
+      coop.rtt = ms
+    },
+    onNotice: (text) => setInfo(text),
+    onStatus: (status, detail) => guestStatus(status, detail),
+  })
+  guestSession = session
+  try {
+    await session.start()
+  } catch (error) {
+    if (guestSession === session) {
+      guestSession = null
+      coop.role = 'solo'
+      coop.status = ''
+    }
+    coop.error = error?.message ?? 'Connexion impossible.'
+  }
+}
+
+/** L'invité choisit son personnage dans la campagne de l'hôte : { pid } ou { create: { name, classId } }. */
+function claimGuestCharacter(choice) {
+  guestSession?.claim(choice)
+}
+
+function enterGuestGame(pid, state) {
+  const arriving = !run.value
+  coop.localPid = pid
+  coop.offer = null
+  coop.lobbyOpen = false
+  run.value = state
+  currentCampaignId.value = null
+  syncMapPlayerToRun()
+  if (arriving) {
+    npcOpen.value = false
+    closeMetaModals()
+    showLocationToast(activeMap.value?.name ?? '')
+    setInfo(`Tu as rejoint la partie de ${state.players[state.playerOrder[0]]?.name ?? 'l’hôte'}.`)
+  }
+}
+
+function guestStatus(status, detail) {
+  coop.status = status
+  if (status === 'reconnecting') {
+    setInfo('Connexion perdue : reconnexion en cours…')
+  } else if (status === 'playing' && run.value) {
+    setInfo('Connecté.')
+  } else if (status === 'refused' || status === 'closed' || status === 'lost') {
+    const message = detail || (status === 'closed' ? 'L’hôte a fermé la partie.' : 'La connexion avec l’hôte est perdue.')
+    leaveGuestGame(message)
+  }
+}
+
+/** L'invité garde la campagne de l'hôte sur son appareil (elle remplace une copie plus ancienne). */
+function keepGuestCopy() {
+  const copy = coop.copy
+  coop.copy = null
+  if (!copy) return
+  let restored = null
+  try {
+    restored = hydrateRun(copy.run)
+  } catch {
+    restored = null
+  }
+  if (!restored || runProblems(restored).length) {
+    titleNotice.value = 'La copie de la campagne est abîmée : elle n’a pas été gardée.'
+    return
+  }
+  const id = copy.id || newCampaignId()
+  const known = campaigns.value.some((entry) => entry.id === id)
+  if (!known && campaignSlotsFull.value) {
+    titleNotice.value = 'Plus d’emplacement libre : efface une campagne pour garder celle-ci.'
+    return
+  }
+  importCampaign({ id, run: restored, saveCount: 0 })
+  refreshCampaigns()
+  titleNotice.value = `Campagne de ${copy.hostName} gardée : tu pourras l’héberger à ton tour.`
+}
+
+function openLobby() {
+  coop.error = ''
+  coop.lobbyOpen = true
+}
+
+function closeLobby() {
+  // fermer la fenêtre pendant une connexion l'annule
+  if (coop.role === 'guest' && !run.value) leaveGuestGame()
+  coop.lobbyOpen = false
+}
+
+function cancelJoin() {
+  leaveGuestGame()
+  coop.error = ''
+}
+
+/** Héberger : une nouvelle campagne, ou une campagne de l'appareil, puis le salon s'ouvre. */
+async function hostNewCampaign() {
+  coop.lobbyOpen = false
+  startNewGame()
+  if (run.value) {
+    // le code du salon d'abord ; les talents attendent (la pastille du menu le rappelle)
+    passivesModalOpen.value = false
+    await openRoom()
+    coop.roomOpen = true
+  }
+}
+
+async function hostSavedCampaign(campaignId) {
+  coop.lobbyOpen = false
+  continueSavedGame(campaignId)
+  if (run.value) {
+    await openRoom()
+    coop.roomOpen = true
+  }
+}
+
+/** Les autres joueurs de la campagne, pour le bandeau du groupe. */
+const partyView = computed(() => {
+  if (!run.value || run.value.playerOrder.length < 2) {
+    return []
+  }
+  return run.value.playerOrder
+    .filter((pid) => pid !== heroId.value)
+    .map((pid) => {
+      const player = run.value.players[pid]
+      const maxHp = derivedStats(run.value, pid).maxHp
+      const state = player.away ? 'away' : player.dead ? 'dead' : combatOf(run.value, pid) ? 'combat' : player.phase === 'hub' ? 'camp' : 'explore'
+      return {
+        pid,
+        name: player.name,
+        classId: player.classId,
+        level: player.level,
+        hp: player.hp,
+        maxHp,
+        state,
+        stateLabel: { away: 'absent', dead: 'à terre', combat: 'en combat', camp: 'au campement', explore: '' }[state],
+        here: player.mapId === hero.value?.mapId,
+        where: MAPS[player.mapId]?.name ?? '',
+        icon: `/assets/Icons/class_${player.classId}.svg`,
+      }
+    })
+})
+
+/** Teinte de chaque allié sur la carte (le héros de l'appareil garde ses couleurs). */
+const ALLY_TINTS = ['hue-rotate(150deg) saturate(1.25)', 'hue-rotate(260deg) saturate(1.2)', 'hue-rotate(70deg) saturate(1.4)']
+/** Position affichée de chaque allié : elle glisse d'une case à l'autre comme celle du héros. */
+const allyVisuals = reactive({})
+
+function animateAllyStep(pid, to) {
+  const visual = allyVisuals[pid]
+  if (!visual || (visual.x === to.x && visual.y === to.y)) {
+    allyVisuals[pid] = { x: to.x, y: to.y, walking: false, step: 0, mapId: visual?.mapId }
+    return
+  }
+  const from = { x: visual.x, y: visual.y }
+  if (Math.abs(from.x - to.x) + Math.abs(from.y - to.y) > 1) {
+    allyVisuals[pid] = { ...visual, x: to.x, y: to.y, walking: false }
+    return
+  }
+  const step = (visual.step ?? 0) + 1
+  Object.assign(visual, { walking: true, step })
+  const start = performance.now()
+  const frame = (now) => {
+    if (allyVisuals[pid] !== visual || visual.step !== step) return
+    const t = Math.min(1, (now - start) / 180)
+    visual.x = from.x + (to.x - from.x) * t
+    visual.y = from.y + (to.y - from.y) * t
+    if (t < 1) {
+      requestAnimationFrame(frame)
+      return
+    }
+    visual.walking = false
+  }
+  requestAnimationFrame(frame)
+}
+
+watch(
+  () => (run.value ? run.value.playerOrder.filter((pid) => pid !== heroId.value).map((pid) => `${pid}:${run.value.players[pid].mapId}:${run.value.players[pid].position.x},${run.value.players[pid].position.y}`).join('|') : ''),
+  () => {
+    if (!run.value) return
+    for (const pid of run.value.playerOrder) {
+      if (pid === heroId.value) continue
+      const player = run.value.players[pid]
+      const visual = allyVisuals[pid]
+      if (!visual || visual.mapId !== player.mapId) {
+        allyVisuals[pid] = { x: player.position.x, y: player.position.y, walking: false, step: 0, mapId: player.mapId }
+      } else {
+        animateAllyStep(pid, player.position)
+      }
+    }
+  },
+)
+
+/** Les alliés présents sur la carte du héros, là où elle est découverte. */
+const caveAllies = computed(() => {
+  if (!run.value || !hero.value) return []
+  const mapId = hero.value.mapId
+  return run.value.playerOrder
+    .filter((pid) => pid !== heroId.value)
+    .map((pid, index) => ({ pid, index, player: run.value.players[pid] }))
+    .filter(({ player }) => !player.away && player.phase !== 'hub' && player.mapId === mapId)
+    .filter(({ player }) => isTileDiscovered(run.value, heroId.value, mapId, player.position.x, player.position.y))
+    .map(({ pid, index, player }) => ({
+      id: pid,
+      name: player.name,
+      x: allyVisuals[pid]?.x ?? player.position.x,
+      y: allyVisuals[pid]?.y ?? player.position.y,
+      walking: Boolean(allyVisuals[pid]?.walking),
+      fighting: Boolean(combatOf(run.value, pid)),
+      dead: Boolean(player.dead),
+      filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[index % ALLY_TINTS.length],
+    }))
+})
+
+/** L'invité quitte la partie (ou en est sorti) : retour à l'écran-titre. */
+function leaveGuestGame(message = '', lastRun = run.value) {
+  const session = guestSession
+  guestSession = null
+  session?.leave()
+  // la campagne telle qu'on la quitte : l'invité pourra la garder pour héberger la prochaine fois
+  if (lastRun && coop.localPid) {
+    coop.copy = {
+      run: JSON.parse(JSON.stringify(toRaw(lastRun))),
+      hostName: lastRun.players[lastRun.playerOrder[0]]?.name ?? 'l’hôte',
+      id: coop.campaignId,
+      // une copie plus ancienne de cette campagne est déjà sur l'appareil : elle sera remplacée
+      replaces: campaigns.value.some((entry) => entry.id === coop.campaignId),
+    }
+  }
+  coop.role = 'solo'
+  coop.status = ''
+  coop.offer = null
+  coop.roster = []
+  coop.localPid = null
+  coop.code = ''
+  coop.error = message
+  if (run.value) {
+    run.value = null
+    titleNotice.value = message
+  }
+  if (message) {
+    coop.lobbyOpen = true
+  }
+}
 
 const npcOpen = ref(false)
+/** La bourse de butin ouverte (identifiant), à plusieurs. */
+const lootBagId = ref(null)
+/** L'allié à qui l'on donne (fenêtre ouverte), et la somme d'or saisie. */
+const tradeWithId = ref(null)
+const tradeGold = ref(0)
 const questPanelOpen = ref(false)
 const craftFilter = ref('all')
 const infoMessage = ref('')
@@ -304,7 +692,7 @@ const interactionFocusKey = ref(/** @type {string | null} */ (null))
 
 function interactionRank(choice) {
   if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
-  return { chest: 1, resource: 2, lever: 3 }[choice.kind] ?? 3
+  return { corpse: 0, bag: 1, chest: 1, resource: 2, lever: 3, ally: 5 }[choice.kind] ?? 3
 }
 
 const interactionChoices = computed(() => {
@@ -449,6 +837,16 @@ function describeInteraction(choice) {
     const name = RESOURCE_TABLE[choice.entity.type]?.name ?? 'Ressource'
     return { type: 'resource', name, label: `Récolter : ${name}` }
   }
+  if (choice.kind === 'bag') {
+    return { type: 'bag', name: 'Butin', label: `Fouiller le butin : ${choice.entity.name}` }
+  }
+  if (choice.kind === 'ally') {
+    return { type: 'ally', name: choice.entity.name, label: `Donner à ${choice.entity.name}` }
+  }
+  if (choice.kind === 'corpse') {
+    const spell = hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40
+    return { type: 'corpse', name: choice.entity.name, label: `Relever ${choice.entity.name} (${spell ? 'sort, 40 mana' : 'pierre de résurrection'})` }
+  }
   return { type: 'lever', name: 'Levier', label: 'Actionner le levier' }
 }
 
@@ -491,7 +889,7 @@ function triggerPrimaryInteraction() {
 }
 
 /** Interagit avec une cible à portée (celle du bouton, ou celle choisie sur la carte / dans la liste). */
-function triggerInteraction(choice) {
+async function triggerInteraction(choice) {
   if (!run.value || !choice) {
     return
   }
@@ -503,9 +901,23 @@ function triggerInteraction(choice) {
     openChestAction()
   } else if (choice.kind === 'resource') {
     harvestAction()
+  } else if (choice.kind === 'ally') {
+    tradeGold.value = 0
+    tradeWithId.value = choice.entity.id
+  } else if (choice.kind === 'bag') {
+    lootBagId.value = choice.entity.id
+  } else if (choice.kind === 'corpse') {
+    const result = await act('resurrectAlly', choice.entity.id)
+    if (result?.ok) {
+      playUiSound(UI_SOUND_BANK.levelUp, 0.3)
+      setInfo(`${choice.entity.name} est debout !`)
+    } else if (result?.reason) {
+      setInfo(result.reason)
+    }
+    persistRun()
   } else if (choice.kind === 'lever') {
     const leverId = choice.entity.id
-    const result = activateLever(run.value, heroId.value, leverId)
+    const result = await act('activateLever', leverId)
     if (result.ok) {
       if (result.wrongSequence) {
         // Mauvais ordre — animer tous les leviers du puzzle en shake rouge
@@ -579,7 +991,7 @@ const passiveResetRemaining = computed(() => {
 })
 const passivePointBadge = computed(() => Math.max(0, hero.value?.passivePoints ?? 0))
 const merchantShopEntries = computed(() =>
-  CONSUMABLES_SHOP.map((shop) => {
+  CONSUMABLES_SHOP.filter((shop) => !shop.groupOnly || groupCampaign.value).map((shop) => {
     const limited = (shop.stock ?? 0) > 0
     const remaining = limited ? run.value?.world?.shopStock?.[shop.id] ?? shop.stock ?? 0 : null
     return {
@@ -966,19 +1378,19 @@ const campfireCount = computed(() => {
   return item?.quantity ?? 0
 })
 
-function handleHubUseCampfire() {
+async function handleHubUseCampfire() {
   if (!run.value) return
   const item = hero.value.inventory.find(i => i.kind === 'consumable' && i.effect === 'campfire')
   if (!item) return
-  const result = useConsumable(run.value, heroId.value, item.id)
+  const result = await act('useConsumable', item.id)
   if (!result.ok) setInfo(result.reason)
   else playUiSound(UI_SOUND_BANK.drinkPotion, 0.28)
   persistRun()
 }
 
-function handleHubUseConsumable(itemId) {
+async function handleHubUseConsumable(itemId) {
   if (!run.value) return
-  const result = useConsumable(run.value, heroId.value, itemId)
+  const result = await act('useConsumable', itemId)
   if (!result.ok) setInfo(result.reason)
   else playUiSound(UI_SOUND_BANK.drinkPotion, 0.28)
   persistRun()
@@ -1031,12 +1443,12 @@ function startForgeGame(recipeId) {
   forgeGameStartRound()
 }
 
-function forgeGameFinish(success) {
+async function forgeGameFinish(success) {
   const game = forgeGame.value
   if (!game) return
   cancelAnimationFrame(forgeGameFrame)
   forgeGameFrame = null
-  const result = craftItem(run.value, heroId.value, game.recipeId, { quality: success ? 'perfect' : 'good' })
+  const result = await act('craftItem', game.recipeId, { quality: success ? 'perfect' : 'good' })
   if (!result.ok) {
     setInfo(result.reason)
     forgeGame.value = null
@@ -1084,13 +1496,13 @@ function isEquipmentRecipe(recipeId) {
   return RECIPES.find((r) => r.id === recipeId)?.result?.kind === 'equipment'
 }
 
-function handleHubCraft(recipeId) {
+async function handleHubCraft(recipeId) {
   if (!run.value) return
   if (isEquipmentRecipe(recipeId) && canCraft(run.value, heroId.value, recipeId)) {
     startForgeGame(recipeId)
     return
   }
-  const result = craftItem(run.value, heroId.value, recipeId)
+  const result = await act('craftItem', recipeId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -1295,6 +1707,7 @@ const MATERIAL_ICONS = {
   stability_shard:    { path: '/assets/Icons/stability_shard.svg' },
   spirit_chisel:      { path: '/assets/Icons/spirit_chisel.svg' },
   revive_charm:       { path: '/assets/Icons/revive_charm.svg' },
+  resurrection_stone: { path: '/assets/Icons/resurrection_stone.svg' },
 }
 
 function materialIconStyle(key) {
@@ -1425,6 +1838,11 @@ const combatSceneStyle = computed(() => {
   }
 })
 const combatTurnLabel = computed(() => {
+  if (heroCombat.value?.group) {
+    if (heroCombat.value.party?.[heroId.value]?.down) return 'À terre'
+    if (heroCombat.value.actor !== 'player') return 'Tour des ennemis'
+    return heroWaiting.value ? 'Tour de l’équipe' : 'Ton tour'
+  }
   if (heroCombat.value) {
     return heroCombat.value.actor === 'player' ? 'Ton tour' : 'Tour ennemi'
   }
@@ -1436,6 +1854,180 @@ const combatTurnLabel = computed(() => {
   }
   return ''
 })
+/** Combat à plusieurs : les alliés, les ennemis à viser, qui l'on attend. */
+const combatGroupView = computed(() => {
+  const view = heroCombat.value
+  if (!view?.group || !run.value) return null
+  const party = view.party ?? {}
+  const ordered = [...view.participants].sort((a, b) => (party[a]?.joined ?? 0) - (party[b]?.joined ?? 0))
+  const allies = ordered
+    .filter((pid) => pid !== heroId.value)
+    .map((pid) => {
+      const player = run.value.players[pid]
+      return {
+        pid,
+        name: player?.name ?? '?',
+        icon: `/assets/Icons/class_${player?.classId}.svg`,
+        hp: player?.hp ?? 0,
+        maxHp: derivedStats(run.value, pid).maxHp,
+        ready: Boolean(party[pid]?.ready),
+        down: Boolean(party[pid]?.down),
+      }
+    })
+  const foes = (view.foes ?? []).map((foe) => ({
+    id: foe.enemyRefId,
+    name: foe.enemyName,
+    hp: foe.enemyHp,
+    maxHp: foe.enemyStats?.maxHp ?? 1,
+    boss: Boolean(foe.enemyIsBoss),
+    selected: foe.enemyRefId === view.enemyRefId,
+  }))
+  const pending = allies.filter((ally) => !ally.ready && !ally.down).map((ally) => ally.name)
+  let waiting = ''
+  if (party[heroId.value]?.down) waiting = 'Tu es à terre : un allié peut te relever avec une pierre de résurrection.'
+  else if (view.actor === 'player' && heroWaiting.value && pending.length) waiting = `En attente de ${pending.join(', ')}…`
+  const canRevive = (hero.value?.materials?.resurrection_stone ?? 0) > 0 || (hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40)
+  // le temps qui reste à l'équipe, annoncé quand il commence à presser
+  const timer = view.actor === 'player' && view.phaseLeft != null && view.phaseLeft <= 30 ? `Encore ${view.phaseLeft} s pour l’équipe` : ''
+  return { allies, foes, waiting, timer, canRevive }
+})
+
+/** Ce qu'il reste dans la bourse ouverte : elle se referme quand elle est vide ou hors de portée. */
+const lootBagView = computed(() => {
+  if (!lootBagId.value || !run.value || heroCombat.value) return null
+  const bag = (activeMapState.value?.lootBags ?? []).find((entry) => entry.id === lootBagId.value)
+  if (!bag) return null
+  const { x, y } = hero.value.position
+  if (Math.abs(bag.x - x) + Math.abs(bag.y - y) > 1) return null
+  return {
+    id: bag.id,
+    name: bag.name,
+    items: bag.items.map((item) => ({ ...itemSheetView(item), isNew: false })),
+    materials: Object.entries(bag.materials ?? {}).map(([material, quantity]) => ({
+      key: material,
+      label: MATERIAL_LABELS[material] ?? material,
+      quantity,
+      style: materialIconStyle(material),
+    })),
+  }
+})
+
+/** Ce que le héros peut donner à l'allié choisi : la fenêtre se ferme s'il s'éloigne ou si un combat commence. */
+const tradeView = computed(() => {
+  if (!tradeWithId.value || !run.value || heroCombat.value) return null
+  const ally = alliesInReach(run.value, heroId.value).find((other) => other.id === tradeWithId.value)
+  if (!ally) return null
+  return {
+    pid: ally.id,
+    name: ally.name,
+    gold: hero.value.gold,
+    items: hero.value.inventory.map((item) => ({ ...itemSheetView(item), isNew: false })),
+    materials: Object.entries(hero.value.materials ?? {})
+      .filter(([, quantity]) => quantity > 0)
+      .map(([material, quantity]) => ({ key: material, label: MATERIAL_LABELS[material] ?? material, quantity, style: materialIconStyle(material) })),
+  }
+})
+
+async function giveAction(gift) {
+  if (!tradeView.value) return
+  const result = await act('giveToAlly', tradeView.value.pid, gift)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+  } else {
+    playUiSound(UI_SOUND_BANK.craft, 0.25)
+    if (gift.gold) tradeGold.value = 0
+  }
+  persistRun()
+}
+
+async function takeFromBag(what) {
+  if (!lootBagView.value) return
+  const result = await act('takeFromLootBag', lootBagView.value.id, what)
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  else playUiSound(UI_SOUND_BANK.craft, 0.25)
+  persistRun()
+}
+
+/** Le héros de cet appareil est tombé (à plusieurs) et ne se bat plus. */
+const heroFallen = computed(() => Boolean(hero.value?.dead && !heroCombat.value && !run.value?.gameOver))
+
+async function giveUpAction() {
+  const result = await act('giveUpAfterDeath')
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  syncMapPlayerToRun()
+  persistRun()
+}
+
+/** Les autres joueurs présents sur la carte du héros, debout et hors combat : ceux qu'un départ en groupe concerne. */
+const travelCompanions = computed(() => {
+  if (!run.value || !hero.value) return []
+  return run.value.playerOrder
+    .map((pid) => run.value.players[pid])
+    .filter((player) => player.id !== heroId.value && !player.away && !player.dead && player.mapId === hero.value.mapId && !combatOf(run.value, player.id))
+})
+
+/** Le départ en groupe en cours sur la carte du héros : proposé par lui (il attend) ou par un autre (il répond). */
+const groupTravelView = computed(() => {
+  const travel = run.value?.travel
+  if (!travel || travel.mapId !== hero.value?.mapId || hero.value?.dead) return null
+  const byName = run.value.players[travel.by]?.name ?? '?'
+  const others = travelCompanions.value.filter((player) => player.id !== travel.by)
+  const answers = others.map((player) => ({
+    name: player.name,
+    state: travel.answers[player.id] === undefined ? 'réfléchit…' : travel.answers[player.id] ? 'prêt' : 'reste ici',
+  }))
+  return {
+    mine: travel.by === heroId.value,
+    byName,
+    answered: travel.answers[heroId.value] !== undefined,
+    answers,
+    next: hubNextLevel.value?.name ?? 'la suite',
+  }
+})
+
+async function proposeGroupTravelAction() {
+  exitChoiceModal.value = null
+  const result = await act('proposeGroupTravel')
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  persistRun()
+}
+
+async function answerGroupTravelAction(accept) {
+  const result = await act('answerGroupTravel', accept)
+  if (result?.departed) {
+    syncMapPlayerToRun()
+    playUiSound(UI_SOUND_BANK.portal, 0.3)
+  }
+  persistRun()
+}
+
+async function cancelGroupTravelAction() {
+  await act('cancelGroupTravel')
+  persistRun()
+}
+
+// un départ décidé ailleurs (le groupe part, l'hôte déplace le héros) : la carte suit
+watch(
+  () => hero.value?.mapId,
+  (mapId, previous) => {
+    if (mapId && previous && mapId !== previous) {
+      syncMapPlayerToRun()
+      showLocationToast(activeMap.value?.name ?? '')
+    }
+  },
+)
+
+async function selectCombatTargetAction(enemyRefId) {
+  await act('selectCombatTarget', enemyRefId)
+}
+
+async function reviveInCombat(pid) {
+  const result = await act('resurrectAlly', pid)
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  else if (result?.ok) playUiSound(UI_SOUND_BANK.levelUp, 0.3)
+  persistRun()
+}
+
 const combatEnemyHasMana = computed(() => (activeCombatView.value?.enemyStats?.maxMana ?? 0) > 0)
 
 const EFFECT_LABEL_MAP = {
@@ -1536,7 +2128,7 @@ function openPendingLootModal() {
     materials: [...(pending.materials ?? [])],
     items: [...(pending.items ?? [])],
   }
-  hero.value.pendingLootModal = null
+  void act('clearPendingLoot')
   persistRun()
 }
 
@@ -1870,7 +2462,7 @@ function battleSpriteStripStyle(side) {
   }
 }
 
-function closeCombatIntro() {
+async function closeCombatIntro() {
   if (!combatIntroActive.value) {
     return
   }
@@ -1881,7 +2473,7 @@ function closeCombatIntro() {
   }
   processNewCombatLogs()
   if (run.value && heroCombat.value) {
-    skipCombatIntro(run.value, heroId.value)
+    await act('skipCombatIntro')
   }
 }
 
@@ -2305,15 +2897,32 @@ function startCombatOutro(previousBattle, result) {
   }, 900)
 }
 
+/** Le dernier état connu du combat du héros : à sa fin, il dit comment il s'est terminé. */
+let lastSeenBattle = null
 watch(
   () => heroCombat.value,
-  (battle, previousBattle) => {
+  (battle) => {
+    if (battle) lastSeenBattle = battle
+  },
+)
+
+// un combat commence ou finit : on suit son identifiant (en groupe, la vue du combat est recréée à chaque changement)
+watch(
+  () => heroCombat.value?.id ?? null,
+  (battleId, previousId) => {
+    const battle = heroCombat.value
+    const previousBattle = previousId ? lastSeenBattle : null
+    if (battleId && battleId === previousId) {
+      return
+    }
     if (!battle) {
+      lastSeenBattle = null
       closeCombatIntro()
       if (previousBattle) {
         const currentDeaths = hero.value?.deaths ?? lastPlayerDeaths.value
-        const playerDefeat = currentDeaths > lastPlayerDeaths.value
-        const enemyDefeat = previousBattle.enemyHp <= 0
+        const playerDefeat = currentDeaths > lastPlayerDeaths.value || Boolean(hero.value?.dead)
+        const foe = activeMapState.value?.enemies?.find((entry) => entry.id === previousBattle.enemyRefId)
+        const enemyDefeat = previousBattle.enemyHp <= 0 || (foe ? !foe.alive : false)
         if (enemyDefeat || playerDefeat) {
           startCombatOutro(previousBattle, enemyDefeat ? 'victory' : 'defeat')
         } else {
@@ -2341,20 +2950,22 @@ watch(
 )
 
 watch(
-  () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp] : null),
+  () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp, heroCombat.value.enemyRefId] : null),
   (current, previous) => {
     if (!current || !previous) {
       return
     }
-    const [playerHp, enemyHp] = current
-    const [previousPlayerHp, previousEnemyHp] = previous
+    const [playerHp, enemyHp, enemyId] = current
+    const [previousPlayerHp, previousEnemyHp, previousEnemyId] = previous
+    // à plusieurs, changer de cible (ou voir tomber la sienne) change l'ennemi affiché : ni coup ni soin
+    const sameEnemy = enemyId === previousEnemyId
 
-    if (enemyHp < previousEnemyHp) {
+    if (sameEnemy && enemyHp < previousEnemyHp) {
       pushCombatPopup('enemy', previousEnemyHp - enemyHp, 'damage')
       if (enemyHp > 0) {
         triggerHit('enemy')
       }
-    } else if (enemyHp > previousEnemyHp) {
+    } else if (sameEnemy && enemyHp > previousEnemyHp) {
       pushCombatPopup('enemy', enemyHp - previousEnemyHp, 'heal')
     }
 
@@ -2779,7 +3390,7 @@ function handleWorldEvents(events) {
         announceMerchantDeparture(event.npcId, event.npcName)
       }
       worthSaving = true
-    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn') {
+    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver') {
       worthSaving = true
     }
   }
@@ -2793,12 +3404,18 @@ function beatWorld() {
   const now = performance.now()
   const elapsed = now - lastWorldBeatAt
   lastWorldBeatAt = now
-  if (!run.value) {
+  if (!run.value || coop.role === 'guest') {
+    // chez un invité, c'est l'hôte qui fait vivre le monde
     return
   }
   const events = tickWorld(run.value, elapsed)
   if (events.length) {
     handleWorldEvents(events)
+    hostSession?.shareEvents(events)
+  }
+  if (hostSession && now - lastFlushAt >= 90) {
+    lastFlushAt = now
+    hostSession.flush()
   }
 }
 
@@ -2941,6 +3558,14 @@ function buildMapCellSprite(cell) {
       className: 'entity-chest',
     }
   }
+  if (cell.lootBag) {
+    return {
+      src: '/assets/Icons/loot_bag.svg',
+      frames: 1,
+      frame: 0,
+      className: 'entity-chest',
+    }
+  }
   if (cell.hasPortal) {
     return {
       src: MAP_PORTAL_SPRITES.secret,
@@ -2994,6 +3619,7 @@ const mapCells = computed(() => {
         ? mapState.resources.find((entry) => entry.charges > 0 && entry.x === x && entry.y === y)
         : null
       const chest = discovered ? mapState.chests.find((entry) => !entry.opened && entry.x === x && entry.y === y) : null
+      const lootBag = discovered && (mapState.lootBags ?? []).some((bag) => bag.x === x && bag.y === y)
       const trap = discovered ? mapState.traps?.find((entry) => !entry.triggered && entry.x === x && entry.y === y) : null
       const isExit = discovered && mapState.exit?.x === x && mapState.exit?.y === y
       const hasPortal =
@@ -3054,6 +3680,7 @@ const mapCells = computed(() => {
         leverActivated,
         justOpened,
       }
+      cell.lootBag = lootBag
       cell.sprite = buildMapCellSprite(cell)
       rows.push(cell)
     }
@@ -3231,9 +3858,14 @@ function noteStorage(stored) {
 // retour à l'écran-titre, d'où qu'il vienne : plus de campagne en cours, la liste est relue
 watch(
   () => run.value,
-  (current) => {
+  (current, previous) => {
     if (!current) {
       currentCampaignId.value = null
+      // retour à l'écran-titre : le salon se ferme, l'invité quitte la partie
+      if (hostSession) closeRoom()
+      if (guestSession) leaveGuestGame('', previous)
+      coop.localPid = null
+      coop.roomOpen = false
       flushDatabase()
       refreshCampaigns()
     }
@@ -3258,7 +3890,8 @@ function closeMetaModals() {
 }
 
 function persistRun() {
-  if (!run.value || !dbReady.value) {
+  if (!run.value || !dbReady.value || coop.role === 'guest') {
+    // un invité n'enregistre pas : la campagne vit chez l'hôte
     return
   }
 
@@ -3392,6 +4025,8 @@ function startNewGame() {
     classId: creation.classId,
     difficulty: creation.difficulty,
   })
+  coop.localPid = null
+  run.value.players[run.value.playerOrder[0]].device = deviceId()
   // Pour essayer les cartes en deux parties avant le jeu en réseau, en développement seulement :
   // avec « ?duo » dans l'adresse, la campagne reçoit un compagnon absent, donc des cartes agrandies.
   if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('duo')) {
@@ -3725,25 +4360,25 @@ function startGameFromTutorial() {
   showLocationToast(activeMap.value?.name ?? '')
 }
 
-function chooseExitCampement() {
+async function chooseExitCampement() {
   if (!run.value || !exitChoiceModal.value) return
   const modal = exitChoiceModal.value
   exitChoiceModal.value = null
   // Pour un portail secret : la destination du hub est la zone secrète elle-même
   const returnMapId = modal.portalType === 'secret' ? modal.targetMapId : null
-  enterHub(run.value, heroId.value, returnMapId)
+  await act('enterHub', returnMapId)
   playUiSound(UI_SOUND_BANK.portal, 0.3)
   persistRun()
 }
 
-function chooseExitNextLevel() {
+async function chooseExitNextLevel() {
   if (!run.value || !exitChoiceModal.value) return
   const modal = exitChoiceModal.value
   exitChoiceModal.value = null
 
   if (modal.portalType === 'secret' && modal.targetMapId) {
     // Aller directement dans la zone secrète
-    const result = navigateToMap(run.value, heroId.value, modal.targetMapId)
+    const result = await act('navigateToMap', modal.targetMapId)
     if (result.ok) {
       syncMapPlayerToRun()
       playUiSound(UI_SOUND_BANK.portal, 0.3)
@@ -3755,7 +4390,7 @@ function chooseExitNextLevel() {
   }
 
   // Portail de sortie normal → niveau suivant
-  const result = startNextLevel(run.value, heroId.value)
+  const result = await act('startNextLevel')
   if (result.ending) { persistRun(); return }
   hubTab.value = 'character'
   forgeSelectedItemId.value = null
@@ -3771,9 +4406,9 @@ function chooseExitNextLevel() {
   persistRun()
 }
 
-function handleGoToNextLevel() {
+async function handleGoToNextLevel() {
   if (!run.value) return
-  const result = startNextLevel(run.value, heroId.value)
+  const result = await act('startNextLevel')
   if (result.ending) {
     persistRun()
     return
@@ -3791,10 +4426,10 @@ function handleGoToNextLevel() {
   persistRun()
 }
 
-function handleForgeUpgrade() {
+async function handleForgeUpgrade() {
   if (!run.value || !forgeSelectedItemId.value) return
   clearTimeout(forgeResultTimer)
-  const result = upgradeItem(run.value, heroId.value, forgeSelectedItemId.value, forgeUseStabilityShard.value)
+  const result = await act('upgradeItem', forgeSelectedItemId.value, forgeUseStabilityShard.value)
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
@@ -3808,10 +4443,10 @@ function handleForgeUpgrade() {
   persistRun()
 }
 
-function handleForgeRarityUpgrade() {
+async function handleForgeRarityUpgrade() {
   if (!run.value || !forgeSelectedItemId.value) return
   clearTimeout(forgeResultTimer)
-  const result = upgradeItemRarity(run.value, heroId.value, forgeSelectedItemId.value)
+  const result = await act('upgradeItemRarity', forgeSelectedItemId.value)
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
@@ -3823,9 +4458,9 @@ function handleForgeRarityUpgrade() {
   persistRun()
 }
 
-function handleInsertSpiritStone(socketIndex, stoneItemId) {
+async function handleInsertSpiritStone(socketIndex, stoneItemId) {
   if (!run.value || !forgeSelectedItemId.value || !stoneItemId) return
-  const result = insertSpiritStone(run.value, heroId.value, forgeSelectedItemId.value, socketIndex, stoneItemId, { atNpc: Boolean(spiritSocketerModal.value) })
+  const result = await act('insertSpiritStone', forgeSelectedItemId.value, socketIndex, stoneItemId, { atNpc: Boolean(spiritSocketerModal.value) })
   armedStoneId.value = null
   if (!result.ok) {
     setInfo(result.reason)
@@ -3858,9 +4493,9 @@ function handleSocketTap(socketIndex) {
   handleInsertSpiritStone(socketIndex, armedStoneId.value)
 }
 
-function handleRemoveSpiritStone(socketIndex) {
+async function handleRemoveSpiritStone(socketIndex) {
   if (!run.value || !forgeSelectedItemId.value) return
-  const result = removeSpiritStone(run.value, heroId.value, forgeSelectedItemId.value, socketIndex)
+  const result = await act('removeSpiritStone', forgeSelectedItemId.value, socketIndex)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3876,9 +4511,9 @@ const unidentifiedStones = computed(() => {
     .map((stone) => ({ ...stone, xpCost: identifyXpCostForStone(stone) }))
 })
 
-function handleIdentifyStone(stoneId) {
+async function handleIdentifyStone(stoneId) {
   if (!run.value) return
-  const result = identifySpiritStone(run.value, heroId.value, stoneId)
+  const result = await act('identifySpiritStone', stoneId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3888,9 +4523,9 @@ function handleIdentifyStone(stoneId) {
   persistRun()
 }
 
-function handleAddSocket() {
+async function handleAddSocket() {
   if (!run.value || !forgeSelectedItemId.value) return
-  const result = addSocketToItem(run.value, heroId.value, forgeSelectedItemId.value)
+  const result = await act('addSocketToItem', forgeSelectedItemId.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -3930,6 +4565,15 @@ function continueSavedGame(campaignId = null) {
     return
   }
   titleNotice.value = ''
+  // le personnage de cet appareil ; les autres attendent que leur joueur se reconnecte
+  const device = deviceId()
+  const mine = loadedRun.playerOrder.find((pid) => loadedRun.players[pid].device === device) ?? null
+  const local = mine ?? loadedRun.playerOrder[0]
+  loadedRun.players[local].device ??= device
+  for (const pid of loadedRun.playerOrder) {
+    if (pid !== local) setPlayerPresence(loadedRun, pid, false)
+  }
+  coop.localPid = mine
   run.value = loadedRun
   currentCampaignId.value = id
   syncMapPlayerToRun()
@@ -4132,7 +4776,7 @@ function portalModalFromPrompt(prompt) {
   }
 }
 
-function confirmPortalMove() {
+async function confirmPortalMove() {
   if (!run.value || !portalConfirmModal.value) {
     return
   }
@@ -4143,7 +4787,7 @@ function confirmPortalMove() {
     return
   }
 
-  const result = usePortalAtPosition(run.value, heroId.value)
+  const result = await act('usePortalAtPosition')
   portalConfirmModal.value = null
   if (!result.ok) {
     if (result.reason) {
@@ -4173,7 +4817,22 @@ function cancelPortalMove() {
   portalConfirmModal.value = null
 }
 
-function handleMove(dx, dy) {
+let moveInFlight = false
+
+/** Un pas du héros. Chez un invité, on attend la réponse de l'hôte avant le pas suivant. */
+async function handleMove(dx, dy) {
+  if (moveInFlight) {
+    return
+  }
+  moveInFlight = coop.role === 'guest'
+  try {
+    await stepHero(dx, dy)
+  } finally {
+    moveInFlight = false
+  }
+}
+
+async function stepHero(dx, dy) {
   if (!run.value) {
     return
   }
@@ -4185,7 +4844,7 @@ function handleMove(dx, dy) {
     x: hero.value.position.x,
     y: hero.value.position.y,
   }
-  const result = attemptMove(run.value, heroId.value, dx, dy, { deferPortalTransition: true })
+  const result = await act('attemptMove', dx, dy, { deferPortalTransition: true })
   if (!result.ok && result.reason) {
     setInfo(result.reason)
   } else if (result.ok) {
@@ -4221,7 +4880,7 @@ function handleMove(dx, dy) {
       const px = hero.value.position.x
       const py = hero.value.position.y
       const underfoot = interactionChoices.value.find(
-        (choice) => choice.x === px && choice.y === py && (choice.kind === 'chest' || choice.kind === 'resource'),
+        (choice) => choice.x === px && choice.y === py && (choice.kind === 'chest' || choice.kind === 'resource' || choice.kind === 'bag'),
       )
       if (underfoot) {
         triggerInteraction(underfoot)
@@ -4354,7 +5013,7 @@ function skipCombatDialogue() {
   }
 }
 
-function openNpcPanel() {
+async function openNpcPanel() {
   if (!run.value) {
     return
   }
@@ -4372,17 +5031,18 @@ function openNpcPanel() {
     return
   }
   const firstMeeting = !npc.met
-  npc.met = true
+  void act('markNpcMet', npc.id)
   if (npc.role === 'challenger') {
     challengeModal.value = { npcId: npc.id, npcName: npc.name, result: null }
-    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
+    await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   if (npc.role === 'wandering_merchant') {
+    // le stock est tiré par l'hôte, pour que tous voient le même
+    await act('getWanderingMerchantStock', npc.id)
     wanderingMerchantModal.value = { npcId: npc.id, npcName: npc.name, portrait: npc.portrait ?? '' }
-    getWanderingMerchantStock(run.value, heroId.value, npc.id)
-    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
+    await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
@@ -4390,31 +5050,31 @@ function openNpcPanel() {
     forgeSelectedItemId.value = null
     armedStoneId.value = null
     spiritSocketerModal.value = { npcId: npc.id, npcName: npc.name }
-    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
+    await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   if (npc.role === 'spirit_identifier') {
     spiritIdentifierModal.value = { npcId: npc.id, npcName: npc.name }
-    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
+    await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   npcGreeting.value = firstMeeting || run.value.metadata?.isTutorial ? npc.dialogue : (NPC_RETURN_LINES[npc.role] ?? npc.dialogue)
   npcOpen.value = true
   if (firstMeeting) {
-    appendLog(run.value, heroId.value, `${npc.name}: ${npc.dialogue}`)
+    await act('appendLog', `${npc.name}: ${npc.dialogue}`)
   }
   persistRun()
 }
 
 const harvestResultModal = ref(/** @type {{ resourceName: string, gained: Array<{ material: string, quantity: number }> } | null */(null))
 
-function harvestAction() {
+async function harvestAction() {
   if (!run.value) {
     return
   }
-  const result = harvestNearbyAllCharges(run.value, heroId.value, currentResource.value)
+  const result = await act('harvestNearbyAllCharges', currentResource.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4426,11 +5086,11 @@ function harvestAction() {
   persistRun()
 }
 
-function openChestAction() {
+async function openChestAction() {
   if (!run.value) {
     return
   }
-  const result = openNearbyChest(run.value, heroId.value, currentChest.value)
+  const result = await act('openNearbyChest', currentChest.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else if (result.chest) {
@@ -4471,21 +5131,21 @@ function dismissChestEvent() {
   return true
 }
 
-function closeChallengeModal() {
+async function closeChallengeModal() {
   challengeRolling.value = false
   // Ne jamais perdre une récompense non réclamée (ni un lancer en cours) si la fenêtre est fermée directement.
   const result = challengeModal.value?.result ?? challengeModal.value?.pending
   if (result?.won && !result.claimed && run.value) {
-    claimChallengeReward(run.value, heroId.value, result.gold, result.xp)
+    await act('claimChallengeReward', result.gold, result.xp)
     persistRun()
   }
   challengeModal.value = null
 }
 
 /** Le moteur tire les dés tout de suite ; DiceDuel les met en scène puis appelle settleChallengeGame. */
-function rollChallengeGame() {
+async function rollChallengeGame() {
   if (!run.value || !challengeModal.value || challengeRolling.value) return
-  const result = performChallengeRoll(run.value, heroId.value, challengeModal.value.npcId)
+  const result = await act('performChallengeRoll', challengeModal.value.npcId)
   if (!result.ok) {
     setInfo(result.reason)
     challengeModal.value = null
@@ -4504,18 +5164,18 @@ function settleChallengeGame() {
   playSfx(modal.pending.won ? 'sparkle' : 'deny')
 }
 
-function claimChallengeRewardAction() {
+async function claimChallengeRewardAction() {
   if (!run.value || !challengeModal.value?.result?.won || challengeModal.value.result.claimed) return
   const { gold, xp } = challengeModal.value.result
-  claimChallengeReward(run.value, heroId.value, gold, xp)
+  await act('claimChallengeReward', gold, xp)
   challengeModal.value = { ...challengeModal.value, result: { ...challengeModal.value.result, claimed: true } }
   playUiSound(UI_SOUND_BANK.levelUp, 0.3)
   persistRun()
 }
 
-function buyFromWanderingMerchant(itemId) {
+async function buyFromWanderingMerchant(itemId) {
   if (!run.value || !wanderingMerchantModal.value) return
-  const result = buyWanderingItem(run.value, heroId.value, wanderingMerchantModal.value.npcId, itemId)
+  const result = await act('buyWanderingItem', wanderingMerchantModal.value.npcId, itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4548,11 +5208,11 @@ function openRiddle(npc) {
   }
 }
 
-function answerRiddle(optionId) {
+async function answerRiddle(optionId) {
   if (!run.value || !riddleModal.value) {
     return
   }
-  const result = answerNpcRiddle(run.value, heroId.value, riddleModal.value.npcId, optionId)
+  const result = await act('answerNpcRiddle', riddleModal.value.npcId, optionId)
   if (!result.ok && result.reason) {
     setInfo(result.reason)
   } else if (result.ok) {
@@ -4573,9 +5233,9 @@ function answerRiddle(optionId) {
   persistRun()
 }
 
-function turnInQuestAction(questId) {
+async function turnInQuestAction(questId) {
   if (!run.value) return
-  const result = turnInQuest(run.value, heroId.value, questId)
+  const result = await act('turnInQuest', questId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4592,7 +5252,7 @@ function turnInQuestAction(questId) {
   persistRun()
 }
 
-function npcAction(action, payload = null) {
+async function npcAction(action, payload = null) {
   if (!run.value || !currentNpc.value) {
     return
   }
@@ -4606,8 +5266,8 @@ function npcAction(action, payload = null) {
       const hint = hasSecret
         ? 'On raconte qu’un passage secret se révèle parfois après une victoire contre la Brume.'
         : 'Je t’ai dit tout ce que je savais. Bonne route.'
-      appendLog(run.value, heroId.value, `${currentNpc.value.name}: ${hint}`)
-      currentNpc.value.hintGiven = true
+      await act('appendLog', `${currentNpc.value.name}: ${hint}`)
+      void act('markNpcHintGiven', currentNpc.value.id)
       if (npcDialogueSceneEnabled.value) {
         startNpcDialogueAnimation(hint)
       } else {
@@ -4618,7 +5278,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'heal') {
-    const result = healAtNpc(run.value, heroId.value)
+    const result = await act('healAtNpc')
     const healDialogue = result.ok ? 'Te voila remis sur pied.' : result.reason
     if (npcDialogueSceneEnabled.value) {
       startNpcDialogueAnimation(healDialogue)
@@ -4633,7 +5293,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'buy') {
-    const result = buyConsumable(run.value, heroId.value, payload)
+    const result = await act('buyConsumable', payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else if (result.remainingStock != null) {
@@ -4650,7 +5310,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'craft') {
-    const result = craftItem(run.value, heroId.value, payload)
+    const result = await act('craftItem', payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4659,7 +5319,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'shrine') {
-    const result = activateLunarShrine(run.value, heroId.value)
+    const result = await act('activateLunarShrine')
     const shrineDialogue = result.ok
       ? 'Une lumière argentée vous traverse. Vous sentez une force nouvelle, permanente.'
       : result.reason
@@ -4679,7 +5339,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'respec') {
-    const result = resetPassiveTree(run.value, heroId.value)
+    const result = await act('resetPassiveTree')
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4689,7 +5349,7 @@ function npcAction(action, payload = null) {
   }
 
   if (action === 'quest_accept') {
-    const result = acceptQuest(run.value, heroId.value, payload)
+    const result = await act('acceptQuest', payload)
     if (!result.ok) {
       setInfo(result.reason)
     } else {
@@ -4727,33 +5387,33 @@ function normalAttackReady() {
   return heroCombat.value.playerAp >= (stats.value?.normalAttackCost ?? 2)
 }
 
-function useSkillAction(skillId) {
+async function useSkillAction(skillId) {
   if (!run.value) {
     return
   }
-  const result = playerUseSkill(run.value, heroId.value, skillId)
+  const result = await act('playerUseSkill', skillId)
   if (!result.ok) {
     setInfo(result.reason)
   }
   persistRun()
 }
 
-function useNormalAttack() {
+async function useNormalAttack() {
   if (!run.value) {
     return
   }
-  const result = playerNormalAttack(run.value, heroId.value)
+  const result = await act('playerNormalAttack')
   if (!result.ok) {
     setInfo(result.reason)
   }
   persistRun()
 }
 
-function attemptFleeAction() {
+async function attemptFleeAction() {
   if (!run.value) {
     return
   }
-  const result = fleeCombat(run.value, heroId.value)
+  const result = await act('fleeCombat')
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4762,19 +5422,19 @@ function attemptFleeAction() {
   persistRun()
 }
 
-function endTurnAction() {
+async function endTurnAction() {
   if (!run.value) {
     return
   }
-  endPlayerTurn(run.value, heroId.value)
+  await act('endPlayerTurn')
   persistRun()
 }
 
-function consumeItem(itemId) {
+async function consumeItem(itemId) {
   if (!run.value) {
     return
   }
-  const result = useConsumable(run.value, heroId.value, itemId)
+  const result = await act('useConsumable', itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4783,11 +5443,11 @@ function consumeItem(itemId) {
   persistRun()
 }
 
-function equipAction(itemId) {
+async function equipAction(itemId) {
   if (!run.value) {
     return
   }
-  const result = equipItem(run.value, heroId.value, itemId)
+  const result = await act('equipItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
     playSfx('deny')
@@ -4798,11 +5458,11 @@ function equipAction(itemId) {
   persistRun()
 }
 
-function unequipAction(slot) {
+async function unequipAction(slot) {
   if (!run.value) {
     return
   }
-  const result = unequipItem(run.value, heroId.value, slot)
+  const result = await act('unequipItem', slot)
   if (!result.ok) {
     setInfo(result.reason)
     playSfx('deny')
@@ -4819,9 +5479,9 @@ function isHighValueItem(item) {
   return HIGH_VALUE_RARITIES.has(item?.rarity)
 }
 
-function doSellItem(itemId) {
+async function doSellItem(itemId) {
   if (!run.value) return
-  const result = sellItem(run.value, heroId.value, itemId)
+  const result = await act('sellItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4830,9 +5490,9 @@ function doSellItem(itemId) {
   persistRun()
 }
 
-function doRecycleItem(itemId) {
+async function doRecycleItem(itemId) {
   if (!run.value) return
-  const result = recycleItem(run.value, heroId.value, itemId)
+  const result = await act('recycleItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4849,9 +5509,9 @@ function doRecycleItem(itemId) {
   persistRun()
 }
 
-function doRecycleLootItem(itemId) {
+async function doRecycleLootItem(itemId) {
   if (!run.value || !lootModal.value) return
-  const result = recycleItem(run.value, heroId.value, itemId)
+  const result = await act('recycleItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4872,11 +5532,11 @@ function setLootModalBanner(message) {
   }, 3000)
 }
 
-function doSellLootItem(itemId) {
+async function doSellLootItem(itemId) {
   if (!run.value || !lootModal.value) return
   const soldItem = (lootModal.value.items ?? []).find((item) => item.id === itemId)
   const soldValue = soldItem ? sellValueForItem(soldItem) : 0
-  const result = sellItem(run.value, heroId.value, itemId)
+  const result = await act('sellItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4927,11 +5587,11 @@ function recycleLootItem(itemId) {
   doRecycleLootItem(itemId)
 }
 
-function equipLootItem(itemId) {
+async function equipLootItem(itemId) {
   if (!run.value || !lootModal.value) {
     return
   }
-  const result = equipItem(run.value, heroId.value, itemId)
+  const result = await act('equipItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
     return
@@ -4941,12 +5601,12 @@ function equipLootItem(itemId) {
   persistRun()
 }
 
-function doSellAllFromActiveCategory() {
+async function doSellAllFromActiveCategory() {
   if (!run.value || !inventoryActiveGroup.value?.items?.length) return
   const ids = inventoryActiveGroup.value.items.map((item) => item.id)
   let soldCount = 0
   for (const itemId of ids) {
-    const result = sellItem(run.value, heroId.value, itemId)
+    const result = await act('sellItem', itemId)
     if (result.ok) soldCount += 1
   }
   if (soldCount > 0) {
@@ -4981,11 +5641,11 @@ function cancelSell() {
   sellConfirmModal.value = null
 }
 
-function unlockPassiveAction(passiveId) {
+async function unlockPassiveAction(passiveId) {
   if (!run.value) {
     return
   }
-  const result = unlockPassive(run.value, heroId.value, passiveId)
+  const result = await act('unlockPassive', passiveId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -5010,11 +5670,11 @@ function passiveCanUnlock(passive) {
   return true
 }
 
-function closeLevelUp() {
+async function closeLevelUp() {
   if (!run.value) {
     return
   }
-  dismissLevelUpModal(run.value, heroId.value)
+  await act('dismissLevelUpModal')
   passivesModalOpen.value = true
   persistRun()
 }
@@ -5335,6 +5995,13 @@ const hubDepartView = computed(() => {
   return { label: next.isReturn ? `Aller dans ${next.name}` : `Partir vers ${next.name}`, ending: false }
 })
 
+/** Les matériaux de la colonne : la pierre de résurrection n'y figure qu'à plusieurs. */
+const sideMaterialLabels = computed(() =>
+  groupCampaign.value
+    ? MATERIAL_LABELS
+    : Object.fromEntries(Object.entries(MATERIAL_LABELS).filter(([key]) => key !== 'resurrection_stone')),
+)
+
 const hubMaterialsView = computed(() =>
   Object.entries(hero.value?.materials ?? {})
     .filter(([, quantity]) => quantity > 0)
@@ -5621,8 +6288,9 @@ const lootView = computed(() => {
   const loot = lootModal.value
   if (!loot || !run.value) return null
   return {
-    source: loot.enemyName ?? '',
-    banner: loot.banner ?? '',
+    // à plusieurs, un combat peut compter plusieurs ennemis : le titre reste court
+    source: loot.group && String(loot.enemyName ?? '').includes(',') ? `${String(loot.enemyName).split(',').length} ennemis vaincus` : (loot.enemyName ?? ''),
+    banner: loot.banner ?? (loot.bag ? 'Son butin est resté sur place : fouille la bourse sur la carte.' : ''),
     xp: loot.xp ?? 0,
     gold: loot.gold ?? 0,
     materials: (loot.materials ?? []).map((entry) => ({
@@ -5695,6 +6363,9 @@ const INTERACTION_ICONS = {
   chest: '/assets/Icons/ui/key.png',
   resource: '/assets/Icons/backpack.png',
   lever: '/assets/Icons/levier-non-actionne.png',
+  bag: '/assets/Icons/loot_bag.svg',
+  ally: '/assets/Icons/coop.svg',
+  corpse: '/assets/Icons/resurrection_stone.svg',
 }
 
 /** Action contextuelle du bouton « E » : la cible choisie parmi ce qui est à portée du héros. */
@@ -5769,6 +6440,9 @@ const dockActions = computed(() => [
   { id: 'passives', icon: '/assets/Icons/skills.png', label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
   { id: 'stats', icon: '/assets/Icons/armor.png', label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
   { id: 'quests', icon: '/assets/Icons/quest.png', label: 'Quêtes (J)', badge: activeQuestsList.value.filter((quest) => quest.isComplete).length, active: questPanelOpen.value, run: () => { questPanelOpen.value = !questPanelOpen.value } },
+  ...(run.value?.metadata?.isTutorial
+    ? []
+    : [{ id: 'coop', icon: '/assets/Icons/coop.svg', label: 'Jouer à plusieurs', badge: coop.role === 'host' ? coop.guests.length : 0, active: coop.roomOpen, run: () => { coop.roomOpen = true } }]),
   { id: 'menu', icon: gearIcon, label: 'Menu (Échap)', badge: 0, run: openSystemMenu },
 ])
 
@@ -6018,6 +6692,7 @@ onBeforeUnmount(() => {
       @import-read="readCampaignImport"
       @import-confirm="confirmCampaignImport"
       @import-cancel="resetTransfer"
+      @coop="openLobby"
     />
 
     <HubScreen
@@ -6197,6 +6872,7 @@ onBeforeUnmount(() => {
             :cells="mapCells"
             :player="cavePlayer"
             :enemies="caveEnemies"
+            :allies="caveAllies"
             :light-radius="caveLightRadius"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
             :paused="Boolean(heroCombat)"
@@ -6204,6 +6880,23 @@ onBeforeUnmount(() => {
             :label="`Carte : ${activeMap.name}`"
             @cell-click="clickCell"
           />
+            <!-- le groupe : en bas du cadre de la carte, sur la rangée de mur du bord -->
+            <aside v-if="partyView.length" class="gs-party" aria-label="Le groupe">
+              <span
+                v-for="member in partyView"
+                :key="member.pid"
+                class="gs-party__member"
+                :class="[`is-${member.state}`, { 'is-elsewhere': !member.here }]"
+                tabindex="0"
+                v-tip="`${member.name} — ${member.here ? member.stateLabel || 'sur ta carte' : member.where + (member.stateLabel ? ', ' + member.stateLabel : '')}`"
+              >
+                <img :src="member.icon" alt="" />
+                <span class="gs-party__name">{{ member.name }}</span>
+                <span class="gs-party__hp" :aria-label="`${member.hp} points de vie sur ${member.maxHp}`">
+                  <i :style="{ width: `${Math.max(0, Math.min(100, (member.hp / Math.max(1, member.maxHp)) * 100))}%` }"></i>
+                </span>
+              </span>
+            </aside>
             <div
               v-if="interactionOptions.length"
               class="gs-targets"
@@ -6288,7 +6981,7 @@ onBeforeUnmount(() => {
           <section class="rpg-panel gs-card">
             <header class="rpg-panel__title">Matériaux</header>
             <ul class="gs-mats">
-              <li v-for="(label, key) in MATERIAL_LABELS" :key="key" v-tip="label" class="gs-mat"
+              <li v-for="(label, key) in sideMaterialLabels" :key="key" v-tip="label" class="gs-mat"
                 :class="{ 'is-none': !(hero.materials[key] > 0) }" tabindex="0">
                 <span class="material-icon" :style="materialIconStyle(key)"></span>
                 <span class="gs-mat__qty">{{ hero.materials[key] ?? 0 }}</span>
@@ -6316,6 +7009,106 @@ onBeforeUnmount(() => {
           @click="entry.run"
         />
       </nav>
+
+      <RpgModal :open="Boolean(lootBagView)" title="Butin commun" width="560px" @close="lootBagId = null">
+        <div v-if="lootBagView" class="gs-bag">
+          <p class="gs-bag__hint"><strong>{{ lootBagView.name }}</strong> — ce butin est commun : chacun prend ce qu’il veut, le reste attend les autres.</p>
+          <div v-if="lootBagView.materials.length" class="gs-bag__mats">
+            <span v-for="entry in lootBagView.materials" :key="entry.key" class="rpg-gain" v-tip="entry.label">
+              <i class="material-icon" :style="entry.style"></i>×{{ entry.quantity }}
+            </span>
+            <RpgButton size="sm" variant="gold" icon="/assets/Icons/backpack.png" @click="takeFromBag('materials')">Prendre les matériaux</RpgButton>
+          </div>
+          <ItemPicker v-if="lootBagView.items.length" :items="lootBagView.items" layout="stack" label="Objets">
+            <template #actions="{ item }">
+              <RpgButton size="sm" variant="gold" icon="/assets/Icons/backpack.png" @click="takeFromBag(item.id)">Prendre</RpgButton>
+            </template>
+          </ItemPicker>
+        </div>
+      </RpgModal>
+
+      <RpgModal :open="Boolean(tradeView)" :title="`Donner à ${tradeView?.name ?? ''}`" width="620px" @close="tradeWithId = null">
+        <div v-if="tradeView" class="gs-bag gs-trade">
+          <p class="gs-bag__hint">Ce que tu donnes passe aussitôt dans son sac. Pour un échange, {{ tradeView.name }} te donne à son tour.</p>
+          <div class="gs-trade__gold">
+            <img src="/assets/Icons/gold_coin.png" alt="" />
+            <input v-model.number="tradeGold" class="rpg-input" type="number" min="0" :max="tradeView.gold" inputmode="numeric" aria-label="Or à donner" />
+            <RpgButton size="sm" variant="gold" :disabled="!(tradeGold > 0) || tradeGold > tradeView.gold" @click="giveAction({ gold: tradeGold })">Donner l’or</RpgButton>
+            <span class="gs-trade__own">Tu as {{ tradeView.gold }} or</span>
+          </div>
+          <div v-if="tradeView.materials.length" class="gs-bag__mats" role="group" aria-label="Matériaux à donner">
+            <button
+              v-for="entry in tradeView.materials"
+              :key="entry.key"
+              type="button"
+              class="rpg-gain gs-trade__mat"
+              v-tip="`Donner 1 ${entry.label}`"
+              :aria-label="`Donner 1 ${entry.label} (tu en as ${entry.quantity})`"
+              @click="giveAction({ material: entry.key, quantity: 1 })"
+            >
+              <i class="material-icon" :style="entry.style"></i>×{{ entry.quantity }}
+            </button>
+          </div>
+          <ItemPicker v-if="tradeView.items.length" :items="tradeView.items" layout="stack" label="Ton sac">
+            <template #actions="{ item }">
+              <RpgButton size="sm" variant="gold" icon="/assets/Icons/coop.svg" @click="giveAction({ itemId: item.id })">Donner</RpgButton>
+            </template>
+          </ItemPicker>
+          <p v-else class="gs-bag__hint">Ton sac est vide.</p>
+        </div>
+      </RpgModal>
+
+      <RpgModal :open="heroFallen" title="Tu es tombé" width="520px" :closable="false">
+        <div class="gs-fallen">
+          <p v-if="run?.metadata?.difficulty === 'hardcore'">
+            Ton corps reste là où tu es tombé. Un allié peut te relever avec une pierre de résurrection, en venant jusqu’à toi.
+            Si tout le groupe tombe, la campagne est perdue.
+          </p>
+          <p v-else>
+            Ton corps reste là où tu es tombé. Un allié peut te relever avec une pierre de résurrection, en venant jusqu’à toi.
+            Tu peux aussi reprendre tes esprits au départ de la carte, en perdant un cinquième de ton or.
+          </p>
+        </div>
+        <template #actions>
+          <RpgButton v-if="run?.metadata?.difficulty !== 'hardcore'" variant="slate" icon="/assets/Icons/ui/scroll.png" @click="giveUpAction">
+            Revenir au départ (−20 % d’or)
+          </RpgButton>
+        </template>
+      </RpgModal>
+
+      <RpgModal :open="Boolean(groupTravelView) && !heroCombat" title="Départ en groupe" width="520px" :closable="false">
+        <div v-if="groupTravelView" class="gs-travel">
+          <template v-if="groupTravelView.mine">
+            <p>Tu proposes au groupe de partir vers {{ groupTravelView.next }}. Ceux qui acceptent partiront avec toi.</p>
+            <ul>
+              <li v-for="entry in groupTravelView.answers" :key="entry.name"><strong>{{ entry.name }}</strong> — {{ entry.state }}</li>
+            </ul>
+          </template>
+          <p v-else-if="!groupTravelView.answered">
+            <strong>{{ groupTravelView.byName }}</strong> propose au groupe de partir vers {{ groupTravelView.next }}. Pars-tu avec lui ?
+          </p>
+          <p v-else>Tu es prêt : le groupe partira dès que tout le monde aura répondu.</p>
+        </div>
+        <template #actions>
+          <RpgButton v-if="groupTravelView?.mine" variant="slate" @click="cancelGroupTravelAction">Annuler le départ</RpgButton>
+          <template v-else-if="groupTravelView && !groupTravelView.answered">
+            <RpgButton variant="slate" @click="answerGroupTravelAction(false)">Rester ici</RpgButton>
+            <RpgButton variant="gold" icon="/assets/Icons/coop.svg" @click="answerGroupTravelAction(true)">Je suis prêt</RpgButton>
+          </template>
+        </template>
+      </RpgModal>
+
+      <RpgModal :open="coop.roomOpen" title="Jouer à plusieurs" width="560px" @close="coop.roomOpen = false">
+        <CoopPanel
+          mode="game"
+          :coop="coop"
+          :can-host="!run?.metadata?.isTutorial"
+          :host-name="run?.players?.[run?.playerOrder?.[0]]?.name ?? ''"
+          @open-room="openRoom"
+          @close-room="closeRoom"
+          @leave="coop.roomOpen = false; run = null"
+        />
+      </RpgModal>
 
       <RpgModal :open="systemMenuOpen" title="Menu" width="600px" @close="closeSystemMenu">
         <div class="gs-menu">
@@ -6375,9 +7168,13 @@ onBeforeUnmount(() => {
           </section>
         </div>
         <template #actions>
-          <RpgButton v-if="!abandonArmed" variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="abandonArmed = true">Abandonner</RpgButton>
-          <RpgButton v-else variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
-          <RpgButton variant="slate" icon="/assets/Icons/ui/scroll.png" @click="closeSystemMenu(); run = null; npcOpen = false; closeMetaModals()">Écran-titre</RpgButton>
+          <template v-if="coop.role !== 'guest'">
+            <RpgButton v-if="!abandonArmed" variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="abandonArmed = true">Abandonner</RpgButton>
+            <RpgButton v-else variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
+          </template>
+          <RpgButton variant="slate" icon="/assets/Icons/ui/scroll.png" @click="closeSystemMenu(); run = null; npcOpen = false; closeMetaModals()">
+            {{ coop.role === 'guest' ? 'Quitter la partie' : 'Écran-titre' }}
+          </RpgButton>
           <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="closeSystemMenu">Reprendre</RpgButton>
         </template>
       </RpgModal>
@@ -6401,7 +7198,8 @@ onBeforeUnmount(() => {
           :warning="combatWarning"
           :hint="combatHint"
           :live="Boolean(heroCombat)"
-          :can-act="heroCombat?.actor === 'player'"
+          :can-act="heroCombat?.actor === 'player' && !heroWaiting"
+          :group="combatGroupView"
           :player="combatPlayerView"
           :enemy="combatEnemyView"
           :attack="combatAttackView"
@@ -6420,6 +7218,8 @@ onBeforeUnmount(() => {
           @use-item="consumeItem"
           @item-seen="markInventoryItemSeen"
           @skip-dialogue="skipCombatDialogue"
+          @target="selectCombatTargetAction"
+          @revive="reviveInCombat"
         >
           <template #fx>
             <div v-if="combatProjectile.active" :key="`projectile-${combatProjectile.tick}`" class="battle-projectile" :class="`from-${combatProjectile.from}`"></div>
@@ -6671,6 +7471,16 @@ onBeforeUnmount(() => {
                 <strong>{{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}</strong>
                 <small v-if="exitChoiceModal.portalType === 'secret'">Plonger dans la zone secrète maintenant</small>
                 <small v-else-if="hubNextLevel">Partir vers {{ hubNextLevel.name }}</small>
+              </button>
+              <button
+                v-if="exitChoiceModal.portalType !== 'secret' && travelCompanions.length"
+                type="button"
+                class="rpg-choice"
+                @click="proposeGroupTravelAction"
+              >
+                <img src="/assets/Icons/coop.svg" alt="" />
+                <strong>Partir avec le groupe</strong>
+                <small>Proposer à {{ travelCompanions.map((player) => player.name).join(', ') }} de venir</small>
               </button>
               <button type="button" class="rpg-choice" @click="exitChoiceModal = null">
                 <img :src="GLYPHS.boot" alt="" />
@@ -6946,6 +7756,40 @@ onBeforeUnmount(() => {
         </WinFrame>
       </article>
     </div>
+
+    <!-- Fin d'une partie chez un autre : garder une copie de sa campagne -->
+    <RpgModal :open="Boolean(coop.copy) && !run && !coop.lobbyOpen" title="Garder la campagne ?" width="520px" @close="coop.copy = null">
+      <p class="gs-copy">
+        Tu peux garder sur cet appareil la campagne de {{ coop.copy?.hostName }}, telle qu’elle était quand tu l’as quittée,
+        avec tous les personnages. Tu pourras alors l’héberger à ton tour ; ses amis retrouveront leur personnage.
+        <strong v-if="coop.copy?.replaces"> Elle remplacera la copie de cette campagne que tu as déjà sur cet appareil.</strong>
+      </p>
+      <template #actions>
+        <RpgButton variant="slate" @click="coop.copy = null">Non merci</RpgButton>
+        <RpgButton variant="gold" icon="/assets/Icons/ui/key.png" @click="keepGuestCopy">Garder une copie</RpgButton>
+      </template>
+    </RpgModal>
+
+    <!-- Jouer à plusieurs, depuis l'écran-titre -->
+    <RpgModal :open="coop.lobbyOpen && !run" title="Jouer à plusieurs" width="600px" @close="closeLobby">
+      <CoopPanel
+        mode="title"
+        :coop="coop"
+        :classes="CLASS_DEFINITIONS"
+        :class-label="classDisplayName"
+        :default-name="creation.name"
+        :default-class-id="creation.classId"
+        :campaigns="campaignCards"
+        :slots-full="campaignSlotsFull"
+        :show-same-device="isDevBuild"
+        @join="joinRoom"
+        @claim="claimGuestCharacter"
+        @cancel-join="cancelJoin"
+        @host-new="hostNewCampaign"
+        @host-campaign="hostSavedCampaign"
+        @same-device="coop.sameDevice = $event"
+      />
+    </RpgModal>
   </main>
 </template>
 

@@ -25,6 +25,8 @@ const props = defineProps({
   player: { type: Object, required: true },
   /** [{ id, src, frames, x, y, walking }] */
   enemies: { type: Array, default: () => [] },
+  /** Les autres joueurs sur cette carte : [{ id, name, x, y, walking, fighting, filter }]. */
+  allies: { type: Array, default: () => [] },
   /** Rayon du halo de la torche, en cases. */
   lightRadius: { type: Number, default: 2.8 },
   torchLit: { type: Boolean, default: false },
@@ -79,6 +81,12 @@ const viewEnemies = computed(() => {
   return props.enemies.filter((enemy) => enemy.x > from - 1 && enemy.x < from + span.value).map((enemy) => ({ ...enemy, x: enemy.x - from }))
 })
 
+const viewAllies = computed(() => {
+  if (span.value === props.cols) return props.allies
+  const from = origin.value
+  return props.allies.filter((ally) => ally.x > from - 1 && ally.x < from + span.value).map((ally) => ({ ...ally, x: ally.x - from }))
+})
+
 function fit() {
   const root = rootRef.value
   if (!root || !renderer) return
@@ -95,6 +103,7 @@ function loop(now) {
       cells: viewCells.value,
       player: viewPlayer.value,
       enemies: viewEnemies.value,
+      allies: viewAllies.value,
       lightRadius: props.lightRadius,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),

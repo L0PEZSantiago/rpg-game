@@ -58,6 +58,7 @@ const emit = defineEmits([
   'import-read',
   'import-confirm',
   'import-cancel',
+  'coop',
 ])
 
 const ICON = '/assets/Icons'
@@ -160,6 +161,7 @@ const moreActions = computed(() => [
   ...(compact.value
     ? [{ id: 'campaigns', icon: `${ICON}/firecamp.png`, label: 'Campagnes', short: 'Campagnes', badge: usedSlots.value, run: () => openCampaigns() }]
     : []),
+  { id: 'coop', icon: `${ICON}/coop.svg`, label: 'Jouer à plusieurs', short: 'Coop', badge: 0, run: () => emit('coop') },
   { id: 'tutorial', icon: `${ICON}/ui/book_green.png`, label: 'Tutoriel', short: 'Tutoriel', badge: 0, run: () => emit('tutorial') },
   { id: 'lore', icon: `${ICON}/ui/book.png`, label: 'Légende du Voile', short: 'Légende', badge: 0, run: () => (loreOpen.value = true) },
   {
@@ -1285,8 +1287,9 @@ watch(preview, (now, before) => {
 
 .title-screen--compact .title-actions__row {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  /* cinq médaillons sur une seule rangée : tout tient sur l'écran d'un téléphone */
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
   margin-top: 2px;
 }
 
@@ -1298,13 +1301,13 @@ watch(preview, (now, before) => {
 }
 
 .title-screen--compact .title-more :deep(.rpg-ibtn) {
-  --size: 46px;
+  --size: 44px;
 }
 
 .title-more__name {
   color: var(--text-dim);
-  font: 600 0.76rem/1.1 var(--font-ui);
-  letter-spacing: 0.01em;
+  font: 600 0.7rem/1.1 var(--font-ui);
+  white-space: nowrap;
 }
 
 /* Téléphone tenu droit, écran haut : le titre reprend de l'ampleur */

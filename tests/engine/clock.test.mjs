@@ -575,7 +575,8 @@ for (const size of [1, 2, 4]) {
         assert.deepEqual(campaignProblems(engine, engine.hydrateRun(saved(run))), [], 'la campagne reste enregistrable')
       }
 
-      assert.ok(seen.enemyMoved > 20, `des ennemis ont rôdé (${seen.enemyMoved})`)
+      // les combats durent plus longtemps depuis le rééquilibrage, et le monde attend pendant ce temps
+      assert.ok(seen.enemyMoved > 8, `des ennemis ont rôdé (${seen.enemyMoved})`)
       assert.ok(seen.enemyTurn > 5, `des ennemis ont joué leur tour (${seen.enemyTurn})`)
     })
   })

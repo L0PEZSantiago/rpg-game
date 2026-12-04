@@ -44,9 +44,14 @@ const props = defineProps({
   log: { type: Array, default: () => [] },
   highlight: { type: String, default: '' },
   sceneStyle: { type: Object, default: null },
+  /**
+   * Combat à plusieurs : { allies: [{ pid, name, icon, hp, maxHp, ready, down }], foes: [{ id, name, hp,
+   * maxHp, boss, selected }], waiting: 'texte', timer: 'texte', canRevive } ; null en duel.
+   */
+  group: { type: Object, default: null },
 })
 
-const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue'])
+const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive'])
 
 const coarse = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 const root = ref(null)
@@ -168,12 +173,32 @@ watch(itemCount, (count) => {
         <div v-if="player.effects.length" class="cb__effects">
           <span v-for="pill in player.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
         </div>
+        <ul v-if="group?.allies?.length" class="cb__allies" aria-label="Tes alliés dans ce combat">
+          <li v-for="ally in group.allies" :key="ally.pid" class="cb__ally" :class="{ 'is-down': ally.down, 'is-ready': ally.ready && !ally.down }">
+            <img :src="ally.icon" alt="" />
+            <span class="cb__ally-name">{{ ally.name }}</span>
+            <span class="cb__ally-hp" :aria-label="`${ally.hp} points de vie sur ${ally.maxHp}`"><i :style="{ width: `${Math.max(0, Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100))}%` }"></i></span>
+            <small class="cb__ally-state" :data-short="ally.down ? '✝' : ally.ready ? '✓' : '…'">{{ ally.down ? 'à terre' : ally.ready ? 'a fini' : 'joue' }}</small>
+            <button
+              v-if="ally.down && group.canRevive"
+              type="button"
+              class="cb__ally-revive"
+              :disabled="!canAct"
+              v-tip="'Utiliser une pierre de résurrection (3 PA)'"
+              @click="emit('revive', ally.pid)"
+            >
+              Relever
+            </button>
+          </li>
+        </ul>
       </div>
 
       <div class="cb__turn">
         <span class="cb__turn-pill" :class="{ 'is-enemy': actor === 'enemy', 'is-win': outro === 'victory', 'is-loss': outro === 'defeat' }">{{ turnLabel }}</span>
         <p v-if="warning" class="cb__warning"><img :src="GLYPHS.skull" alt="" />{{ warning }}</p>
         <p v-if="hint" class="cb__hint">{{ hint }}</p>
+        <p v-if="group?.waiting" class="cb__hint cb__waiting" role="status">{{ group.waiting }}</p>
+        <p v-if="group?.timer" class="cb__hint cb__timer">{{ group.timer }}</p>
       </div>
 
       <div class="cb__plate cb__plate--enemy" :class="{ 'is-active': actor === 'enemy', 'is-boss': enemy.boss }">
@@ -185,6 +210,22 @@ watch(itemCount, (count) => {
         </div>
         <div v-if="enemy.effects.length" class="cb__effects">
           <span v-for="pill in enemy.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
+        </div>
+        <div v-if="group?.foes?.length > 1" class="cb__foes" role="radiogroup" aria-label="Choisir l’ennemi à viser">
+          <button
+            v-for="foe in group.foes"
+            :key="foe.id"
+            type="button"
+            role="radio"
+            class="cb__foe"
+            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss }"
+            :aria-checked="foe.selected"
+            v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
+            @click="emit('target', foe.id)"
+          >
+            <span class="cb__foe-name">{{ foe.name }}</span>
+            <span class="cb__ally-hp"><i :style="{ width: `${Math.max(0, Math.min(100, (foe.hp / Math.max(1, foe.maxHp)) * 100))}%` }"></i></span>
+          </button>
         </div>
       </div>
 
@@ -328,6 +369,151 @@ watch(itemCount, (count) => {
 </template>
 
 <style>
+.cb__allies {
+  display: grid;
+  gap: 3px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cb__ally {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) 46px auto;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  background: rgba(10, 6, 3, 0.55);
+  font-size: 0.82rem;
+}
+
+.cb__ally img {
+  width: 18px;
+  height: 18px;
+}
+
+.cb__ally-name {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cb__ally-hp {
+  position: relative;
+  display: block;
+  height: 6px;
+  background: #2a0f0c;
+  box-shadow: 0 0 0 1px #000;
+}
+
+.cb__ally-hp i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(#ff6e5a, #c42a1e);
+}
+
+.cb__ally-state {
+  color: var(--text-dim);
+}
+
+.cb__ally.is-ready .cb__ally-state {
+  color: #a6e3a1;
+}
+
+.cb__ally.is-down {
+  opacity: 0.75;
+}
+
+.cb__ally.is-down .cb__ally-state {
+  color: #ff9d8a;
+}
+
+.cb__ally-revive {
+  grid-column: 1 / -1;
+  min-height: 32px;
+  border: 0;
+  background: var(--gold);
+  color: #2f1b0e;
+  font: 700 0.85rem/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.cb__ally-revive:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.cb__foes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cb__foe {
+  display: grid;
+  gap: 2px;
+  min-width: 88px;
+  min-height: 36px;
+  padding: 3px 7px;
+  border: 0;
+  background: rgba(10, 6, 3, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(240, 198, 123, 0.25);
+  color: var(--text);
+  font: 600 0.8rem/1.1 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.cb__foe.is-selected {
+  box-shadow: inset 0 0 0 2px var(--gold-hi);
+  color: var(--gold-hi);
+}
+
+.cb__foe:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 1px;
+}
+
+.cb__foe-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cb__waiting {
+  color: var(--gold-hi);
+}
+
+.cb__timer {
+  color: #ffb199;
+}
+
+/* écran étroit : l'état d'un allié devient un signe, pour laisser la place à son nom */
+@media (max-width: 760px) {
+  .cb__ally {
+    grid-template-columns: 16px minmax(0, 1fr) 34px 14px;
+    gap: 4px;
+    padding: 2px 4px;
+  }
+
+  .cb__ally img {
+    width: 16px;
+    height: 16px;
+  }
+
+  .cb__ally-state {
+    font-size: 0;
+  }
+
+  .cb__ally-state::before {
+    content: attr(data-short);
+    font-size: 0.9rem;
+    font-weight: 700;
+  }
+}
+
 .cb {
   --cb-node: 64px;
   display: grid;

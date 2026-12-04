@@ -38,6 +38,7 @@ export const MATERIAL_LABELS = {
   stability_shard: 'Éclat de stabilité',
   spirit_chisel: 'Ciseau des esprits',
   revive_charm: 'Idole de renaissance',
+  resurrection_stone: 'Pierre de résurrection',
 }
 
 export const RECIPES = [
@@ -86,6 +87,23 @@ export const RECIPES = [
       value: 190,
       rarity: 'rare',
       weaponType: 'axe',
+    },
+  },
+  {
+    id: 'recipe_dawn_mace',
+    name: 'Masse de l’aube',
+    rarity: 'rare',
+    description: 'Masse de guérisseur, cerclée de fer clair.',
+    materials: { ore: 5, resin: 2, ether_drop: 2 },
+    result: {
+      kind: 'equipment',
+      slot: 'weapon',
+      baseName: 'Masse de l’aube',
+      attack: 14,
+      defense: 3,
+      value: 190,
+      rarity: 'rare',
+      weaponType: 'mace',
     },
   },
   {
@@ -298,6 +316,15 @@ export const RECIPES = [
 
 export const CONSUMABLES_SHOP = [
   {
+    // à plusieurs seulement : relève un allié tombé (en se tenant contre son corps, ou en combat pour 3 PA)
+    id: 'shop_resurrection_stone',
+    name: 'Pierre de résurrection',
+    price: 180,
+    material: 'resurrection_stone',
+    groupOnly: true,
+    description: 'Relève un allié tombé, à la moitié de ses PV.',
+  },
+  {
     id: 'shop_potion',
     name: 'Potion de santé',
     price: 40,
@@ -405,6 +432,9 @@ export const LOOT_BASES = {
     { name: 'Sceptre des veilleurs', attack: 7, defense: 1, value: 98, weaponType: 'scepter' },
     { name: 'Sceptre des ossements', attack: 9, defense: 2, value: 132, weaponType: 'scepter' },
     { name: 'Sceptre du Néant', attack: 11, defense: 1, value: 150, weaponType: 'scepter' },
+    { name: 'Masse de pèlerin', attack: 5, defense: 1, value: 62, weaponType: 'mace' },
+    { name: 'Masse de l’aube', attack: 7, defense: 2, value: 98, weaponType: 'mace' },
+    { name: 'Marteau de la vigile', attack: 10, defense: 2, value: 144, weaponType: 'mace' },
     { name: 'Flûte d\'os', attack: 5, defense: 0, value: 60, weaponType: 'instrument' },
     { name: 'Luth des veillées', attack: 7, defense: 1, value: 96, weaponType: 'instrument' },
     { name: 'Harpe du voile', attack: 10, defense: 1, value: 142, weaponType: 'instrument' },

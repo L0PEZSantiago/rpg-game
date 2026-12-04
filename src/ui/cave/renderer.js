@@ -272,6 +272,8 @@ export function createCaveRenderer(canvas) {
 
   function actorSprites(list, scene, now, withHero = true, heroFilter = null) {
     const actors = scene.enemies.map((enemy) => ({ ...enemy, hero: false }))
+    // les autres joueurs : même silhouette que le héros, teintée
+    for (const ally of scene.allies ?? []) actors.push({ ...ally, hero: true, ally: true })
     if (withHero) actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
     actors.sort((a, b) => a.y - b.y)
     for (const actor of actors) {
@@ -287,7 +289,8 @@ export function createCaveRenderer(canvas) {
         const frame = Math.floor(now / (actor.walking ? 90 : 170))
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
-        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, heroFilter ? { filter: heroFilter } : {})
+        const filter = actor.ally ? actor.filter : heroFilter
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, filter ? { filter } : {})
       } else {
         const img = image(actor.src)
         if (!img) continue
@@ -355,6 +358,10 @@ export function createCaveRenderer(canvas) {
     torch.addColorStop(1, 'rgba(120, 40, 10, 0)')
     lightCtx.fillStyle = torch
     lightCtx.fillRect(hx - radius, hy - radius, radius * 2, radius * 2)
+    for (const ally of scene.allies ?? []) {
+      // un allié debout porte sa torche ; un corps reste dans la pénombre
+      if (!ally.dead) glow((ally.x + 0.5) * unit, (ally.y + 0.35) * unit, scene.lightRadius * unit * 0.75 * flicker, [255, 200, 130], 0.8 * power)
+    }
 
     // lueurs des éléments interactifs : ils restent repérables de loin
     const pulse = scene.reducedMotion ? 1 : 0.85 + Math.sin(now / 520) * 0.15
@@ -396,6 +403,29 @@ export function createCaveRenderer(canvas) {
     ctx.fillStyle = bloom
     ctx.fillRect(0, 0, canvas.width, canvas.height)
     ctx.globalCompositeOperation = 'source-over'
+  }
+
+  /** Le nom de chaque autre joueur au-dessus de sa tête, et une épée croisée s'il se bat. */
+  function drawAllyNames(scene) {
+    const allies = scene.allies ?? []
+    if (!allies.length) return
+    const size = Math.max(10, Math.round(tile * 0.3))
+    ctx.save()
+    ctx.font = `700 ${size}px system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'bottom'
+    ctx.lineJoin = 'round'
+    for (const ally of allies) {
+      const cx = (ally.x + 0.5) * tile
+      const y = ally.y * tile - tile * 0.55
+      const label = ally.dead ? `✝ ${ally.name}` : ally.fighting ? `⚔ ${ally.name}` : ally.name
+      ctx.lineWidth = Math.max(3, size * 0.32)
+      ctx.strokeStyle = 'rgba(20, 10, 4, 0.9)'
+      ctx.strokeText(label, cx, y)
+      ctx.fillStyle = ally.dead ? '#c9c9c9' : ally.fighting ? '#ffb199' : '#f6e2b0'
+      ctx.fillText(label, cx, y)
+    }
+    ctx.restore()
   }
 
   /* ───────── Eau, marqueurs, particules ───────── */
@@ -615,6 +645,7 @@ export function createCaveRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over'
     drawSprites(sprites, 0.42, false)
     drawMarkers(scene, now)
+    drawAllyNames(scene)
     if (withParticles) drawParticles(scene, now, dt)
   }
 
@@ -675,7 +706,7 @@ export function createCaveRenderer(canvas) {
       ctx.drawImage(stage, edge, 0)
       // le héros par-dessus les deux : il n'est pas coupé au bord qu'il franchit
       const walker = []
-      actorSprites(walker, { ...scene, enemies: [] }, now, true, TORCHLIT)
+      actorSprites(walker, { ...scene, enemies: [], allies: [] }, now, true, TORCHLIT)
       ctx.save()
       ctx.translate(edge, 0)
       drawSprites(walker, 1, true)

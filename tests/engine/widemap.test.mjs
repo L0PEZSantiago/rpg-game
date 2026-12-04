@@ -210,7 +210,9 @@ test('une carte ne s’agrandit qu’une fois, et seulement les cartes de la pro
     engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
     engine.addPlayer(run, { name: 'Di', classId: 'druid' })
     assert.deepEqual(saved(run.world.maps[first].tiles), once.tiles, 'les cases ne changent plus')
-    assert.equal(run.world.maps[first].enemies.length, once.enemies.length, 'pas de monstres ajoutés une deuxième fois')
+    // la carte ne s'agrandit pas deux fois ; à quatre, chaque partie reçoit deux monstres de plus (équilibrage à plusieurs)
+    assert.equal(run.world.maps[first].partyExtras, 2)
+    assert.equal(run.world.maps[first].enemies.length, once.enemies.length + 2 * 2, 'deux monstres de plus par partie, pas une deuxième partie')
     assert.equal(run.world.maps[first].chests.length, once.chests.length)
 
     // une carte où l'on arrive ensuite est agrandie dès sa création

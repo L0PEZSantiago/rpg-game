@@ -19,9 +19,11 @@ const TABLE = {
   druid: ['staff', 'sickle'],
   necromancer: ['scepter'],
   bard: ['instrument'],
+  // le guérisseur, venu avec le jeu à plusieurs : la ligne « masse, bâton » de la table validée
+  healer: ['mace', 'staff'],
 }
 const CLASSES = Object.keys(TABLE)
-const TYPES_IN_PLAY = ['sword', 'axe', 'dagger', 'bow', 'staff', 'sickle', 'scepter', 'instrument']
+const TYPES_IN_PLAY = ['sword', 'axe', 'dagger', 'bow', 'staff', 'sickle', 'scepter', 'instrument', 'mace']
 
 const fixture = (name) => JSON.parse(readFileSync(new URL(`./fixtures/${name}.json`, import.meta.url), 'utf8'))
 const newRun = (engine, classId, seed = 1) => seeded(seed, () => engine.createRun({ name: 'Essai', classId, difficulty: 'normal' }))
@@ -57,15 +59,15 @@ test('la table des armes par classe est celle qui a été validée', () => {
   assert.deepEqual(data.CLASS_WEAPON_TYPES, TABLE)
   assert.deepEqual(data.CLASS_DEFINITIONS.map((entry) => entry.id).sort(), [...CLASSES].sort(), 'chaque classe du jeu a sa ligne')
   assert.deepEqual([...data.DROPPABLE_WEAPON_TYPES].sort(), [...TYPES_IN_PLAY].sort())
-  for (const type of [...TYPES_IN_PLAY, 'mace']) {
+  for (const type of TYPES_IN_PLAY) {
     const entry = data.WEAPON_TYPES[type]
     assert.ok(entry?.label && entry.plural && entry.icon, `type ${type} : nom, pluriel et icône`)
   }
-  assert.deepEqual(data.weaponWielders('staff'), ['mage', 'druid'])
-  assert.deepEqual(data.weaponWielders('mace'), [], 'la masse attend sa classe')
+  assert.deepEqual(data.weaponWielders('staff'), ['mage', 'druid', 'healer'])
+  assert.deepEqual(data.weaponWielders('mace'), ['healer'], 'la masse est au guérisseur')
 })
 
-test('chaque type en jeu a ses armes à trouver, à tous les paliers, et aucune masse ne tombe', () => {
+test('chaque type en jeu a ses armes à trouver, à tous les paliers (masses comprises)', () => {
   const { data } = game
   const bases = data.LOOT_BASES.weapon
   for (const base of bases) {

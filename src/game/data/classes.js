@@ -846,6 +846,97 @@ const RAW_CLASS_DEFINITIONS = [
       },
     ],
   },
+  {
+    // la classe du jeu à plusieurs : elle soigne l'allié le plus blessé, ou tout le groupe d'un
+    // combat, et relève un allié tombé par un sort, à distance (6 cases), sans pierre
+    id: 'healer',
+    name: 'Guérisseur',
+    fantasy: 'Lumière des ruines',
+    intro: 'Il referme les plaies du groupe et ramène ceux qui tombent.',
+    portrait: WIZZARD_ASSET,
+    weapon: '/assets/Weapons/Wood/Wood.png',
+    baseStats: {
+      maxHp: 114,
+      maxMana: 140,
+      attack: 11,
+      defense: 11,
+      speed: 10,
+      critChance: 0.06,
+      ap: 6,
+      mp: 3,
+    },
+    skills: [
+      {
+        id: 'healer_mend',
+        name: 'Main secourable',
+        unlockLevel: 1,
+        description: 'Soigne l’allié le plus blessé du combat (toi, quand tu es seul).',
+        apCost: 3,
+        manaCost: 14,
+        cooldown: 0,
+        effect: 'heal',
+        healRatio: 1.5,
+        allyTarget: 'weakest',
+      },
+      {
+        id: 'healer_smite',
+        name: 'Châtiment',
+        unlockLevel: 1,
+        description: 'Frappe de lumière.',
+        apCost: 3,
+        manaCost: 10,
+        cooldown: 0,
+        effect: 'damage',
+        power: 1.85,
+      },
+      {
+        id: 'healer_aegis',
+        name: 'Égide',
+        unlockLevel: 3,
+        description: '+30% de défense pendant 2 tours.',
+        apCost: 3,
+        manaCost: 16,
+        cooldown: 3,
+        effect: 'buff',
+        buffType: 'defensePercent',
+        buffValue: 0.3,
+        buffTurns: 2,
+      },
+      {
+        id: 'healer_circle',
+        name: 'Cercle de soins',
+        unlockLevel: 5,
+        description: 'Soigne tous les alliés debout du combat.',
+        apCost: 4,
+        manaCost: 26,
+        cooldown: 3,
+        effect: 'heal',
+        healRatio: 1.05,
+        allyTarget: 'all',
+      },
+      {
+        id: 'healer_judgment',
+        name: 'Jugement de l’aube',
+        unlockLevel: 8,
+        description: 'Lumière aveuglante infligeant de lourds dégâts.',
+        apCost: 5,
+        manaCost: 28,
+        cooldown: 4,
+        effect: 'damage',
+        power: 3.3,
+      },
+    ],
+    passives: [
+      {
+        id: 'healer_vigil',
+        tier: 1,
+        name: 'Veille',
+        description: '+10% d’efficacité de guérison.',
+        requires: null,
+        bonuses: { healingDonePercent: 0.1 },
+      },
+    ],
+  },
 ]
 
 const BASE_COMBAT_DEFAULTS = {
@@ -899,6 +990,12 @@ const CLASS_INNATE_PASSIVES = {
     description: '+6 mana/tour et +10% efficacité des soins.',
     bonuses: { manaRegenFlat: 6, healingDonePercent: 0.1 },
   },
+  healer: {
+    id: 'innate_grace',
+    name: 'Grâce',
+    description: '+20% efficacité des soins et +4 mana/tour.',
+    bonuses: { healingDonePercent: 0.2, manaRegenFlat: 4 },
+  },
 }
 
 const SKILL_STATUS_AUGMENTS = {
@@ -933,6 +1030,7 @@ const TREE_CLASS_ALIASES = {
   archer: ['archer'],
   necromancer: ['necroman', 'necromancien', 'necromancer'],
   bard: ['barde', 'bard'],
+  healer: ['guerisseur', 'healer'],
 }
 
 const TREE_BRANCH_REBALANCE = {

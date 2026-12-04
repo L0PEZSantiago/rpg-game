@@ -192,6 +192,7 @@ const STARTER_WEAPON_BY_CLASS = {
   druid: { name: 'Baton de seve', weaponType: 'staff', attack: 5, defense: 1 },
   necromancer: { name: 'Sceptre d\'os', weaponType: 'scepter', attack: 5, defense: 1 },
   bard: { name: 'Luth ferrugineux', weaponType: 'instrument', attack: 5, defense: 1 },
+  healer: { name: 'Masse de novice', weaponType: 'mace', attack: 5, defense: 1 },
 }
 
 /** Part des armes trouvées dont le type convient à un personnage de la campagne. */
@@ -238,9 +239,9 @@ export function playerList(run) {
   return run.playerOrder.map((id) => run.players[id])
 }
 
-/** Les personnages présents sur une carte : ni absents, ni au campement. */
+/** Les personnages présents sur une carte : ni absents, ni au campement, ni à terre. */
 export function playersOnMap(run, mapId) {
-  return playerList(run).filter((player) => !player.away && player.phase !== 'hub' && player.mapId === mapId)
+  return playerList(run).filter((player) => !player.away && !player.dead && player.phase !== 'hub' && player.mapId === mapId)
 }
 
 /** Le combat auquel participe `pid`, ou null. */
@@ -269,11 +270,383 @@ function closeCombat(run, pid) {
 
 /** Vrai si un ennemi de cette carte est déjà pris dans un combat. */
 function enemyInCombat(run, mapId, enemyId) {
-  return run.combats.some((combat) => combat.mapId === mapId && combat.enemyRefId === enemyId)
+  return Boolean(combatHoldingEnemy(run, mapId, enemyId))
 }
 
-/** Journal personnel du personnage `pid`. */
-export function appendLog(run, pid, message) {
+/** Le combat où l'ennemi `enemyId` de la carte est engagé (au premier plan ou en renfort), ou null. */
+function combatHoldingEnemy(run, mapId, enemyId) {
+  return (
+    run.combats.find(
+      (combat) =>
+        combat.mapId === mapId &&
+        (combat.enemyRefId === enemyId || (combat.reinforcements ?? []).some((foe) => foe.enemyRefId === enemyId)),
+    ) ?? null
+  )
+}
+
+/*
+ * Combat partagé. Un combat garde la forme d'un duel pour le joueur et l'ennemi « au premier plan » :
+ * les champs ci-dessous. Les autres joueurs du combat attendent dans `allies` (par personnage), les
+ * autres ennemis dans `reinforcements` ; celui qui agit passe au premier plan juste avant. En groupe,
+ * `party` garde pour chaque joueur : a-t-il fini son tour (ready), est-il à terre (down), sa menace
+ * (threat, qui attire les coups des ennemis), l'ennemi qu'il vise (target) et son rang d'arrivée.
+ * Un combat à un joueur et un ennemi reste un duel tel qu'il a toujours été.
+ */
+const MEMBER_FIELDS = ['playerAp', 'playerEffects', 'playerCooldowns', 'bonusTurnUsed']
+const FOE_FIELDS = [
+  'enemyRefId',
+  'enemyTemplateId',
+  'enemyName',
+  'enemyIsBoss',
+  'enemyStats',
+  'enemyHp',
+  'enemyMana',
+  'enemyFleeResist',
+  'enemyEffects',
+  'enemyCooldowns',
+  'enemyAp',
+  'enemyCharge',
+  'patternPhase',
+  'patternStep',
+  'enraged',
+  'enrageDelay',
+  'foeSlot',
+]
+
+function pickFields(source, keys) {
+  const picked = {}
+  for (const key of keys) {
+    if (source[key] !== undefined) picked[key] = source[key]
+  }
+  return picked
+}
+
+function putFields(target, keys, values) {
+  for (const key of keys) {
+    if (values[key] === undefined) delete target[key]
+    else target[key] = values[key]
+  }
+}
+
+/** Vrai pour un combat à plusieurs joueurs ou contre plusieurs ennemis. */
+export function isGroupCombat(combat) {
+  return Boolean(combat) && (combat.participants.length > 1 || (combat.reinforcements?.length ?? 0) > 0)
+}
+
+/** L'état de chaque joueur d'un combat de groupe (créé au besoin). */
+function partyOf(combat) {
+  combat.party ??= {}
+  let rank = Object.keys(combat.party).length
+  for (const pid of combat.participants) {
+    if (!combat.party[pid]) {
+      combat.party[pid] = { ready: false, down: false, threat: 0, target: combat.enemyRefId, joined: rank }
+      rank += 1
+    }
+  }
+  return combat.party
+}
+
+function standingMembers(combat) {
+  const party = partyOf(combat)
+  return combat.participants.filter((pid) => !party[pid]?.down)
+}
+
+/** Les ennemis d'un combat, celui du premier plan d'abord : copies de leurs champs. */
+export function combatFoes(combat) {
+  if (!combat) return []
+  return [pickFields(combat, FOE_FIELDS), ...(combat.reinforcements ?? []).map((foe) => ({ ...foe }))]
+}
+
+function foeRefs(combat) {
+  return combatFoes(combat)
+    .sort((a, b) => (a.foeSlot ?? 0) - (b.foeSlot ?? 0))
+    .map((foe) => foe.enemyRefId)
+}
+
+/** Fait passer `pid` au premier plan du combat. */
+function bringMemberForward(combat, pid) {
+  const index = combat.participants.indexOf(pid)
+  if (index <= 0) return
+  const current = combat.participants[0]
+  combat.allies ??= {}
+  const mine = combat.allies[pid] ?? { playerAp: 0, playerEffects: [], playerCooldowns: {}, bonusTurnUsed: false }
+  combat.allies[current] = pickFields(combat, MEMBER_FIELDS)
+  putFields(combat, MEMBER_FIELDS, mine)
+  delete combat.allies[pid]
+  combat.participants[index] = current
+  combat.participants[0] = pid
+}
+
+/** Fait passer l'ennemi `refId` au premier plan ; faux s'il n'est pas (ou plus) dans ce combat. */
+function bringFoeForward(combat, refId) {
+  if (combat.enemyRefId === refId) return true
+  const list = combat.reinforcements ?? []
+  const index = list.findIndex((foe) => foe.enemyRefId === refId)
+  if (index < 0) return false
+  const current = pickFields(combat, FOE_FIELDS)
+  putFields(combat, FOE_FIELDS, list[index])
+  list[index] = current
+  return true
+}
+
+/** Avant une action de `pid` : lui et l'ennemi qu'il vise passent au premier plan. */
+function focusCombat(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) return combat
+  const party = partyOf(combat)
+  bringMemberForward(combat, pid)
+  if (!party[pid]?.target || !bringFoeForward(combat, party[pid].target)) {
+    party[pid].target = combat.enemyRefId
+  }
+  return combat
+}
+
+/** Vrai si `pid` est à terre dans son combat. */
+function isDownInCombat(run, pid) {
+  return Boolean(combatOf(run, pid)?.party?.[pid]?.down)
+}
+
+/**
+ * Le combat de `pid` tel que ce joueur le voit : en duel, le combat lui-même ; en groupe, une copie où
+ * les champs du duel sont les siens et ceux de l'ennemi qu'il vise, plus `foes` (tous les ennemis),
+ * `party` et `group: true`. Pour l'affichage seulement : on ne modifie pas cette copie.
+ */
+export function combatViewOf(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) return combat
+  const party = combat.party ?? {}
+  const member = combat.participants[0] === pid ? pickFields(combat, MEMBER_FIELDS) : (combat.allies?.[pid] ?? {})
+  const foes = combatFoes(combat).sort((a, b) => (a.foeSlot ?? 0) - (b.foeSlot ?? 0))
+  const foe = foes.find((entry) => entry.enemyRefId === party[pid]?.target) ?? foes[0]
+  const view = { ...combat }
+  for (const key of [...MEMBER_FIELDS, ...FOE_FIELDS]) delete view[key]
+  return {
+    ...view,
+    playerAp: 0,
+    playerEffects: [],
+    playerCooldowns: {},
+    bonusTurnUsed: false,
+    ...member,
+    ...foe,
+    foes,
+    party: { ...party },
+    self: pid,
+    group: true,
+  }
+}
+
+/** En groupe : ce qui empêche `pid` d'agir maintenant, ou null (et alors il passe au premier plan). */
+function groupTurnBlock(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) return null
+  const entry = partyOf(combat)[pid]
+  if (entry?.down) return { ok: false, reason: 'Tu es à terre.' }
+  if (combat.actor === 'player' && entry?.ready) return { ok: false, reason: 'Tu as fini ton tour : attends tes alliés.' }
+  focusCombat(run, pid)
+  return null
+}
+
+/** En groupe, une action de `pid` lui vaut de la menace : les dégâts infligés et la moitié des soins. */
+function withThreat(run, pid, action) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) return action()
+  const target = combat.enemyRefId
+  const before = combat.enemyHp
+  const hpBefore = playerOf(run, pid).hp
+  const result = action()
+  const after = combatFoes(combat).find((foe) => foe.enemyRefId === target)?.enemyHp ?? 0
+  const entry = combat.party?.[pid]
+  if (entry && run.combats.includes(combat)) {
+    entry.threat += Math.max(0, before - after) + Math.max(0, playerOf(run, pid).hp - hpBefore) * 0.5
+  }
+  return result
+}
+
+/** Le joueur `pid` choisit l'ennemi qu'il vise dans un combat contre plusieurs ennemis. */
+export function selectCombatTarget(run, pid, enemyRefId) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) return { ok: false }
+  if (!combatFoes(combat).some((foe) => foe.enemyRefId === enemyRefId)) return { ok: false, reason: 'Cible introuvable.' }
+  partyOf(combat)[pid].target = enemyRefId
+  return { ok: true }
+}
+
+/** Le monstre le plus proche de `from`, libre et vivant (pas un boss), à `maxSteps` pas au plus. */
+function nearestFreeEnemy(run, mapId, from, maxSteps) {
+  const candidates = ensureMapState(run, mapId)
+    .enemies.filter((enemy) => enemy.alive && !enemy.isBoss && !enemyInCombat(run, mapId, enemy.id))
+    .map((enemy) => ({ enemy, steps: Math.abs(enemy.x - from.x) + Math.abs(enemy.y - from.y) }))
+    .filter((entry) => entry.steps <= maxSteps)
+    .sort((a, b) => a.steps - b.steps)
+  return candidates[0]?.enemy ?? null
+}
+
+/** Ajoute l'ennemi `enemy` à un combat en cours : il agira à la prochaine phase des ennemis. */
+function addFoe(run, pid, combat, enemy) {
+  const template = enemyById(enemy.templateId)
+  if (!template) return null
+  const { scaled, tuning } = scaledEnemyFor(run, pid, enemy, template)
+  const hpRatio = clamp(enemy.currentHp / Math.max(1, template.maxHp), 0.05, 1)
+  const manaRatio = clamp(enemy.currentMana / Math.max(1, template.maxMana || 1), 0, 1)
+  const slots = combatFoes(combat).map((foe) => foe.foeSlot ?? 0)
+  const foe = {
+    enemyRefId: enemy.id,
+    enemyTemplateId: enemy.templateId,
+    enemyName: template.name,
+    enemyIsBoss: enemy.isBoss,
+    enemyStats: scaled,
+    enemyHp: Math.max(1, Math.floor(scaled.maxHp * hpRatio)),
+    enemyMana: Math.floor(scaled.maxMana * manaRatio),
+    enemyFleeResist: template.fleeResist ?? 0.2,
+    enemyEffects: [],
+    enemyCooldowns: {},
+    enemyAp: 0,
+    enrageDelay: enemy.isBoss ? tuning.hp : 1,
+    foeSlot: Math.max(...slots) + 1,
+  }
+  combat.reinforcements ??= []
+  combat.reinforcements.push(foe)
+  return foe
+}
+
+/**
+ * `pid` rejoint le combat en cours sur sa carte : il jouera à la prochaine phase de l'équipe. Un
+ * monstre proche se joint à la mêlée : à plusieurs, on affronte plus de monstres (sans les gonfler).
+ */
+function joinCombat(run, pid, combat) {
+  const me = playerOf(run, pid)
+  if (combat.participants.includes(pid) || combat.participants.length >= MAX_PLAYERS || combat.mapId !== me.mapId) {
+    return null
+  }
+  const preparedBuffs = (me.preparedBuffs ?? []).map((effect) => ({ ...effect, id: uid('prep') }))
+  me.preparedBuffs = []
+  const party = partyOf(combat)
+  combat.participants.push(pid)
+  combat.allies ??= {}
+  combat.allies[pid] = { playerAp: 0, playerEffects: preparedBuffs, playerCooldowns: {}, bonusTurnUsed: false }
+  party[pid] = { ready: combat.actor === 'player', down: false, threat: 0, target: combat.enemyRefId, joined: Object.keys(party).length }
+  const anchor = ensureMapState(run, combat.mapId).enemies.find((enemy) => enemy.id === combat.enemyRefId) ?? me.position
+  const extra = nearestFreeEnemy(run, combat.mapId, anchor, 4)
+  const added = extra ? addFoe(run, pid, combat, extra) : null
+  for (const member of combat.participants) {
+    writeLog(run, member, `${me.name} rejoint le combat${added ? ` ; ${added.enemyName} accourt aussi` : ''}.`)
+  }
+  return combat
+}
+
+/** Les points de vie de chaque ennemi du combat restent sur la carte (au prorata), comme après une fuite. */
+function persistAllFoes(run, combat) {
+  const pid = combat.participants[0]
+  for (const refId of foeRefs(combat)) {
+    if (bringFoeForward(combat, refId)) persistBattleEnemy(run, pid)
+  }
+}
+
+/** `pid` quitte un combat de groupe (fuite, départ) ; les autres continuent. */
+function leaveCombat(run, pid, combat) {
+  const party = partyOf(combat)
+  const others = combat.participants.filter((other) => other !== pid)
+  if (!others.some((other) => !party[other]?.down)) {
+    persistAllFoes(run, combat)
+    closeCombat(run, pid)
+    return
+  }
+  if (combat.participants[0] === pid) {
+    bringMemberForward(combat, others.find((other) => !party[other]?.down) ?? others[0])
+  }
+  combat.participants = combat.participants.filter((other) => other !== pid)
+  delete combat.allies?.[pid]
+  delete party[pid]
+  maybeStartEnemyPhase(run, combat)
+}
+
+/** Fin de la phase de l'équipe dès que tous les joueurs debout ont fini leur tour. */
+function maybeStartEnemyPhase(run, combat) {
+  if (!run.combats.includes(combat) || combat.actor !== 'player') return
+  const party = partyOf(combat)
+  if (standingMembers(combat).some((pid) => !party[pid].ready)) return
+  startEnemyPhase(run, combat)
+}
+
+function startEnemyPhase(run, combat) {
+  combat.actor = 'enemy'
+  combat.turn += 1
+  const clock = clockOf(run).combats[combat.id]
+  if (clock) clock.phaseEndsAt = null
+  for (const refId of foeRefs(combat)) {
+    if (!run.combats.includes(combat)) return
+    if (!bringFoeForward(combat, refId)) continue
+    // début du tour de cet ennemi (points d'action, étourdissement, poison…)
+    startTurn(run, standingMembers(combat)[0] ?? combat.participants[0])
+  }
+}
+
+/** La victime d'un ennemi : le joueur le plus menaçant le plus souvent, parfois un autre. */
+function chooseVictim(combat) {
+  const party = partyOf(combat)
+  const standing = standingMembers(combat)
+  if (standing.length <= 1) return standing[0] ?? null
+  const ranked = [...standing].sort((a, b) => party[b].threat - party[a].threat)
+  return chance(0.7) ? ranked[0] : randomChoice(standing)
+}
+
+/** La phase des ennemis d'un combat de groupe : chacun agit à son tour contre la victime qu'il choisit. */
+function runEnemyPhase(run, combat) {
+  for (const refId of foeRefs(combat)) {
+    if (!run.combats.includes(combat) || combat.actor !== 'enemy') return
+    if (!bringFoeForward(combat, refId)) continue
+    const victim = chooseVictim(combat)
+    if (!victim) break
+    bringMemberForward(combat, victim)
+    enemyActs(run, victim, combat)
+  }
+  if (run.combats.includes(combat) && combat.actor === 'enemy') {
+    endEnemyPhase(run, combat)
+  }
+}
+
+function endEnemyPhase(run, combat) {
+  for (const refId of foeRefs(combat)) {
+    if (bringFoeForward(combat, refId)) combat.enemyEffects = reduceEffects(combat.enemyEffects)
+  }
+  combat.actor = 'player'
+  combat.turn += 1
+  const party = partyOf(combat)
+  const standing = standingMembers(combat)
+  // tous repartent « pas fini » d'abord : si l'un tombe dès le début de son tour (poison), la main ne
+  // doit pas repasser aux ennemis sous prétexte que les suivants n'ont pas encore été réveillés
+  for (const pid of standing) party[pid].ready = false
+  for (const pid of standing) {
+    if (!run.combats.includes(combat) || combat.actor !== 'player') return
+    if (party[pid].down) continue
+    bringMemberForward(combat, pid)
+    // début du tour de ce joueur (points d'action, étourdissement, poison…)
+    startTurn(run, pid)
+  }
+  if (run.combats.includes(combat) && isGroupCombat(combat) && !standingMembers(combat).length) {
+    persistAllFoes(run, combat)
+    closeCombat(run, combat.participants[0])
+  }
+}
+
+/** En groupe, fin du tour de `pid` (ou de la phase des ennemis). */
+function groupEndTurn(run, pid, combat) {
+  if (combat.actor !== 'player') return
+  const party = partyOf(combat)
+  if (party[pid]?.ready || party[pid]?.down) {
+    maybeStartEnemyPhase(run, combat)
+    return
+  }
+  bringMemberForward(combat, pid)
+  if (closePlayerTurn(run, pid, combat)) {
+    return
+  }
+  party[pid].ready = true
+  maybeStartEnemyPhase(run, combat)
+}
+
+/** Écrit dans le journal de `pid`, et de lui seul. */
+function writeLog(run, pid, message) {
   const log = playerOf(run, pid).eventLog
   const text = message.slice(0, MAX_EVENT_LENGTH)
   log.unshift(`[${timestamp()}] ${text}`)
@@ -282,13 +655,32 @@ export function appendLog(run, pid, message) {
   }
 }
 
+/**
+ * Journal personnel du personnage `pid`. Pendant un combat partagé, ses alliés du combat lisent
+ * aussi la ligne, précédée de son nom : chacun suit ce que font les autres et ce qu'ils subissent.
+ */
+export function appendLog(run, pid, message) {
+  writeLog(run, pid, message)
+  const combat = run.combats?.length ? combatOf(run, pid) : null
+  if (combat && combat.participants.length > 1) {
+    const name = playerOf(run, pid).name
+    for (const other of combat.participants) {
+      if (other !== pid) writeLog(run, other, `${name} — ${message}`)
+    }
+  }
+}
+
 function xpForLevel(level) {
   return Math.floor(120 + (level - 1) * 90 + (level - 1) * (level - 1) * 40)
 }
 
+/** Matériaux qui n'entrent dans le sac qu'une fois trouvés (la pierre de résurrection n'existe qu'à plusieurs). */
+const MATERIALS_ON_DEMAND = new Set(['resurrection_stone'])
+
 function createMaterialBag() {
   const bag = {}
   for (const key of Object.keys(MATERIAL_LABELS)) {
+    if (MATERIALS_ON_DEMAND.has(key)) continue
     bag[key] = 0
   }
   // Ensure misty_heart exists even if not yet in saved states
@@ -1284,13 +1676,16 @@ function startCellFor(run, mapId) {
  * Ajoute un personnage à la campagne, sur la première carte. Renvoie sa fiche (son `id`
  * sert ensuite à toutes les fonctions du moteur), ou null si la campagne est complète.
  */
-export function addPlayer(run, { name, classId }) {
+export function addPlayer(run, { name, classId, device = null }) {
   if (run.playerOrder.length >= MAX_PLAYERS) {
     return null
   }
   run.playerSeq = (run.playerSeq ?? 0) + 1
   const id = `p${run.playerSeq}`
   const character = createCharacter(id, { name, classId }, run.metadata.difficulty)
+  if (device) {
+    character.device = String(device)
+  }
   const mapId = MAP_ORDER[0]
   if (run.playerOrder.length === 1) {
     // La campagne devient une campagne à plusieurs : ses cartes déjà visitées reçoivent leur
@@ -1365,6 +1760,7 @@ function ensureMapState(run, mapId) {
 function ensurePlayerState(player) {
   player.materials ??= createMaterialBag()
   for (const key of Object.keys(MATERIAL_LABELS)) {
+    if (MATERIALS_ON_DEMAND.has(key)) continue
     player.materials[key] ??= 0
   }
   player.inventory ??= []
@@ -1521,6 +1917,8 @@ export function hydrateRun(rawSnapshot) {
   for (const combat of run.combats) {
     combat.mapId ??= playerOf(run, combat.participants[0]).mapId
   }
+  // un départ en groupe ne survit pas à un rechargement
+  delete run.travel
   ensureShopStockState(run)
 
   // N'hydrate que les maps déjà existantes dans la sauvegarde (pas de création lazily pour les maps non encore atteintes)
@@ -1930,6 +2328,157 @@ export function dismissLevelUpModal(run, pid) {
   me.levelUpModal = null
 }
 
+/**
+ * Rattrapage : un personnage resté loin derrière les autres (absent pendant qu'ils avançaient, ou
+ * créé dans une campagne avancée) remonte à un niveau de moins que le plus avancé d'entre eux.
+ * Rend le nombre de niveaux gagnés.
+ */
+export function catchUpLevel(run, pid) {
+  const me = playerOf(run, pid)
+  const best = Math.max(0, ...playerList(run).filter((other) => other.id !== pid).map((other) => other.level ?? 1))
+  const target = best - 1
+  if ((me.level ?? 1) >= target) {
+    return 0
+  }
+  const before = me.level
+  for (let guard = 0; guard < 80 && me.level < target; guard += 1) {
+    grantXp(run, pid, Math.max(1, me.nextXp - me.xp))
+  }
+  appendLog(run, pid, `Rattrapage : tu passes du niveau ${before} au niveau ${me.level} pour rester avec le groupe.`)
+  return me.level - before
+}
+
+/*
+ * Départ en groupe. Sur le portail de sortie, un joueur peut partir seul (campement ou carte suivante),
+ * ou proposer au groupe de partir ensemble : les autres joueurs présents sur sa carte (debout, hors
+ * combat) reçoivent la proposition ; quand tous ont répondu, ceux qui ont accepté partent avec lui
+ * vers la carte suivante, les autres restent.
+ */
+function travelConcerned(run, travel) {
+  return playerList(run).filter((player) => !player.away && !player.dead && player.mapId === travel.mapId && !combatOf(run, player.id))
+}
+
+function resolveGroupTravel(run) {
+  const travel = run.travel
+  if (!travel) return null
+  const concerned = travelConcerned(run, travel)
+  if (!concerned.some((player) => player.id === travel.by)) {
+    run.travel = null
+    return null
+  }
+  if (concerned.some((player) => travel.answers[player.id] === undefined)) {
+    return null
+  }
+  run.travel = null
+  const going = concerned.filter((player) => travel.answers[player.id])
+  for (const player of going) {
+    player.hubReturnMapId = null
+    startNextLevel(run, player.id)
+  }
+  return going.map((player) => player.id)
+}
+
+/** `pid`, sur le portail de sortie ouvert, propose aux autres de partir ensemble. */
+export function proposeGroupTravel(run, pid) {
+  const me = playerOf(run, pid)
+  if (!isGroupCampaign(run)) {
+    return { ok: false, reason: 'Tu joues seul.' }
+  }
+  const state = currentMapState(run, pid)
+  if (!state.bossDefeated) {
+    return { ok: false, reason: 'La sortie est encore verrouillée.' }
+  }
+  if (!state.exit || state.exit.x !== me.position.x || state.exit.y !== me.position.y) {
+    return { ok: false, reason: 'Va jusqu’au portail de sortie pour proposer le départ.' }
+  }
+  const travel = { by: pid, mapId: me.mapId, answers: { [pid]: true } }
+  const others = travelConcerned(run, travel).filter((player) => player.id !== pid)
+  if (!others.length) {
+    return { ok: false, reason: 'Personne d’autre ici : pars seul.' }
+  }
+  run.travel = travel
+  for (const other of others) {
+    appendLog(run, other.id, `${me.name} propose au groupe de partir vers la suite.`)
+  }
+  return { ok: true, waiting: others.map((player) => player.id) }
+}
+
+/** `pid` répond à la proposition de départ en groupe (oui : il part avec, non : il reste). */
+export function answerGroupTravel(run, pid, accept) {
+  const travel = run.travel
+  if (!travel || !travelConcerned(run, travel).some((player) => player.id === pid)) {
+    return { ok: false, reason: 'Aucun départ proposé.' }
+  }
+  travel.answers[pid] = Boolean(accept)
+  const going = resolveGroupTravel(run)
+  return { ok: true, departed: Boolean(going), going: going ?? [] }
+}
+
+/** Celui qui a proposé le départ y renonce. */
+export function cancelGroupTravel(run, pid) {
+  if (run.travel?.by !== pid) {
+    return { ok: false }
+  }
+  run.travel = null
+  return { ok: true }
+}
+
+/** Le joueur a fermé la fenêtre de butin. */
+export function clearPendingLoot(run, pid) {
+  playerOf(run, pid).pendingLootModal = null
+}
+
+/** Le PNJ `npcId` de la carte du joueur a été salué : il ne se présente plus. */
+export function markNpcMet(run, pid, npcId) {
+  const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId)
+  if (npc) {
+    npc.met = true
+  }
+}
+
+/** Le PNJ `npcId` a donné son indice. */
+export function markNpcHintGiven(run, pid, npcId) {
+  const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId)
+  if (npc) {
+    npc.hintGiven = true
+  }
+}
+
+/**
+ * Le joueur de `pid` arrive dans la partie (present = true) ou la quitte. Un personnage absent reste
+ * dans la campagne mais n'est plus sur la carte : les ennemis l'ignorent. S'il se battait, il quitte
+ * le combat comme s'il avait fui (le monstre reste blessé). À son retour, il reprend là où il était.
+ */
+export function setPlayerPresence(run, pid, present) {
+  const me = playerOf(run, pid)
+  if (!me || Boolean(me.away) === !present) {
+    return false
+  }
+  if (present) {
+    me.away = false
+    if (!run.world.maps[me.mapId]) {
+      ensureMapState(run, me.mapId)
+    }
+    noteArrival(run, me.mapId)
+    revealAround(run, me.mapId, me.position.x, me.position.y, 2)
+    appendLog(run, pid, `${me.name} rejoint la partie.`)
+    catchUpLevel(run, pid)
+    return true
+  }
+  const combat = combatOf(run, pid)
+  if (combat && isGroupCombat(combat)) {
+    leaveCombat(run, pid, combat)
+  } else if (combat) {
+    persistBattleEnemy(run, pid)
+    closeCombat(run, pid)
+  }
+  me.away = true
+  // un départ en groupe ne l'attend plus
+  if (run.travel?.by === pid) run.travel = null
+  else if (run.travel) resolveGroupTravel(run)
+  return true
+}
+
 export function currentMap(run, pid) {
   const me = playerOf(run, pid)
   return mapOf(run, me.mapId)
@@ -2146,6 +2695,20 @@ export function nearbyInteractions(run, pid) {
   }
   for (const lever of map?.levers ?? []) {
     if (!(mapState.levers?.[lever.id] ?? false) && withinReach(run, pid, lever)) push('lever', lever.id, lever)
+  }
+  // à plusieurs : le butin d'un monstre à fouiller, le corps d'un allié tombé à relever
+  for (const bag of mapState.lootBags ?? []) {
+    if (withinReach(run, pid, bag)) push('bag', bag.id, bag)
+  }
+  for (const other of playerList(run)) {
+    if (other.id === pid || !other.dead || other.away || other.mapId !== me.mapId || combatOf(run, other.id)) continue
+    const steps = Math.abs(me.position.x - other.position.x) + Math.abs(me.position.y - other.position.y)
+    if (steps <= reviveRange(run, pid)) push('corpse', other.id, { x: other.position.x, y: other.position.y, id: other.id, name: other.name })
+  }
+  if (me.phase !== 'hub') {
+    for (const ally of alliesInReach(run, pid)) {
+      push('ally', ally.id, { x: ally.position.x, y: ally.position.y, id: ally.id, name: ally.name })
+    }
   }
   return list
 }
@@ -2853,6 +3416,10 @@ export function openNearbyChest(run, pid, target = null) {
   }
 
   chest.opened = true
+  if (isGroupCampaign(run) && chance(0.06)) {
+    addMaterial(run, pid, 'resurrection_stone', 1)
+    appendLog(run, pid, 'Une pierre de résurrection brille au fond du coffre.')
+  }
 
   const map = currentMap(run, pid)
   if (map?.isTutorial) {
@@ -3163,7 +3730,213 @@ function persistBattleEnemy(run, pid) {
   enemy.currentMana = Math.max(0, Math.floor(battle.enemyMana))
 }
 
-function resolveEnemyDeath(run, pid, enemyRef) {
+/**
+ * À plusieurs, un monstre vaincu rapporte à chaque participant toute son expérience et une part égale
+ * de son or ; son butin (un seul tirage) reste sur sa case, dans une bourse que chacun peut fouiller.
+ */
+function resolveGroupKill(run, pid, enemyRef, participants) {
+  const mapState = currentMapState(run, pid)
+  const enemy = mapState.enemies.find((entry) => entry.id === enemyRef.id)
+  if (!enemy) {
+    return
+  }
+  enemy.alive = false
+  enemy.currentHp = 0
+  enemy.currentMana = 0
+
+  const template = enemyById(enemy.templateId)
+  const name = template?.name ?? 'Ennemi'
+  const difficulty = difficultyFor(run)
+  const xp = Math.floor((template?.xpReward ?? 50) * difficulty.xpMultiplier)
+  const bossMultiplier = enemy.isBoss ? BOSS_GOLD_MULTIPLIER : 1
+  const gold = Math.max(1, Math.floor((template?.goldReward ?? 20) * difficulty.lootMultiplier * ENEMY_GOLD_REWARD_FACTOR * bossMultiplier))
+  const members = participants.filter((id) => run.players[id])
+  const share = Math.floor(gold / members.length)
+
+  const materials = {}
+  for (const drop of enemyMaterialDrops(enemy)) {
+    materials[drop.material] = (materials[drop.material] ?? 0) + drop.quantity
+  }
+  const shouldDropEquipment = enemy.isBoss || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE)
+  const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
+  const items = Array.from({ length: lootCount }, () => buildLootItem({ run, pid, isBoss: enemy.isBoss, sourceName: name }))
+  if (enemy.isBoss) {
+    const map = currentMap(run, pid)
+    const isBonusLootMap = Boolean(map?.isSecret || map?.isSecretRoom)
+    if (chance(isBonusLootMap ? 0.28 : 0.15)) {
+      items.push(buildSpiritStone(run, pid, rarityRoll({ run, pid, isBoss: true, bias: isBonusLootMap ? 'epic' : null })))
+    }
+  }
+  // les pierres de résurrection se trouvent sur les boss, parfois sur les autres monstres
+  if (chance(enemy.isBoss ? 0.5 : 0.04)) {
+    materials.resurrection_stone = (materials.resurrection_stone ?? 0) + 1
+  }
+  const bag = items.length || Object.keys(materials).length
+  if (bag) {
+    mapState.lootBags ??= []
+    mapState.lootBags.push({ id: uid('bag'), x: enemy.x, y: enemy.y, name, items, materials })
+  }
+
+  members.forEach((member, index) => {
+    const me = playerOf(run, member)
+    const earned = share + (index === 0 ? gold - share * members.length : 0)
+    me.gold += earned
+    recordQuestKill(run, member, enemy.templateId)
+    grantXp(run, member, xp)
+    if (me.dead) {
+      // une montée de niveau rend ses points de vie : pas à quelqu'un qui est à terre
+      me.hp = 0
+    }
+    // le bilan s'additionne d'un ennemi à l'autre : il s'affiche à la fin du combat
+    const earlier = me.pendingLootModal?.group ? me.pendingLootModal : null
+    me.pendingLootModal = {
+      enemyName: earlier ? `${earlier.enemyName}, ${name}` : name,
+      xp: (earlier?.xp ?? 0) + xp,
+      gold: (earlier?.gold ?? 0) + earned,
+      materials: [],
+      items: [],
+      bag: Boolean(bag) || Boolean(earlier?.bag),
+      group: true,
+    }
+    writeLog(run, member, `${name} vaincu : +${xp} XP, +${earned} or${bag ? ' ; son butin est à récupérer sur place' : ''}.`)
+  })
+
+  if (enemy.isBoss) {
+    mapState.bossDefeated = true
+    for (const member of members) {
+      writeLog(run, member, `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
+    }
+  }
+}
+
+/**
+ * Les alliés à qui `pid` peut donner quelque chose : debout, hors combat, sur sa carte et à une case
+ * au plus — ou tous deux au campement de la même carte.
+ */
+export function alliesInReach(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me || me.dead || combatOf(run, pid)) {
+    return []
+  }
+  return playerList(run).filter((other) => {
+    if (other.id === pid || other.away || other.dead || other.mapId !== me.mapId || combatOf(run, other.id)) return false
+    if (me.phase === 'hub' || other.phase === 'hub') return me.phase === 'hub' && other.phase === 'hub'
+    return Math.abs(other.position.x - me.position.x) + Math.abs(other.position.y - me.position.y) <= 1
+  })
+}
+
+/**
+ * Échanges entre joueurs : `pid` donne à l'allié `targetPid`, qui doit être à portée (alliesInReach),
+ *   { itemId, quantity? }   un objet de son sac (pas un objet porté) ; une pile se donne en partie ou en entier
+ *   { material, quantity? } des matériaux (un par défaut)
+ *   { gold }                de l'or
+ * Ce qui est donné passe aussitôt chez l'autre : pour un échange, chacun donne à son tour.
+ */
+export function giveToAlly(run, pid, targetPid, gift = {}) {
+  const me = playerOf(run, pid)
+  const target = alliesInReach(run, pid).find((other) => other.id === targetPid)
+  if (!target) {
+    return { ok: false, reason: 'Approche-toi de ton allié pour lui donner quelque chose.' }
+  }
+  if (gift.itemId) {
+    const item = me.inventory.find((entry) => entry.id === gift.itemId)
+    if (!item) {
+      return { ok: false, reason: 'Cet objet n’est pas dans ton sac.' }
+    }
+    const stack = Math.max(1, item.quantity ?? 1)
+    const quantity = clamp(Math.floor(Number(gift.quantity) || stack), 1, stack)
+    if (quantity < stack) {
+      item.quantity = stack - quantity
+      addInventoryItem(run, targetPid, { ...deepClone(item), id: uid('gift'), quantity })
+    } else {
+      removeInventoryItem(run, pid, item.id)
+      addInventoryItem(run, targetPid, item)
+    }
+    const label = `${item.name}${quantity > 1 ? ` x${quantity}` : ''}`
+    appendLog(run, pid, `Tu donnes ${label} à ${target.name}.`)
+    appendLog(run, targetPid, `${me.name} te donne ${label}.`)
+    return { ok: true, given: label }
+  }
+  if (gift.material) {
+    const material = String(gift.material)
+    const owned = Object.hasOwn(MATERIAL_LABELS, material) ? (me.materials[material] ?? 0) : 0
+    if (owned < 1) {
+      return { ok: false, reason: 'Tu n’en as pas.' }
+    }
+    const quantity = clamp(Math.floor(Number(gift.quantity) || 1), 1, owned)
+    me.materials[material] = owned - quantity
+    addMaterial(run, targetPid, material, quantity)
+    const label = `${MATERIAL_LABELS[material]} x${quantity}`
+    appendLog(run, pid, `Tu donnes ${label} à ${target.name}.`)
+    appendLog(run, targetPid, `${me.name} te donne ${label}.`)
+    return { ok: true, given: label }
+  }
+  const gold = Math.floor(Number(gift.gold) || 0)
+  if (gold > 0) {
+    if (me.gold < gold) {
+      return { ok: false, reason: 'Tu n’as pas autant d’or.' }
+    }
+    me.gold -= gold
+    target.gold += gold
+    appendLog(run, pid, `Tu donnes ${gold} or à ${target.name}.`)
+    appendLog(run, targetPid, `${me.name} te donne ${gold} or.`)
+    return { ok: true, given: `${gold} or` }
+  }
+  return { ok: false, reason: 'Rien à donner.' }
+}
+
+/** Les bourses de butin à portée de `pid` (sur sa case ou à côté). */
+export function nearbyLootBags(run, pid) {
+  const me = playerOf(run, pid)
+  return (currentMapState(run, pid).lootBags ?? []).filter(
+    (bag) => Math.abs(bag.x - me.position.x) + Math.abs(bag.y - me.position.y) <= 1,
+  )
+}
+
+/**
+ * `pid` prend dans la bourse `bagId` : un objet (son identifiant), ou 'materials' pour tous les
+ * matériaux. Une bourse vide disparaît. Rend ce qui a été pris.
+ */
+export function takeFromLootBag(run, pid, bagId, what = 'materials') {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const state = currentMapState(run, pid)
+  const bag = (state.lootBags ?? []).find((entry) => entry.id === bagId)
+  if (!bag || Math.abs(bag.x - me.position.x) + Math.abs(bag.y - me.position.y) > 1) {
+    return { ok: false, reason: 'Cette bourse n’est pas à portée.' }
+  }
+  let taken = null
+  if (what === 'materials') {
+    taken = { materials: { ...bag.materials } }
+    for (const [material, quantity] of Object.entries(bag.materials)) {
+      addMaterial(run, pid, material, quantity)
+    }
+    bag.materials = {}
+    const list = Object.entries(taken.materials).map(([material, quantity]) => `${MATERIAL_LABELS[material] ?? material} x${quantity}`)
+    if (list.length) appendLog(run, pid, `Tu ramasses ${list.join(', ')}.`)
+  } else {
+    const index = bag.items.findIndex((item) => item.id === what)
+    if (index < 0) {
+      return { ok: false, reason: 'Quelqu’un l’a déjà pris.' }
+    }
+    const [item] = bag.items.splice(index, 1)
+    addInventoryItem(run, pid, item)
+    taken = { item }
+    appendLog(run, pid, `Tu prends ${item.name}.`)
+  }
+  if (!bag.items.length && !Object.keys(bag.materials).length) {
+    state.lootBags = state.lootBags.filter((entry) => entry.id !== bagId)
+  }
+  return { ok: true, ...taken }
+}
+
+function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
+  if (isGroupCampaign(run)) {
+    resolveGroupKill(run, pid, enemyRef, participants)
+    return
+  }
   const me = playerOf(run, pid)
   const mapState = currentMapState(run, pid)
   const enemy = mapState.enemies.find((entry) => entry.id === enemyRef.id)
@@ -3341,6 +4114,9 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (combatOf(run, pid)) {
     return { ok: false, reason: 'Impossible de se déplacer en combat.' }
   }
+  if (me.dead) {
+    return { ok: false, reason: 'Tu es tombé : un allié peut te relever avec une pierre de résurrection.' }
+  }
 
   const map = currentMap(run, pid)
   const mapState = currentMapState(run, pid)
@@ -3352,10 +4128,11 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (!mapIsWalkable(map, nx, ny, mapState.tiles)) {
     return { ok: false, reason: 'Case bloquee.' }
   }
-  // Un ennemi déjà aux prises avec un autre joueur garde sa case (rejoindre son combat viendra plus tard).
+  // Un ennemi déjà aux prises avec un autre joueur garde sa case : s'en approcher, c'est rejoindre son combat.
   const occupant = enemyAtPosition(run, nx, ny, map.id)
   if (occupant && enemyInCombat(run, map.id, occupant.id)) {
-    return { ok: false, reason: 'Cet ennemi est déjà en plein combat.' }
+    const joined = joinCombat(run, pid, combatHoldingEnemy(run, map.id, occupant.id))
+    return joined ? { ok: true, combat: true, joined: true } : { ok: false, reason: 'Cet ennemi est déjà en plein combat.' }
   }
 
   me.position = { x: nx, y: ny }
@@ -3377,6 +4154,13 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (adjacentEnemy) {
     startCombat(run, pid, adjacentEnemy)
     return { ok: true, combat: true, trapEvent }
+  }
+  // à côté d'un combat d'allié : on le rejoint
+  const besideFight = ensureMapState(run, map.id).enemies.find(
+    (entry) => entry.alive && Math.abs(entry.x - nx) + Math.abs(entry.y - ny) === 1 && enemyInCombat(run, map.id, entry.id),
+  )
+  if (besideFight && joinCombat(run, pid, combatHoldingEnemy(run, map.id, besideFight.id))) {
+    return { ok: true, combat: true, joined: true, trapEvent }
   }
 
   const deferPortalTransition = options.deferPortalTransition ?? false
@@ -3832,32 +4616,44 @@ function startTurn(run, pid) {
   }
 }
 
-function endTurn(run, pid) {
+/** Fin du tour du joueur au premier plan ; vrai s'il gagne un tour bonus (il rejoue aussitôt). */
+function closePlayerTurn(run, pid, battle) {
   const me = playerOf(run, pid)
+  battle.playerEffects = reduceEffects(battle.playerEffects)
+
+  if (!battle.bonusTurnUsed) {
+    const playerStats = derivedStats(run, pid)
+    const speedAdvantage = playerStats.speed - (battle.enemyStats.speed ?? 5)
+    if (speedAdvantage >= 4) {
+      const bonusChance = Math.min(0.65, speedAdvantage * 0.05)
+      if (chance(bonusChance)) {
+        battle.bonusTurnUsed = true
+        battle.playerAp = Math.ceil(playerStats.ap * 0.5)
+        appendLog(run, pid, `Rapidité: ${me.name} agit à nouveau !`)
+        return true
+      }
+    }
+  }
+
+  const endStats = derivedStats(run, pid)
+  me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat, 0, endStats.maxMana)
+  return false
+}
+
+function endTurn(run, pid) {
   const battle = combatOf(run, pid)
   if (!battle) {
     return
   }
+  if (isGroupCombat(battle)) {
+    groupEndTurn(run, pid, battle)
+    return
+  }
 
   if (battle.actor === 'player') {
-    battle.playerEffects = reduceEffects(battle.playerEffects)
-
-    if (!battle.bonusTurnUsed) {
-      const playerStats = derivedStats(run, pid)
-      const speedAdvantage = playerStats.speed - (battle.enemyStats.speed ?? 5)
-      if (speedAdvantage >= 4) {
-        const bonusChance = Math.min(0.65, speedAdvantage * 0.05)
-        if (chance(bonusChance)) {
-          battle.bonusTurnUsed = true
-          battle.playerAp = Math.ceil(playerStats.ap * 0.5)
-          appendLog(run, pid, `Rapidité: ${me.name} agit à nouveau !`)
-          return
-        }
-      }
+    if (closePlayerTurn(run, pid, battle)) {
+      return
     }
-
-    const endStats = derivedStats(run, pid)
-    me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat, 0, endStats.maxMana)
     battle.actor = 'enemy'
   } else {
     battle.enemyEffects = reduceEffects(battle.enemyEffects)
@@ -4498,11 +5294,33 @@ function finishCombatVictory(run, pid) {
   if (!battle) {
     return
   }
-  resolveEnemyDeath(run, pid, { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss })
-  closeCombat(run, pid)
+  const fallen = { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss }
+  if (!isGroupCombat(battle)) {
+    resolveEnemyDeath(run, pid, fallen, battle.participants)
+    closeCombat(run, pid)
+    return
+  }
+  // en groupe : l'ennemi du premier plan tombe, le combat continue tant qu'il en reste
+  resolveEnemyDeath(run, pid, fallen, battle.participants)
+  const rest = battle.reinforcements ?? []
+  if (!rest.length) {
+    closeCombat(run, pid)
+    return
+  }
+  putFields(battle, FOE_FIELDS, rest.shift())
+  if (!rest.length) {
+    delete battle.reinforcements
+  }
+  for (const entry of Object.values(partyOf(battle))) {
+    if (entry.target === fallen.id) entry.target = battle.enemyRefId
+  }
 }
 
 function resolvePlayerDeath(run, pid) {
+  if (isGroupCampaign(run)) {
+    resolveGroupDeath(run, pid)
+    return
+  }
   const me = playerOf(run, pid)
   persistBattleEnemy(run, pid)
   const difficulty = difficultyFor(run)
@@ -4531,13 +5349,176 @@ function resolvePlayerDeath(run, pid) {
   appendLog(run, pid, `Defaite: respawn et perte de ${penalty} or.`)
 }
 
+/** Les statistiques d'un ennemi au combat, pour le joueur `pid` (difficulté, étage, réglage). */
+function scaledEnemyFor(run, pid, enemy, template) {
+  const difficulty = difficultyFor(run)
+  const map = currentMap(run, pid)
+  const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run, pid) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
+  const scaled = applyDifficultyToEnemy(template, difficulty, mapLevelScale)
+  const tuning = enemyTuning(run, pid, enemy.isBoss)
+  scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * tuning.hp))
+  scaled.attack = Math.max(1, Math.floor(scaled.attack * tuning.attack))
+  return { scaled, tuning }
+}
+
+/**
+ * À plusieurs, un joueur qui tombe reste à terre là où il est (son corps est sur la carte) jusqu'à ce
+ * qu'un allié le relève avec une pierre de résurrection, ou qu'il abandonne (hors hardcore). En
+ * hardcore, la campagne n'est perdue que si tous les joueurs présents sont à terre en même temps.
+ * L'Idole de renaissance relève toujours sur place.
+ */
+function resolveGroupDeath(run, pid) {
+  const me = playerOf(run, pid)
+  const combat = combatOf(run, pid)
+  const group = isGroupCombat(combat)
+  me.deaths += 1
+
+  if ((me.materials.revive_charm ?? 0) > 0) {
+    if (combat && !group) {
+      persistBattleEnemy(run, pid)
+      closeCombat(run, pid)
+    }
+    me.materials.revive_charm -= 1
+    const stats = derivedStats(run, pid)
+    me.hp = Math.max(1, Math.floor(stats.maxHp * 0.5))
+    appendLog(run, pid, `Idole de renaissance brisée ! Vous revenez à 50% de vos PV (${me.materials.revive_charm} restante(s)).`)
+    return
+  }
+
+  me.hp = 0
+  me.dead = true
+  writeLog(run, pid, 'Tu es tombé. Un allié peut te relever avec une pierre de résurrection.')
+  if (combat && group) {
+    const party = partyOf(combat)
+    party[pid].down = true
+    party[pid].ready = true
+    for (const member of combat.participants) {
+      if (member !== pid) writeLog(run, member, `${me.name} est à terre !`)
+    }
+    if (!standingMembers(combat).length) {
+      persistAllFoes(run, combat)
+      closeCombat(run, pid)
+    } else {
+      maybeStartEnemyPhase(run, combat)
+    }
+  } else if (combat) {
+    persistBattleEnemy(run, pid)
+    closeCombat(run, pid)
+  }
+
+  const present = playerList(run).filter((player) => !player.away)
+  if (difficultyFor(run).permadeath && present.every((player) => player.dead)) {
+    run.gameOver = true
+    run.hardcoreDeath = true
+    appendLog(run, pid, 'Tout le groupe est tombé : mort définitive en mode hardcore. Campagne perdue.')
+  }
+}
+
+/** Un joueur à terre abandonne (hors hardcore) : il repart du début de la carte et perd 20 % de son or. */
+export function giveUpAfterDeath(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me?.dead) {
+    return { ok: false, reason: 'Tu es debout.' }
+  }
+  if (difficultyFor(run).permadeath) {
+    return { ok: false, reason: 'En hardcore, seul un allié peut te relever.' }
+  }
+  const combat = combatOf(run, pid)
+  if (combat) {
+    leaveCombat(run, pid, combat)
+  }
+  me.dead = false
+  const penalty = Math.floor(me.gold * 0.2)
+  me.gold = Math.max(0, me.gold - penalty)
+  me.position = { ...currentMapState(run, pid).start }
+  syncVitals(run, pid, true)
+  appendLog(run, pid, `Tu reprends tes esprits au départ de la carte (-${penalty} or).`)
+  return { ok: true, penalty }
+}
+
+/** Les pierres de résurrection n'existent qu'à plusieurs. */
+const RESURRECT_AP_COST = 3
+/** Le sort du guérisseur : sans pierre, à distance, contre du mana (et un peu plus de PA en combat). */
+const HEALER_REVIVE = { mana: 40, ap: 4, range: 6 }
+
+/** Vrai si `pid` relève par son sort de guérisseur (plutôt que par une pierre). */
+function revivesBySpell(run, pid) {
+  const me = playerOf(run, pid)
+  return me.classId === 'healer' && me.mana >= HEALER_REVIVE.mana
+}
+
+/** Jusqu'où `pid` peut relever un allié hors combat, en cases. */
+export function reviveRange(run, pid) {
+  return revivesBySpell(run, pid) ? HEALER_REVIVE.range : 1
+}
+
+/**
+ * `pid` relève l'allié `targetPid` avec une pierre de résurrection : hors combat en se tenant contre
+ * son corps, en combat (le même) pour 3 PA. L'allié revient à la moitié de ses points de vie.
+ */
+export function resurrectAlly(run, pid, targetPid) {
+  const me = playerOf(run, pid)
+  const target = playerOf(run, targetPid)
+  if (!target || !target.dead || targetPid === pid) {
+    return { ok: false, reason: 'Personne à relever.' }
+  }
+  if (me.dead) {
+    return { ok: false, reason: 'Tu es à terre toi aussi.' }
+  }
+  const bySpell = revivesBySpell(run, pid)
+  if (!bySpell && (me.materials.resurrection_stone ?? 0) < 1) {
+    return { ok: false, reason: me.classId === 'healer' ? `Il faut ${HEALER_REVIVE.mana} mana, ou une pierre de résurrection.` : 'Il faut une pierre de résurrection.' }
+  }
+  const apCost = bySpell ? HEALER_REVIVE.ap : RESURRECT_AP_COST
+  const combat = combatOf(run, pid)
+  if (combat) {
+    if (!combat.participants.includes(targetPid)) {
+      return { ok: false, reason: 'Il n’est pas dans ton combat.' }
+    }
+    const blocked = groupTurnBlock(run, pid)
+    if (blocked) return blocked
+    if (combat.actor !== 'player') return { ok: false, reason: 'Ce n’est pas ton tour.' }
+    if (combat.playerAp < apCost) return { ok: false, reason: `Il faut ${apCost} PA.` }
+    combat.playerAp -= apCost
+    const entry = partyOf(combat)[targetPid]
+    entry.down = false
+    // il rejoue à la prochaine phase de l'équipe
+    entry.ready = true
+  } else {
+    if (combatOf(run, targetPid)) {
+      return { ok: false, reason: 'Son combat continue : rejoins-le pour le relever.' }
+    }
+    const steps = Math.abs(me.position.x - target.position.x) + Math.abs(me.position.y - target.position.y)
+    if (target.mapId !== me.mapId || steps > reviveRange(run, pid)) {
+      return { ok: false, reason: 'Approche-toi de son corps.' }
+    }
+  }
+  if (bySpell) {
+    me.mana -= HEALER_REVIVE.mana
+  } else {
+    me.materials.resurrection_stone -= 1
+  }
+  target.dead = false
+  target.hp = Math.max(1, Math.floor(derivedStats(run, targetPid).maxHp * 0.5))
+  writeLog(run, pid, `Tu relèves ${target.name} (${bySpell ? 'sort de guérisseur' : 'pierre de résurrection'}).`)
+  writeLog(run, targetPid, `${me.name} te relève !`)
+  for (const member of combat?.participants ?? []) {
+    if (member !== pid && member !== targetPid) writeLog(run, member, `${me.name} relève ${target.name}.`)
+  }
+  return { ok: true }
+}
+
 export function startCombat(run, pid, enemy) {
   const me = playerOf(run, pid)
   if (combatOf(run, pid) || !enemy || !enemy.alive) {
     return
   }
-  // Déjà aux prises avec un autre joueur : rejoindre un combat viendra avec le combat partagé.
+  // Déjà aux prises avec un autre joueur : on rejoint son combat.
   if (enemyInCombat(run, me.mapId, enemy.id)) {
+    joinCombat(run, pid, combatHoldingEnemy(run, me.mapId, enemy.id))
+    return
+  }
+  if (me.dead) {
     return
   }
 
@@ -4546,13 +5527,7 @@ export function startCombat(run, pid, enemy) {
     return
   }
 
-  const difficulty = difficultyFor(run)
-  const map = currentMap(run, pid)
-  const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run, pid) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
-  const scaled = applyDifficultyToEnemy(template, difficulty, mapLevelScale)
-  const tuning = enemyTuning(run, pid, enemy.isBoss)
-  scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * tuning.hp))
-  scaled.attack = Math.max(1, Math.floor(scaled.attack * tuning.attack))
+  const { scaled, tuning } = scaledEnemyFor(run, pid, enemy, template)
   const hpRatio = clamp(enemy.currentHp / Math.max(1, template.maxHp), 0.05, 1)
   const manaRatio = clamp(enemy.currentMana / Math.max(1, template.maxMana || 1), 0, 1)
   const playerStats = derivedStats(run, pid)
@@ -4628,6 +5603,10 @@ function skillCanBeUsed(side, skill, ap, mana, cooldowns, stats = null) {
 }
 
 export function playerUseSkill(run, pid, skillId) {
+  const blocked = groupTurnBlock(run, pid)
+  if (blocked) {
+    return blocked
+  }
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
@@ -4644,10 +5623,48 @@ export function playerUseSkill(run, pid, skillId) {
     return { ok: false, reason: 'PA, mana ou cooldown insuffisants.' }
   }
 
-  return applySkill(run, pid, 'player', skill)
+  // un soin qui vise les alliés : en groupe, l'allié le plus blessé ou tout le monde ; seul, soi-même
+  if (skill.allyTarget && isGroupCombat(battle) && battle.participants.length > 1) {
+    return groupHeal(run, pid, skill)
+  }
+  return withThreat(run, pid, () => applySkill(run, pid, 'player', skill))
+}
+
+/** Un soin de groupe (guérisseur) : mêmes coûts qu'un sort, mêmes soins qu'un soin ordinaire. */
+function groupHeal(run, pid, skill) {
+  const combat = combatOf(run, pid)
+  const me = playerOf(run, pid)
+  const stats = derivedStats(run, pid)
+  combat.playerAp = Math.max(0, combat.playerAp - skill.apCost)
+  me.mana = clamp(me.mana - skillManaCostFor('player', skill, stats), 0, stats.maxMana)
+  combat.playerCooldowns[skill.id] = skillCooldownFor('player', skill, stats)
+  const party = partyOf(combat)
+  const standing = combat.participants.filter((member) => !party[member]?.down)
+  const ratio = (member) => playerOf(run, member).hp / Math.max(1, derivedStats(run, member).maxHp)
+  const targets = skill.allyTarget === 'all' ? standing : [...standing].sort((a, b) => ratio(a) - ratio(b)).slice(0, 1)
+  const raw = Math.floor((stats.attack * (skill.healRatio ?? 0.7) + stats.maxHp * 0.05) * (1 + stats.healingDonePercent))
+  const lines = []
+  let total = 0
+  for (const member of targets) {
+    const target = playerOf(run, member)
+    const targetStats = derivedStats(run, member)
+    const healed = Math.max(0, Math.min(targetStats.maxHp - target.hp, Math.floor(raw * (1 + targetStats.healingTakenPercent))))
+    target.hp = clamp(target.hp + healed, 0, targetStats.maxHp)
+    total += healed
+    lines.push(`${target.name} +${healed}`)
+  }
+  party[pid].threat += total * 0.5
+  for (const member of combat.participants) {
+    writeLog(run, member, `${me.name} lance ${skill.name} : ${lines.join(', ')} PV.`)
+  }
+  return { ok: true, finished: false, healed: total }
 }
 
 export function playerNormalAttack(run, pid) {
+  const blocked = groupTurnBlock(run, pid)
+  if (blocked) {
+    return blocked
+  }
   const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Ce n\'est pas ton tour.' }
@@ -4658,7 +5675,7 @@ export function playerNormalAttack(run, pid) {
     return { ok: false, reason: 'PA insuffisants pour attaque normale.' }
   }
 
-  return normalAttackResult(run, pid, 'player')
+  return withThreat(run, pid, () => normalAttackResult(run, pid, 'player'))
 }
 
 export function playerMoveCombat(run, pid, direction) {
@@ -4784,7 +5801,18 @@ export function runEnemyTurn(run, pid) {
   if (!battle || battle.actor !== 'enemy') {
     return
   }
+  if (isGroupCombat(battle)) {
+    runEnemyPhase(run, battle)
+    return
+  }
+  enemyActs(run, pid, battle)
+  if (combatOf(run, pid)?.actor === 'enemy') {
+    endTurn(run, pid)
+  }
+}
 
+/** L'ennemi au premier plan agit contre le joueur `pid` (au premier plan lui aussi). */
+function enemyActs(run, pid, battle) {
   const bossTemplate = currentEnemyTemplate(run, pid)
   if (battle.enemyCharge && battle.enemyAp <= 0) {
     battle.enemyCharge = null
@@ -4792,7 +5820,7 @@ export function runEnemyTurn(run, pid) {
   }
 
   let safety = 10
-  while (combatOf(run, pid)?.actor === 'enemy' && safety > 0) {
+  while (combatOf(run, pid)?.actor === 'enemy' && !isDownInCombat(run, pid) && safety > 0) {
     safety -= 1
     const action = bossTemplate?.pattern ? patternEnemyAction(run, pid, bossTemplate) : { skill: bestEnemySkill(run, pid) }
     const skill = action.skill
@@ -4829,15 +5857,14 @@ export function runEnemyTurn(run, pid) {
       break
     }
   }
-
-  if (combatOf(run, pid)?.actor === 'enemy') {
-    endTurn(run, pid)
-  }
 }
 
 export function endPlayerTurn(run, pid) {
   const me = playerOf(run, pid)
   if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'player') {
+    return
+  }
+  if (groupTurnBlock(run, pid)) {
     return
   }
   const stats = derivedStats(run, pid)
@@ -4857,6 +5884,7 @@ export function getFleeChance(run, pid) {
   if (!combatOf(run, pid)) {
     return 0
   }
+  focusCombat(run, pid)
   const battle = combatOf(run, pid)
   const stats = derivedStats(run, pid)
   const speedDelta = stats.speed - battle.enemyStats.speed
@@ -4866,6 +5894,10 @@ export function getFleeChance(run, pid) {
 }
 
 export function fleeCombat(run, pid) {
+  const blocked = groupTurnBlock(run, pid)
+  if (blocked) {
+    return blocked
+  }
   const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'player') {
     return { ok: false, reason: 'Impossible de fuir maintenant.' }
@@ -4878,8 +5910,13 @@ export function fleeCombat(run, pid) {
   battle.playerAp -= 2
 
   if (chance(fleeChance)) {
-    persistBattleEnemy(run, pid)
-    closeCombat(run, pid)
+    if (isGroupCombat(battle)) {
+      // en groupe, on fuit seul : les autres continuent, les monstres restent
+      leaveCombat(run, pid, battle)
+    } else {
+      persistBattleEnemy(run, pid)
+      closeCombat(run, pid)
+    }
     appendLog(run, pid, `Fuite reussie (${Math.round(fleeChance * 100)}%).`)
     return { ok: true, success: true, fleeChance }
   }
@@ -5028,6 +6065,10 @@ export function useConsumable(run, pid, itemId) {
   if (combatOf(run, pid) && combatOf(run, pid).actor !== 'player') {
     return { ok: false, reason: 'Attends ton tour.' }
   }
+  const groupBlock = groupTurnBlock(run, pid)
+  if (groupBlock) {
+    return groupBlock
+  }
 
   const blockReason = consumableUsageBlockReason(run, pid, item.effect)
   if (blockReason) {
@@ -5063,10 +6104,17 @@ export function buyConsumable(run, pid, shopId) {
   if (me.gold < entry.price) {
     return { ok: false, reason: 'Or insuffisant.' }
   }
-
+  if (entry.groupOnly && !isGroupCampaign(run)) {
+    return { ok: false, reason: 'Cet objet ne sert qu’à plusieurs.' }
+  }
   me.gold -= entry.price
   if ((entry.stock ?? 0) > 0) {
     run.world.shopStock[entry.id] = Math.max(0, (run.world.shopStock[entry.id] ?? entry.stock) - 1)
+  }
+  if (entry.material) {
+    addMaterial(run, pid, entry.material, 1)
+    appendLog(run, pid, `${entry.name} achetée pour ${entry.price} or.`)
+    return { ok: true, remainingStock: run.world.shopStock?.[entry.id] ?? null }
   }
   const isHealPotion = entry.effect === 'heal_80'
   addInventoryItem(run, pid, {
@@ -5483,6 +6531,8 @@ export const WORLD_TIMING = Object.freeze({
   combatIntro: 2800,
   /** Délai entre le moment où la main passe à l'ennemi et son action. */
   enemyTurnDelay: 650,
+  /** À plusieurs, temps laissé à l'équipe pour jouer : ensuite, ceux qui n'ont pas fini passent leur tour. */
+  teamPhase: 45000,
   /** Un marchand ambulant repart ce temps après la dernière arrivée d'un joueur sur sa carte. */
   merchantStay: 5 * 60 * 1000,
   /** Un tic ne fait jamais avancer le monde de plus que ça (onglet endormi, appareil en veille). */
@@ -5512,7 +6562,55 @@ function mapClockOf(run, mapId) {
 }
 
 /** Un joueur arrive sur cette carte : le marchand ambulant qui s'y trouve reste encore un moment. */
+/**
+ * Équilibrage à plusieurs : la difficulté passe par le nombre de monstres, pas par leur force. À
+ * deux, chaque carte a déjà une deuxième partie aussi peuplée que la première ; à trois et à
+ * quatre joueurs présents, chaque partie d'une carte dont le boss vit encore reçoit un monstre de
+ * plus par joueur au-delà de deux, loin des joueurs. Les monstres ajoutés restent si le groupe
+ * rétrécit ensuite ; ceux qui sont tombés ne reviennent pas. Rend le nombre de monstres ajoutés.
+ */
+export function reinforceMapForParty(run, mapId) {
+  if (!isGroupCampaign(run) || !MAP_ORDER.includes(mapId)) return 0
+  const state = run.world?.maps?.[mapId]
+  if (!state || state.bossDefeated) return 0
+  const present = playerList(run).filter((player) => !player.away).length
+  const wanted = Math.max(0, present - 2)
+  const done = state.partyExtras ?? 0
+  if (wanted <= done) return 0
+  const map = currentMapById(mapId)
+  const wide = mapOf(run, mapId)
+  const templates = (map.enemies ?? []).map((spawn) => spawn.templateId).filter(Boolean)
+  if (!templates.length) return 0
+  const blocked = new Set()
+  for (const entity of [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.npcs ?? []), ...(state.chests ?? []), ...(state.enemies ?? [])]) {
+    if (entity) blocked.add(toKey(entity.x, entity.y))
+  }
+  for (const player of playerList(run)) {
+    if (player.mapId !== mapId) continue
+    for (let dy = -3; dy <= 3; dy += 1) {
+      for (let dx = -3; dx <= 3; dx += 1) blocked.add(toKey(player.position.x + dx, player.position.y + dy))
+    }
+  }
+  const half = wide.viewWidth ?? map.width
+  const parts = wide.width > half ? [[0, half], [half, wide.width]] : [[0, wide.width]]
+  let added = 0
+  for (let extra = done; extra < wanted; extra += 1) {
+    for (const [from, to] of parts) {
+      const pool = walkablePool(wide, state.tiles, blocked).filter((cell) => cell.x >= from && cell.x < to)
+      const spawn = { id: uid('enemy'), templateId: randomChoice(templates) }
+      const [placed] = placeRandomizedEntities(wide, state.tiles, [spawn], pool, blocked, state.start ?? map.start, 3, (entry, cell) => createEnemyInstance(entry, cell, false))
+      if (placed) {
+        state.enemies.push(placed)
+        added += 1
+      }
+    }
+  }
+  state.partyExtras = wanted
+  return added
+}
+
 function noteArrival(run, mapId) {
+  reinforceMapForParty(run, mapId)
   const mapClock = mapClockOf(run, mapId)
   const merchant = (ensureMapState(run, mapId).npcs ?? []).find((npc) => npc.role === 'wandering_merchant')
   mapClock.merchant = merchant ? { npcId: merchant.id, leavesAt: clockOf(run).t + WORLD_TIMING.merchantStay } : null
@@ -5540,6 +6638,7 @@ function tickMap(run, mapId, events) {
       const target = playersOnMap(run, mapId).find(
         (player) =>
           !combatOf(run, player.id) &&
+          !player.dead &&
           Math.abs(player.position.x - enemy.x) + Math.abs(player.position.y - enemy.y) === 1,
       )
       if (!target) {
@@ -5606,8 +6705,28 @@ function tickCombat(run, combat, events) {
   }
   if (combat.actor !== 'enemy') {
     timer.enemyActsAt = null
+    if (isGroupCombat(combat)) {
+      // à plusieurs, la phase de l'équipe a une durée : un joueur absent ou distrait ne bloque pas les autres
+      timer.phaseEndsAt ??= now + WORLD_TIMING.teamPhase
+      // ce qu'il reste, par pas de cinq secondes : c'est ce que les joueurs voient (invités compris)
+      const left = Math.max(0, Math.ceil((timer.phaseEndsAt - now) / 5000) * 5)
+      if (combat.phaseLeft !== left) combat.phaseLeft = left
+      if (now >= timer.phaseEndsAt) {
+        timer.phaseEndsAt = null
+        const party = partyOf(combat)
+        for (const pid of standingMembers(combat)) {
+          if (!party[pid].ready && run.combats.includes(combat) && combat.actor === 'player') {
+            appendLog(run, pid, 'Temps écoulé : tu passes ton tour.')
+            groupEndTurn(run, pid, combat)
+          }
+        }
+        events.push({ type: 'teamPhaseOver', mapId: combat.mapId, combatId: combat.id })
+      }
+    }
     return
   }
+  if (timer.phaseEndsAt != null) timer.phaseEndsAt = null
+  if (combat.phaseLeft !== undefined) delete combat.phaseLeft
   timer.enemyActsAt ??= now + WORLD_TIMING.enemyTurnDelay
   if (now < timer.enemyActsAt) {
     return
@@ -5615,7 +6734,15 @@ function tickCombat(run, combat, events) {
   timer.enemyActsAt = null
   const pid = combat.participants[0]
   runEnemyTurn(run, pid)
-  events.push({ type: 'enemyTurn', mapId: combat.mapId, pid, combatId: combat.id, over: !combatOf(run, pid) })
+  events.push({ type: 'enemyTurn', mapId: combat.mapId, pid, combatId: combat.id, over: !run.combats.includes(combat) })
+}
+
+/** Le temps qui reste à l'équipe pour jouer, en millisecondes (null hors phase de l'équipe ou en duel). */
+export function teamPhaseRemaining(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat) || combat.actor !== 'player') return null
+  const timer = clockOf(run).combats[combat.id]
+  return timer?.phaseEndsAt == null ? WORLD_TIMING.teamPhase : Math.max(0, timer.phaseEndsAt - clockOf(run).t)
 }
 
 /**
@@ -5658,6 +6785,12 @@ export function tickWorld(run, elapsedMs) {
   }
   for (const combat of [...run.combats]) {
     tickCombat(run, combat, events)
+  }
+  if (run.travel) {
+    // un départ en groupe : ceux qu'il concerne ont pu changer (combat, chute, départ)
+    const mapId = run.travel.mapId
+    const going = resolveGroupTravel(run)
+    if (going) events.push({ type: 'groupDeparted', mapId, pids: going })
   }
   return events
 }

@@ -336,8 +336,32 @@ export function createBot({ session: S, data, rng }) {
     return ['startNextLevel', S.call('startNextLevel')]
   }
 
+  /** À plusieurs : relever un allié tombé à côté de soi, ou, à terre, finir par abandonner. */
+  function groupStep() {
+    const me = S.me()
+    if (me.dead) {
+      return roll(0.3) ? ['giveUpAfterDeath', S.call('giveUpAfterDeath')] : ['wait', null]
+    }
+    const fallen = S.run.playerOrder.map((id) => S.run.players[id]).find((other) => other.dead && other.id !== me.id)
+    if (fallen && (me.materials.resurrection_stone ?? 0) > 0 && roll(0.5)) {
+      return ['resurrectAlly', S.call('resurrectAlly', fallen.id)]
+    }
+    // un allié se bat sur la carte : on va l'aider (on rejoint son combat en s'approchant de l'ennemi)
+    if (!S.combat() && S.phase() !== 'hub' && roll(0.25)) {
+      const fight = S.run.combats.find((combat) => combat.mapId === me.mapId && !combat.participants.includes(me.id))
+      const enemy = fight && S.mapState().enemies.find((entry) => entry.id === fight.enemyRefId)
+      if (enemy) {
+        placeNear(enemy)
+        return ['startCombat:rejoindre', S.call('startCombat', enemy)]
+      }
+    }
+    return null
+  }
+
   function step() {
     if (S.over()) return ['over', null]
+    const group = groupStep()
+    if (group) return group
     if (S.levelUp() && roll(0.7)) return ['dismissLevelUpModal', S.call('dismissLevelUpModal')]
     if (S.loot() && !S.combat() && roll(0.7)) return ['clearLoot', S.clearLoot()]
     if (S.combat()) return combatStep()

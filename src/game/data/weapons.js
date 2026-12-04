@@ -27,6 +27,7 @@ export const CLASS_WEAPON_TYPES = {
   druid: ['staff', 'sickle'],
   necromancer: ['scepter'],
   bard: ['instrument'],
+  healer: ['mace', 'staff'],
 }
 
 /** Types mis en jeu par le butin et les marchands : ceux qu'au moins une classe manie. */

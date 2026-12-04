@@ -475,6 +475,74 @@
             ]
           }
         ]
+      },
+      {
+        "class": "Guérisseur",
+        "branches": [
+          {
+            "id": "healer_grace",
+            "name": "Lumière bienfaisante",
+            "description": "Des soins plus forts et moins coûteux.",
+            "passives": [
+              { "id": "heal_grace_01", "name": "Mains chaudes", "effect": { "healingDonePct": 3 } },
+              { "id": "heal_grace_02", "name": "Souffle calme", "effect": { "manaRegenPct": 2 } },
+              { "id": "heal_grace_03", "name": "Prière courte", "effect": { "manaCostReductionPct": 2 } },
+              { "id": "heal_grace_04", "name": "Baume", "effect": { "healingSkillBonusPct": 3 } },
+              { "id": "heal_grace_05", "name": "Réserve sacrée", "effect": { "maxManaPct": 3 } },
+              { "id": "heal_grace_06", "name": "Récupération", "effect": { "healingReceivedPct": 2 } },
+              { "id": "heal_grace_07", "name": "Litanie", "effect": { "manaRegenPct": 2 } },
+              { "id": "heal_grace_08", "name": "Main sûre", "effect": { "healingDonePct": 3 } },
+              {
+                "id": "heal_grace_09",
+                "name": "Aube intérieure",
+                "tier": "major",
+                "effect": { "healingDonePct": 6, "manaRegenPct": 4 }
+              }
+            ]
+          },
+          {
+            "id": "healer_bulwark",
+            "name": "Rempart sacré",
+            "description": "Tenir debout pour relever les autres.",
+            "passives": [
+              { "id": "heal_wall_01", "name": "Robe épaisse", "effect": { "defPct": 2 } },
+              { "id": "heal_wall_02", "name": "Foi", "effect": { "maxHpPct": 2 } },
+              { "id": "heal_wall_03", "name": "Sérénité", "effect": { "magicResistPct": 2 } },
+              { "id": "heal_wall_04", "name": "Égide renforcée", "effect": { "shieldStrengthPct": 3 } },
+              { "id": "heal_wall_05", "name": "Endurance", "effect": { "maxHpPct": 2 } },
+              { "id": "heal_wall_06", "name": "Recueillement", "effect": { "hpRegenPct": 2 } },
+              { "id": "heal_wall_07", "name": "Fermeté", "effect": { "damageTakenReductionPct": 2 } },
+              { "id": "heal_wall_08", "name": "Bénédiction", "effect": { "buffEffectivenessPct": 3 } },
+              {
+                "id": "heal_wall_09",
+                "name": "Sanctuaire",
+                "tier": "major",
+                "effect": { "damageTakenReductionPct": 3, "maxHpPct": 4 }
+              }
+            ]
+          },
+          {
+            "id": "healer_dawn",
+            "name": "Courroux de l’aube",
+            "description": "La lumière qui brûle.",
+            "passives": [
+              { "id": "heal_dawn_01", "name": "Éclat", "effect": { "spellPowerPct": 2 } },
+              { "id": "heal_dawn_02", "name": "Lumière vive", "effect": { "magicDamagePct": 2 } },
+              { "id": "heal_dawn_03", "name": "Regard sûr", "effect": { "critChancePct": 2 } },
+              { "id": "heal_dawn_04", "name": "Ferveur", "effect": { "atkPct": 2 } },
+              { "id": "heal_dawn_05", "name": "Éblouissement", "effect": { "skillDamagePct": 2 } },
+              { "id": "heal_dawn_06", "name": "Rayonnement", "effect": { "spellPowerPct": 2 } },
+              { "id": "heal_dawn_07", "name": "Célérité", "effect": { "speedPct": 1 } },
+              { "id": "heal_dawn_08", "name": "Zèle", "effect": { "cooldownReductionPct": 2 } },
+              {
+                "id": "heal_dawn_09",
+                "name": "Soleil levant",
+                "tier": "major",
+                "effect": { "spellPowerPct": 4, "magicDamagePct": 4 }
+              }
+            ]
+          }
+        ]
       }
     ],
     "meta": {

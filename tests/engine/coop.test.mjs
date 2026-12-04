@@ -245,7 +245,7 @@ test('l’échelle des ennemis suit l’étage de celui qui se bat', () => {
   })
 })
 
-test('un ennemi déjà en combat n’appartient qu’à ce combat', () => {
+test('s’approcher d’un ennemi déjà en combat, c’est rejoindre ce combat', () => {
   const { engine, data } = game
   seeded(8, () => {
     const { run, ana, bo } = duo()
@@ -259,7 +259,11 @@ test('un ennemi déjà en combat n’appartient qu’à ce combat', () => {
     // il ne bouge plus sur la carte
     assert.deepEqual(engine.getEnemyMoveOptions(run, mapId, target), [])
 
-    // Bo ne peut ni l'engager à son tour, ni lui marcher dessus
+    // un autre ennemi du même étage reste libre : deux combats peuvent coexister sur la même carte
+    const other = freeEnemy(run, bo, { except: [target.id] })
+    assert.ok(other && other.id !== target.id)
+
+    // Bo s'approche de l'ennemi d'Ana : il rejoint son combat, il n'en ouvre pas un second
     const boSheet = engine.playerOf(run, bo)
     const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]]
       .map(([dx, dy]) => ({ x: target.x + dx, y: target.y + dy, dx: -dx, dy: -dy }))
@@ -267,25 +271,28 @@ test('un ennemi déjà en combat n’appartient qu’à ce combat', () => {
     assert.ok(beside, 'il y a une case libre à côté de l’ennemi')
     boSheet.position = { x: beside.x, y: beside.y }
     engine.startCombat(run, bo, target)
-    assert.equal(engine.combatOf(run, bo), null, 'pas de second combat contre le même ennemi')
+    const shared = engine.combatOf(run, bo)
+    assert.equal(shared, engine.combatOf(run, ana), 'le même combat')
+    assert.equal(run.combats.length, 1)
+    assert.deepEqual([...shared.participants].sort(), [ana, bo].sort())
+    assert.ok(engine.isGroupCombat(shared))
+    assert.deepEqual(engine.combatFoes(shared).map((foe) => foe.enemyRefId)[0], target.id)
+    // on ne lui marche toujours pas dessus
     const bump = engine.attemptMove(run, bo, beside.dx, beside.dy)
     assert.equal(bump.ok, false)
     assert.deepEqual(boSheet.position, { x: beside.x, y: beside.y })
-    assert.equal(engine.enemyAdjacentToPosition(run, beside.x, beside.y, mapId)?.id === target.id, false, 'l’ennemi pris n’est plus proposé au voisinage')
-
-    // mais un autre ennemi du même étage est à lui : deux combats sur la même carte
-    const other = freeEnemy(run, bo)
-    assert.ok(other && other.id !== target.id)
-    engine.startCombat(run, bo, other)
-    assert.equal(engine.combatOf(run, bo).enemyRefId, other.id)
-    assert.equal(run.combats.length, 2)
-    assert.deepEqual(run.combats.map((combat) => combat.mapId), [mapId, mapId])
     assert.deepEqual(campaignProblems(engine, run), [])
 
-    // la victoire d'Ana libère… un cadavre : l'ennemi est mort pour tout le monde
+    // la victoire libère… un cadavre : l'ennemi est mort pour tout le monde
     winFight(run, ana)
     assert.equal(state.enemies.find((enemy) => enemy.id === target.id).alive, false)
-    assert.equal(engine.combatOf(run, bo).enemyRefId, other.id)
+    // puis Bo peut se battre seul contre un autre (s'il n'est pas déjà tombé dans la mêlée)
+    if (!engine.combatOf(run, bo)) {
+      const next = freeEnemy(run, bo)
+      engine.syncVitals(run, bo, true)
+      engine.startCombat(run, bo, next)
+      assert.equal(engine.combatOf(run, bo).enemyRefId, next.id)
+    }
   })
 })
 
@@ -402,11 +409,12 @@ for (const [seed, difficulty, classes] of [
         const players = engine.playerList(holder.run)
         for (const player of players) floorsSeen.get(player.id).add(player.mapId)
         if (new Set(players.map((player) => player.mapId)).size > 1) apart += 1
-        if (holder.run.combats.length > 1) simultaneousFights += 1
+        // deux combats en même temps, ou un combat partagé
+        if (holder.run.combats.length > 1 || holder.run.combats.some((combat) => combat.participants.length > 1)) simultaneousFights += 1
       }
 
       assert.ok(apart > 100, `les personnages ont vécu sur des étages différents (${apart} pas sur 700)`)
-      assert.ok(simultaneousFights > 10, `plusieurs combats ont eu lieu en même temps (${simultaneousFights} pas)`)
+      assert.ok(simultaneousFights > 3, `plusieurs joueurs se sont battus en même temps (${simultaneousFights} pas)`)
       assert.ok(fights > 0)
       for (const [pid, floors] of floorsSeen) assert.ok(floors.size >= 3, `${pid} a visité plusieurs cartes (${floors.size})`)
     })

@@ -926,3 +926,159 @@
   color: var(--text-dim);
   font-weight: 700;
 }
+
+/* ── Le groupe : les autres joueurs de la partie, en bas du cadre de la carte ─── */
+.gs-party {
+  position: absolute;
+  bottom: calc(var(--px-ui) * 7);
+  left: calc(var(--px-ui) * 7);
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  max-width: calc(100% - var(--px-ui) * 14);
+  pointer-events: auto;
+  font-family: var(--font-ui);
+}
+
+.gs-party__member {
+  display: grid;
+  grid-template-columns: 20px minmax(0, auto) 44px;
+  align-items: center;
+  gap: 5px;
+  max-width: 190px;
+  padding: 3px 7px;
+  background: rgba(19, 14, 10, 0.86);
+  box-shadow: 0 0 0 1px rgba(240, 198, 123, 0.35);
+  color: var(--text);
+  font-size: 0.88rem;
+}
+
+.gs-party__member:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 1px;
+}
+
+.gs-party__member img {
+  width: 20px;
+  height: 20px;
+}
+
+.gs-party__name {
+  overflow: hidden;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-party__hp {
+  position: relative;
+  height: 7px;
+  background: #2a0f0c;
+  box-shadow: 0 0 0 1px #000;
+}
+
+.gs-party__hp i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(#ff6e5a, #c42a1e);
+}
+
+/* en combat : liseré rouge ; à terre ou ailleurs : éteint */
+.gs-party__member.is-combat {
+  box-shadow: 0 0 0 1px #ff8a70;
+}
+
+.gs-party__member.is-dead {
+  box-shadow: 0 0 0 1px #9a9a9a;
+  filter: grayscale(0.8);
+}
+
+.gs-party__member.is-away,
+.gs-party__member.is-elsewhere {
+  opacity: 0.6;
+}
+
+@media (max-width: 760px), (max-height: 560px) {
+  .gs-party__member {
+    grid-template-columns: 18px minmax(0, auto) 34px;
+    max-width: 118px;
+    padding: 2px 5px;
+    font-size: 0.8rem;
+  }
+
+  .gs-party__member img {
+    width: 18px;
+    height: 18px;
+  }
+}
+
+/* ── Bourse de butin commune, joueur tombé ─────────────────────────────────── */
+.gs-bag {
+  display: grid;
+  gap: 10px;
+}
+
+.gs-bag .gs-bag__hint,
+.gs-fallen p {
+  margin: 0;
+  color: var(--text-dim);
+  line-height: 1.45;
+}
+
+.gs-bag__mats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gs-travel p,
+.gs-copy {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.gs-travel ul {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ── Donner à un allié ─────────────────────────────────────────────────────── */
+.gs-trade__gold {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gs-trade__gold img {
+  width: 24px;
+  height: 24px;
+}
+
+.gs-trade__gold .rpg-input {
+  width: 110px;
+  min-height: 40px;
+}
+
+.gs-trade__own {
+  color: var(--text-dim);
+  font-size: 0.92rem;
+}
+
+.gs-trade__mat {
+  min-height: 40px;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.gs-trade__mat:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 2px;
+}

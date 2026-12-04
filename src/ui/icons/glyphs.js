@@ -41,6 +41,7 @@ const CLASS_WEAPON = {
   druid: '/assets/Icons/staff.png',
   necromancer: '/assets/Icons/staff.png',
   bard: '/assets/Icons/staff.png',
+  healer: '/assets/Icons/weapons/mace.svg',
   assassin: '/assets/Icons/dagger.png',
   archer: '/assets/Icons/archer.png',
   warrior: sword,
