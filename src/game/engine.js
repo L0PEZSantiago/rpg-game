@@ -36,6 +36,11 @@ import {
   TRINKET_STAT_RANGES,
   EQUIPMENT_RARITY_DROP_WEIGHTS,
   TRAP_TYPES,
+  CLASS_WEAPON_TYPES,
+  DROPPABLE_WEAPON_TYPES,
+  WEAPON_TYPES,
+  canWield,
+  normalizeWeaponType,
 } from './data'
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
@@ -177,56 +182,17 @@ const SLOT_DEFAULT_ICON = {
 }
 
 const STARTER_WEAPON_BY_CLASS = {
-  warrior: {
-    name: 'Epee de garnison',
-    icon: '/assets/Weapons/Hands/Hands.png',
-    weaponType: 'melee',
-    attack: 5,
-    defense: 1,
-  },
-  assassin: {
-    name: 'Dague de nuit',
-    icon: '/assets/Weapons/Bone/Bone.png',
-    weaponType: 'melee',
-    attack: 6,
-    defense: 0,
-  },
-  archer: {
-    name: 'Arc de frêne',
-    icon: '/assets/Weapons/Wood/Wood.png',
-    weaponType: 'bow',
-    attack: 5,
-    defense: 1,
-  },
-  mage: {
-    name: 'Baton runique',
-    icon: '/assets/Weapons/Wood/Wood.png',
-    weaponType: 'staff',
-    attack: 5,
-    defense: 1,
-  },
-  druid: {
-    name: 'Baton de seve',
-    icon: '/assets/Weapons/Wood/Wood.png',
-    weaponType: 'staff',
-    attack: 5,
-    defense: 1,
-  },
-  necromancer: {
-    name: 'Baton d\'os',
-    icon: '/assets/Weapons/Bone/Bone.png',
-    weaponType: 'staff',
-    attack: 5,
-    defense: 1,
-  },
-  bard: {
-    name: 'Luth ferrugineux',
-    icon: '/assets/Weapons/Wood/Wood.png',
-    weaponType: 'staff',
-    attack: 5,
-    defense: 1,
-  },
+  warrior: { name: 'Epee de garnison', weaponType: 'sword', attack: 5, defense: 1 },
+  assassin: { name: 'Dague de nuit', weaponType: 'dagger', attack: 6, defense: 0 },
+  archer: { name: 'Arc de frêne', weaponType: 'bow', attack: 5, defense: 1 },
+  mage: { name: 'Baton runique', weaponType: 'staff', attack: 5, defense: 1 },
+  druid: { name: 'Baton de seve', weaponType: 'staff', attack: 5, defense: 1 },
+  necromancer: { name: 'Sceptre d\'os', weaponType: 'scepter', attack: 5, defense: 1 },
+  bard: { name: 'Luth ferrugineux', weaponType: 'instrument', attack: 5, defense: 1 },
 }
+
+/** Part des armes trouvées dont le type convient à un personnage de la campagne. */
+const PARTY_WEAPON_SHARE = 0.75
 
 function difficultyFor(run) {
   return DIFFICULTY_CONFIG[run.metadata.difficulty] ?? DIFFICULTY_CONFIG.normal
@@ -1011,7 +977,7 @@ function createStarterInventory(selectedClass, difficulty) {
       attack: starter.attack,
       defense: starter.defense,
       value: 45,
-      icon: starter.icon,
+      icon: WEAPON_TYPES[starter.weaponType].icon,
       weaponType: starter.weaponType,
     },
   ]
@@ -1273,6 +1239,11 @@ function ensurePlayerState(player) {
   for (const item of allEquipment) {
     item.quality ??= 'good'
   }
+  // Migration : les armes d'avant les armes par classe (mêlée, bâton, arc) reçoivent leur type
+  // actuel. Une arme que la classe ne manie plus reste portée tant qu'on ne l'enlève pas.
+  for (const item of [...allEquipment, ...(player.pendingLootModal?.items ?? [])]) {
+    normalizeWeaponType(item)
+  }
 }
 
 function ensureShopStockState(run) {
@@ -1417,6 +1388,10 @@ export function hydrateRun(rawSnapshot) {
       state.backPortal.targetMapId = (defaultBackPortalForMap(mapId, map) ?? state.backPortal).targetMapId
     }
     state.npcs ??= (map.npcs ?? []).map((npc) => ({ ...npc }))
+    for (const npc of state.npcs) {
+      // l'étal d'un marchand ambulant déjà rencontré
+      for (const item of Array.isArray(npc?.stock) ? npc.stock : []) normalizeWeaponType(item)
+    }
     state.discovered ??= []
     state.resources ??= []
     state.chests ??= []
@@ -2268,6 +2243,8 @@ export function turnInQuest(run, pid, questId) {
       sourceName: quest.name,
       forcedRarity: rewards.loot.forcedRarity ?? null,
       forcedSlot: rewards.loot.forcedSlot ?? null,
+      // une récompense de quête est personnelle : son arme convient à celui qui la reçoit
+      forWielder: pid,
     })
     addInventoryItem(run, pid, item)
     grantedItems.push(item)
@@ -2287,11 +2264,21 @@ export function turnInQuest(run, pid, questId) {
   }
 }
 
+/** Pourquoi une classe ne peut pas équiper cette arme, en une phrase. */
+export function wieldRefusal(classId, item) {
+  const className = CLASS_BY_ID[classId]?.name ?? 'Ce personnage'
+  const type = WEAPON_TYPES[item?.weaponType]
+  return type ? `${className} ne manie pas les ${type.plural}.` : `${className} ne peut pas manier cette arme.`
+}
+
 export function equipItem(run, pid, itemId) {
   const me = playerOf(run, pid)
   const item = me.inventory.find((entry) => entry.id === itemId)
   if (!item || item.kind !== 'equipment') {
     return { ok: false, reason: 'Objet non equipable.' }
+  }
+  if (!canWield(me.classId, item)) {
+    return { ok: false, reason: wieldRefusal(me.classId, item) }
   }
 
   const previous = me.equipment[item.slot]
@@ -2522,8 +2509,24 @@ function lootBaseScore(base) {
   return attack + defense * 0.8
 }
 
-function pickLootBase(slot, rarity) {
-  const bases = LOOT_BASES[slot] ?? []
+/**
+ * Type de l'arme qu'on va trouver. Le plus souvent, un type que manie un personnage de la
+ * campagne (celui de `wielder` s'il est donné, sinon l'un d'eux au hasard) ; le reste du temps,
+ * n'importe lequel : de quoi vendre, recycler ou échanger.
+ */
+function rollWeaponType(run, wielder = null) {
+  const classes = wielder ? [playerOf(run, wielder).classId] : playerList(run).map((player) => player.classId)
+  if (classes.length && (wielder || chance(PARTY_WEAPON_SHARE))) {
+    const types = CLASS_WEAPON_TYPES[randomChoice(classes)] ?? []
+    if (types.length) {
+      return randomChoice(types)
+    }
+  }
+  return randomChoice(DROPPABLE_WEAPON_TYPES)
+}
+
+function pickLootBase(slot, rarity, weaponType = null) {
+  const bases = (LOOT_BASES[slot] ?? []).filter((base) => !weaponType || base.weaponType === weaponType)
   if (!bases.length) {
     return null
   }
@@ -2624,7 +2627,11 @@ function applyRandomBonusesToItem(run, pid, item) {
   return item
 }
 
-function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = null, forcedRarity = null, forcedSlot = null }) {
+/**
+ * Tire un équipement. `forWielder` : le butin est destiné à ce personnage (récompense de quête),
+ * une arme sera donc toujours d'un type qu'il manie ; sinon elle suit les classes de la campagne.
+ */
+function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = null, forcedRarity = null, forcedSlot = null, forWielder = null }) {
   const slot = forcedSlot ?? weightedChoice([
     { value: 'weapon', weight: 44 },
     { value: 'armor', weight: 33 },
@@ -2632,7 +2639,8 @@ function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = 
   ])
 
   const rarity = forcedRarity ?? rarityRoll({ run, pid, isBoss, bias: rarityBias })
-  const base = pickLootBase(slot, rarity) ?? randomChoice(LOOT_BASES[slot])
+  const weaponType = slot === 'weapon' ? rollWeaponType(run, forWielder) : null
+  const base = pickLootBase(slot, rarity, weaponType) ?? randomChoice(LOOT_BASES[slot])
   const difficulty = difficultyFor(run)
   const rarityData = RARITIES[rarity]
   const scale = 1 + playerOf(run, pid).level * 0.045
@@ -2653,7 +2661,8 @@ function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = 
   }
 
   if (slot === 'weapon') {
-    item.weaponType = base.weaponType ?? 'melee'
+    item.weaponType = base.weaponType
+    item.icon = WEAPON_TYPES[item.weaponType]?.icon ?? item.icon
   }
 
   if (isBoss && rarity === 'mythic') {
@@ -5020,7 +5029,8 @@ export function craftItem(run, pid, recipeId, options = {}) {
     }
 
     if (recipe.result.slot === 'weapon') {
-      item.weaponType = recipe.result.weaponType ?? 'melee'
+      item.weaponType = recipe.result.weaponType
+      item.icon = WEAPON_TYPES[item.weaponType]?.icon ?? item.icon
     }
 
     item.sockets = new Array(SOCKET_CAP_BY_RARITY[recipe.result.rarity] ?? 0).fill(null)

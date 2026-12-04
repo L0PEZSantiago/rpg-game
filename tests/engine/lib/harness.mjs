@@ -47,6 +47,7 @@ export function botsFor(game, holder, seed) {
   })
 }
 
+const WEAPON_TYPES = ['sword', 'axe', 'dagger', 'bow', 'staff', 'sickle', 'scepter', 'instrument', 'mace']
 const LEGACY_RUN_KEYS = ['player', 'combat', 'phase', 'pendingLootModal', 'levelUpModal', 'eventLog', 'hubReturnMapId']
 const LEGACY_WORLD_KEYS = ['playerPosition', 'currentMapId', 'currentMapIndex', 'returnMapId']
 
@@ -85,6 +86,11 @@ export function campaignProblems(engine, run) {
     if (!Array.isArray(player.eventLog)) fail(`${id} : pas de journal`)
     if (!Array.isArray(player.inventory)) fail(`${id} : pas de sac`)
     if (!(player.hp >= 0)) fail(`${id} : ${player.hp} PV`)
+    for (const item of [...(player.inventory ?? []), player.equipment?.weapon, ...(player.pendingLootModal?.items ?? [])]) {
+      if (item?.kind === 'equipment' && item.slot === 'weapon' && !WEAPON_TYPES.includes(item.weaponType)) {
+        fail(`${id} : ${item.name} a un type d'arme inconnu (${item.weaponType})`)
+      }
+    }
   }
 
   const fighters = new Set()

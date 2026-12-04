@@ -20,6 +20,30 @@ const FIXTURES = {
   'v1-level-up-window': 'fenêtre de montée de niveau ouverte',
 }
 
+/**
+ * Seul changement attendu dans les objets : les armes passent des trois anciens types (mêlée,
+ * bâton, arc) à leur type actuel. La correspondance est écrite ici à la main, pour les armes
+ * que contiennent ces sauvegardes.
+ */
+const WEAPON_TYPE_NOW = {
+  'Glaive du voile': 'sword',
+  'Lame fendue': 'sword',
+  'Luth ferrugineux': 'instrument',
+  "Baton d'os": 'scepter',
+}
+
+/** L'ancien état tel qu'il doit se retrouver après chargement. */
+function expected(value) {
+  if (Array.isArray(value)) return value.map(expected)
+  if (!value || typeof value !== 'object') return value
+  const copy = Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, expected(entry)]))
+  if (copy.kind === 'equipment' && copy.slot === 'weapon') {
+    assert.ok(WEAPON_TYPE_NOW[copy.name], `arme inattendue dans la sauvegarde : ${copy.name}`)
+    copy.weaponType = WEAPON_TYPE_NOW[copy.name]
+  }
+  return copy
+}
+
 /** Ce que l'ancien format rangeait dans la campagne ou le monde, et où le personnage le porte désormais. */
 const MOVED = {
   phase: (old) => old.phase,
@@ -46,11 +70,11 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
 
     // toute la fiche du héros est reprise telle quelle
     for (const key of Object.keys(old.player)) {
-      assert.deepEqual(saved(hero[key]), old.player[key], `fiche : ${key}`)
+      assert.deepEqual(saved(hero[key]), expected(old.player[key]), `fiche : ${key}`)
     }
     // ce qui vivait dans la campagne ou le monde est maintenant porté par le personnage
     for (const [key, from] of Object.entries(MOVED)) {
-      assert.deepEqual(saved(hero[key]) ?? null, from(old) ?? null, `déplacé dans la fiche : ${key}`)
+      assert.deepEqual(saved(hero[key]) ?? null, expected(from(old)) ?? null, `déplacé dans la fiche : ${key}`)
     }
     assert.equal(hero.away, false)
 
@@ -76,7 +100,7 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
           }
           continue
         }
-        assert.deepEqual(after[key], before[key], `carte ${mapId} : ${key}`)
+        assert.deepEqual(after[key], expected(before[key]), `carte ${mapId} : ${key}`)
       }
     }
     for (const key of ['shopStock', 'spawnCounters', 'generatedMaps']) {

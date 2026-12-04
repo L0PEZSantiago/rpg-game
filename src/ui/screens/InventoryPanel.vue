@@ -85,6 +85,7 @@ function onSlotClick(item, event) {
 
 function primaryAction(item) {
   if (!props.detail || props.detail.id !== item.id || props.detail.equipped) return
+  // une arme d'une autre classe : le moteur refuse et dit pourquoi
   if (props.detail.kind === 'equipment') emit('equip', item.id)
   else if (props.detail.kind === 'consumable' && props.detail.canUse) emit('use', item.id)
 }
@@ -167,15 +168,17 @@ function primaryAction(item) {
           </div>
 
           <div ref="actions" class="inv__actions">
-            <RpgButton
-              v-if="detail.kind === 'equipment' && !detail.equipped"
-              variant="gold"
-              size="sm"
-              :icon="detail.slotIcon"
-              @click="emit('equip', detail.id)"
-            >
-              Équiper
-            </RpgButton>
+            <span v-if="detail.kind === 'equipment' && !detail.equipped" class="inv__action-wrap" v-tip="detail.wield?.ok === false ? detail.wield.text : ''">
+              <RpgButton
+                variant="gold"
+                size="sm"
+                :icon="detail.slotIcon"
+                :disabled="detail.wield?.ok === false"
+                @click="emit('equip', detail.id)"
+              >
+                Équiper
+              </RpgButton>
+            </span>
             <RpgButton
               v-if="detail.equipped"
               variant="slate"

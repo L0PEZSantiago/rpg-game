@@ -43,9 +43,11 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
 
     <ItemPicker v-if="loot.items.length" :items="loot.items" layout="stack" label="Objets ramassés">
       <template #actions="{ item }">
-        <RpgButton v-if="item.kind === 'equipment'" variant="gold" size="sm" :icon="item.slotIcon" @click="emit('equip', item.id)">
-          Équiper
-        </RpgButton>
+        <span v-if="item.kind === 'equipment'" class="loot__action-wrap" v-tip="item.wield?.ok === false ? item.wield.text : ''">
+          <RpgButton variant="gold" size="sm" :icon="item.slotIcon" :disabled="item.wield?.ok === false" @click="emit('equip', item.id)">
+            Équiper
+          </RpgButton>
+        </span>
         <RpgButton v-if="item.kind === 'equipment'" variant="slate" size="sm" icon="/assets/Icons/recycle.png" @click="emit('recycle', item.id)">
           Recycler
         </RpgButton>
@@ -158,6 +160,10 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
 .loot-banner-enter-from,
 .loot-banner-leave-to {
   opacity: 0;
+}
+
+.loot__action-wrap {
+  display: inline-flex;
 }
 
 .loot__foot {

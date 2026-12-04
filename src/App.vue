@@ -15,6 +15,7 @@ import {
   RESOURCE_TABLE,
 } from './game/data'
 import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
+import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
 import { useGameInput } from './ui/input/useGameInput'
@@ -758,6 +759,25 @@ const combatConsumableGroups = computed(() => {
 
 function classDisplayName(classId) {
   return CLASS_DEFINITIONS.find((entry) => entry.id === classId)?.name ?? classId
+}
+
+/** Les types d'armes d'une classe, prêts à afficher : [{ id, label, icon }]. */
+function classWeaponTypes(classId) {
+  return (CLASS_WEAPON_TYPES[classId] ?? []).map((type) => WEAPON_TYPES[type])
+}
+
+/**
+ * Pour une arme : les classes qui la manient, et si le héros en fait partie.
+ * Renvoie null pour tout autre objet (armures et bijoux vont à tout le monde).
+ */
+function wieldInfo(item) {
+  if (!isWeapon(item)) return null
+  const classId = hero.value?.classId
+  const ok = canWield(classId, item)
+  const classes = weaponWielders(item.weaponType).map(classDisplayName)
+  if (!classes.length) return { ok, text: 'Aucune classe ne manie encore cette arme.' }
+  const list = classes.join(', ')
+  return { ok, text: ok ? `Maniable par : ${list}` : `Maniable par : ${list} — pas par ton ${classDisplayName(classId)}` }
 }
 function rarityRank(rarity) {
   const index = RARITY_ORDER.indexOf(rarity)
@@ -3067,21 +3087,9 @@ function itemIcon(item) {
     }
     return '/assets/Icons/potion.png'
   }
-  if (item.kind === 'equipment' && item.slot === 'weapon') {
-    if (item.boneWeapon) {
-      return '/assets/Weapons/Bone/Bone.png'
-    }
-    if (item.weaponType === 'staff') {
-      return '/assets/Icons/staff.png'
-    }
-    if (item.weaponType === 'bow') {
-      return '/assets/Icons/archer.png'
-    }
-    const lowerName = (item.name ?? '').toLowerCase()
-    if (lowerName.includes('dague') || lowerName.includes('dagger')) {
-      return '/assets/Icons/dagger.png'
-    }
-    return '/assets/Icons/sword.png'
+  if (isWeapon(item)) {
+    // une icône par type d'arme : on voit d'un coup d'œil ce qu'on peut manier
+    return WEAPON_TYPES[item.weaponType]?.icon ?? WEAPON_TYPES.sword.icon
   }
   if (item.kind === 'equipment' && item.slot === 'armor') {
     return '/assets/Icons/armor.png'
@@ -5158,7 +5166,12 @@ function recipeView(recipe) {
     color: rarityColor(recipe.rarity),
     rarity: recipe.rarity,
     rarityLabel: recipe.rarity ? rarityLabel(recipe.rarity) : '',
-    typeLabel: result.kind === 'equipment' ? (EQUIP_SLOTS.find((slot) => slot.id === result.slot)?.label ?? '') : 'Consommable',
+    typeLabel: isWeapon(result)
+      ? (WEAPON_TYPES[result.weaponType]?.label ?? 'Arme')
+      : result.kind === 'equipment' ? (EQUIP_SLOTS.find((slot) => slot.id === result.slot)?.label ?? '') : 'Consommable',
+    // une arme forgée pour une autre classe reste possible (à vendre, à échanger) mais se signale
+    wield: wieldInfo(result),
+    unusable: isWeapon(result) && !canWield(hero.value?.classId, result),
     quantity: (result.quantity ?? 1) > 1 ? result.quantity : null,
     description: recipe.description ?? '',
     stats,
@@ -5509,6 +5522,8 @@ function inventorySlotView(item) {
     isNew: itemIsNew(item.id),
     perfect: item.quality === 'perfect',
     qualityIcon: itemQuality(item)?.icon ?? '',
+    // arme d'une autre classe : la case porte un cadenas
+    unusable: isWeapon(item) && !canWield(hero.value?.classId, item),
   }
 }
 
@@ -5552,7 +5567,8 @@ function itemSheetView(item) {
     equipped,
     rarityLabel: rarityLabel(item.rarity),
     quality: itemQuality(item),
-    typeLabel: ITEM_KIND_LABELS[item.kind] ?? '',
+    typeLabel: isWeapon(item) ? (WEAPON_TYPES[item.weaponType]?.label ?? 'Arme') : (ITEM_KIND_LABELS[item.kind] ?? ''),
+    wield: wieldInfo(item),
     // les équipements montrent leurs stats en tuiles : pas de doublon en texte
     description: isEquipment ? (item.description ?? '') : itemDescription(item),
     affixes: itemAffixes(item),
@@ -5966,6 +5982,7 @@ onBeforeUnmount(() => {
       :class-sprite="selectedClassSprite"
       :sprite-style="animatedSpriteStripStyle"
       :sprite-fit="avatarFitStyle"
+      :class-weapons="classWeaponTypes"
       :class-label="classDisplayName"
       :campaigns="campaignCards"
       :max-campaigns="MAX_CAMPAIGNS"

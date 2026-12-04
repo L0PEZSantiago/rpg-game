@@ -1,5 +1,6 @@
 <script setup>
 import ItemSlot from './ItemSlot.vue'
+import { GLYPHS } from '../icons/glyphs'
 
 /**
  * Fiche d'un objet : grande icône, nom, pastilles, stats avec écart face à
@@ -7,7 +8,8 @@ import ItemSlot from './ItemSlot.vue'
  *
  *   detail = Case + { rarityLabel, quality, typeLabel, equipped, description,
  *                     stats: [{ id, label, icon, tip, value, delta }], affixes: [],
- *                     versus: { name, color, deltas: [{ id, label, text, delta }] } | null }
+ *                     versus: { name, color, deltas: [{ id, label, text, delta }] } | null,
+ *                     wield: { ok, text } | null — pour une arme : qui la manie, et si le héros le peut }
  */
 defineProps({
   detail: { type: Object, required: true },
@@ -30,6 +32,11 @@ defineProps({
         </div>
       </div>
     </header>
+
+    <p v-if="detail.wield" class="rpg-sheet__wield" :class="{ 'is-bad': !detail.wield.ok }">
+      <img :src="detail.wield.ok ? GLYPHS.check : GLYPHS.lock" alt="" />
+      <span>{{ detail.wield.text }}</span>
+    </p>
 
     <div v-if="detail.stats?.length" class="rpg-sheet__stats">
       <div v-for="stat in detail.stats" :key="stat.id" class="rpg-sheet__stat" v-tip="stat.tip">
@@ -120,6 +127,31 @@ defineProps({
 .rpg-sheet__worn.rpg-chip {
   background: var(--xp-lo);
   color: var(--xp-hi);
+}
+
+/* Arme : qui la manie. En rouge quand le héros n'en fait pas partie. */
+.rpg-sheet__wield {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.92rem;
+  line-height: 1.25;
+}
+
+.rpg-sheet__wield img {
+  flex: none;
+  width: calc(var(--px-ui) * 9);
+  height: calc(var(--px-ui) * 9);
+  object-fit: contain;
+}
+
+.rpg-sheet__wield.is-bad {
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4);
+  background: rgba(74, 16, 12, 0.6);
+  box-shadow: inset 0 0 0 var(--px-ui) #a8472f;
+  color: #ffc9b8;
 }
 
 .rpg-sheet__stats {
