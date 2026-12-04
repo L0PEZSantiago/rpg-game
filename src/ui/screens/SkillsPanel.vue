@@ -151,7 +151,7 @@ onMounted(() => {
 .skills__level {
   width: var(--skill-node);
   color: var(--text-faint);
-  font-size: 0.78rem;
+  font-size: 0.86rem;
   font-weight: 700;
   text-align: center;
 }
@@ -209,7 +209,7 @@ onMounted(() => {
 .skills.skills .skills__desc {
   margin: 0;
   color: var(--text);
-  font-size: 0.96rem;
+  font-size: 1rem;
   line-height: 1.35;
 }
 
@@ -240,7 +240,7 @@ onMounted(() => {
 
 .skills__cost small {
   color: var(--text-dim);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 700;
 }
 

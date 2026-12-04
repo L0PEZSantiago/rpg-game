@@ -102,7 +102,7 @@ onBeforeUnmount(() => reset())
 
 <style>
 .rpg-pad {
-  --size: clamp(132px, 36vw, 168px);
+  --size: clamp(144px, 40vw, 190px);
   --u: calc(var(--size) / 48);
   position: relative;
   flex: none;

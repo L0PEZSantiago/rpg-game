@@ -154,8 +154,14 @@ button.rpg-slot.rpg-slot:disabled {
   padding: 0 calc(var(--px-ui) * 1.5);
   background: rgba(15, 8, 4, 0.82);
   color: var(--gold-glint);
-  font: 700 0.82rem/1.2 var(--font-ui);
+  font: 700 0.9rem/1.2 var(--font-ui);
   text-shadow: var(--shadow-text);
+}
+
+/* avec une étiquette de prix en bas, la quantité monte dans le coin haut */
+.rpg-slot:has(.rpg-slot__price) .rpg-slot__qty {
+  top: calc(var(--px-ui) * -1);
+  bottom: auto;
 }
 
 .rpg-slot__quality {
@@ -198,7 +204,7 @@ button.rpg-slot.rpg-slot:disabled {
   background: var(--wood-900);
   box-shadow: 0 0 0 var(--px-ui) var(--gold-lo);
   color: var(--gold-hi);
-  font: 700 0.8rem/1.35 var(--font-ui);
+  font: 700 0.86rem/1.35 var(--font-ui);
   white-space: nowrap;
 }
 

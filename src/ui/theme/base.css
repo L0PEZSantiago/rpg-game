@@ -18,7 +18,8 @@ body {
   font-family: var(--font-ui);
   font-size: 1rem;
   font-weight: 500;
-  line-height: 1.3;
+  font-variant-numeric: lining-nums;
+  line-height: 1.4;
   color: var(--text);
   image-rendering: pixelated;
   -webkit-tap-highlight-color: transparent;
@@ -45,21 +46,17 @@ h2,
 h3,
 h4 {
   font-family: var(--font-heading);
-  font-weight: 400;
-  letter-spacing: 0.02em;
-  line-height: 1.05;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
 }
 
-h1 {
-  font-family: var(--font-display);
-}
-
-/* La gothique reste réservée aux grands titres : en petit corps elle devient illisible. */
+/* Les intertitres restent dans la police de lecture. */
 h3,
 h4 {
   font-family: var(--font-ui);
   font-weight: 700;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.01em;
 }
 
 ::selection {

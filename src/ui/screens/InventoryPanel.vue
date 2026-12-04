@@ -235,7 +235,7 @@ function primaryAction(item) {
 <style>
 .inv {
   --slot: clamp(46px, 5.6vw, 64px);
-  --inv-min-rows: 5;
+  --inv-min-rows: 6;
   --sheet-icon: calc(var(--slot) * 1.25);
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -337,7 +337,7 @@ function primaryAction(item) {
 
 .inv__bag {
   min-height: 0;
-  max-height: min(56dvh, 440px);
+  max-height: min(64dvh, 520px);
   overflow-y: auto;
   padding: calc(var(--px-ui) * 4);
   background: rgba(10, 6, 3, 0.42);
@@ -415,6 +415,13 @@ function primaryAction(item) {
   grid-area: foot;
   display: flex;
   justify-content: flex-end;
+}
+
+/* Écran peu haut : une rangée de moins */
+@media (max-height: 760px) {
+  .inv {
+    --inv-min-rows: 5;
+  }
 }
 
 /* ───────── Écrans étroits : la fiche passe sous le sac ───────── */

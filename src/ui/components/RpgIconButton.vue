@@ -41,7 +41,7 @@ defineProps({
     0 0 0 var(--px-ui) var(--wood-900),
     0 calc(var(--px-ui) * 3) 0 rgba(0, 0, 0, 0.35);
   color: var(--ink);
-  font: 600 0.8rem/1.3 var(--font-ui);
+  font: 600 0.86rem/1.3 var(--font-ui);
   text-shadow: none;
   white-space: nowrap;
   pointer-events: none;

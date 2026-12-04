@@ -42,7 +42,7 @@ const lines = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  font-size: 0.72rem;
+  font-size: 0.82rem;
 }
 .item-meta-quality {
   display: flex;
@@ -59,6 +59,6 @@ const lines = computed(() => {
   color: #bde7ff;
 }
 .item-meta.compact .item-meta-line {
-  font-size: 0.68rem;
+  font-size: 0.8rem;
 }
 </style>

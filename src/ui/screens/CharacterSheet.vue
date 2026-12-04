@@ -119,7 +119,7 @@ const emit = defineEmits(['close'])
   height: 34px;
   background: var(--img-medallion-gold) center / 100% 100% no-repeat;
   color: var(--wood-900);
-  font: 700 0.95rem/1 var(--font-ui);
+  font: 700 1rem/1 var(--font-ui);
   image-rendering: pixelated;
 }
 
@@ -133,7 +133,7 @@ const emit = defineEmits(['close'])
   margin: 0;
   overflow: hidden;
   color: var(--gold-hi);
-  font: 700 1.3rem/1.15 var(--font-ui);
+  font: 700 1.3rem/1.3 var(--font-ui);
   letter-spacing: 0;
   text-overflow: ellipsis;
   text-shadow: var(--shadow-text);
@@ -142,7 +142,7 @@ const emit = defineEmits(['close'])
 
 .sheet__class {
   color: var(--text-dim);
-  font-size: 0.95rem;
+  font-size: 1rem;
   font-weight: 700;
 }
 
@@ -198,7 +198,7 @@ const emit = defineEmits(['close'])
   grid-area: label;
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 0.78rem;
+  font-size: 0.86rem;
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;

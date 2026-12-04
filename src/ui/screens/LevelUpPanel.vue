@@ -104,7 +104,7 @@ onMounted(() => nextTick(() => root.value?.querySelector('.levelup__go')?.focus(
 .levelup.levelup .levelup__title {
   margin: 0;
   color: var(--gold-hi);
-  font: 400 2.2rem/1.1 var(--font-heading);
+  font: 700 2.2rem/1.1 var(--font-heading);
   letter-spacing: 0.02em;
   text-shadow: var(--shadow-text);
 }
@@ -112,7 +112,7 @@ onMounted(() => nextTick(() => root.value?.querySelector('.levelup__go')?.focus(
 .levelup.levelup .levelup__sub {
   margin: calc(var(--px-ui) * -3) 0 0;
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
 }
 
 .levelup__gains {
@@ -130,7 +130,7 @@ onMounted(() => nextTick(() => root.value?.querySelector('.levelup__go')?.focus(
   background: var(--wood-900);
   box-shadow: 0 0 0 var(--px-ui) var(--gold-lo);
   color: var(--text);
-  font-size: 0.98rem;
+  font-size: 1rem;
   font-weight: 700;
 }
 
@@ -153,7 +153,7 @@ onMounted(() => nextTick(() => root.value?.querySelector('.levelup__go')?.focus(
 
 .levelup__label {
   color: var(--text-faint);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -177,7 +177,7 @@ onMounted(() => nextTick(() => root.value?.querySelector('.levelup__go')?.focus(
   padding: 0;
   border: 0;
   background: none;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   animation: levelup-pop 0.5s steps(8) 1 both;
   animation-delay: calc(0.25s + var(--i, 0) * 0.12s);
 }

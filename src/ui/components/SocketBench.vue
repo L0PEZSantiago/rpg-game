@@ -155,7 +155,7 @@ function onDragStart(stone, event) {
   padding: 0 calc(var(--px-ui) * 2);
   background: var(--xp-lo);
   color: var(--xp-hi);
-  font: 700 0.68rem/1.3 var(--font-ui);
+  font: 700 0.8rem/1.3 var(--font-ui);
 }
 
 .bench__lock {
@@ -172,7 +172,7 @@ function onDragStart(stone, event) {
   grid-column: 1 / -1;
   margin: 0;
   color: var(--text-faint);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.3;
 }
 
@@ -202,13 +202,13 @@ function onDragStart(stone, event) {
 }
 
 .bench__socket strong {
-  font-size: 0.86rem;
+  font-size: 0.9rem;
   line-height: 1.15;
 }
 
 .bench__socket small {
   color: var(--text-dim);
-  font-size: 0.76rem;
+  font-size: 0.82rem;
   line-height: 1.2;
 }
 
@@ -233,17 +233,17 @@ function onDragStart(stone, event) {
   flex-wrap: wrap;
   align-items: center;
   gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
 }
 
 .bench__armed small {
   flex: 1 1 140px;
   color: var(--text-dim);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
 }
 
 .bench__rate.rpg-chip {
-  font-size: 0.9rem;
+  font-size: 0.95rem;
 }
 
 .bench__rate.is-good {

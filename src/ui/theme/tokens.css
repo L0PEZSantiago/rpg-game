@@ -40,9 +40,10 @@
   --stone-300: #687080;
 
   /* Texte sur fond sombre */
-  --text: #f3e3bd;
-  --text-dim: #c4a877;
-  --text-faint: #8c7350;
+  /* contrastes mesurés sur le bois sombre : texte ≈ 13:1, atténué ≈ 9:1, discret ≈ 5:1 */
+  --text: #f6e9c8;
+  --text-dim: #d6bc8c;
+  --text-faint: #ab9068;
 
   /* Sémantique */
   --hp: #d8372f;
@@ -60,9 +61,11 @@
   --torch-glow: rgba(255, 150, 60, 0.16);
 
   /* Typographie */
-  --font-display: 'Jacquard 24', 'Jacquard 12', 'Palatino Linotype', serif;
-  --font-heading: 'Jacquard 12', 'Jacquard 24', 'Palatino Linotype', serif;
-  --font-ui: 'Grenze', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  /* display : gothique, réservée à la lettrine de la légende ; heading : titres calligraphiés lisibles ;
+     ui : serif de lecture à grand œil et chiffres alignés, pour tout le reste */
+  --font-display: 'Jacquard 24', 'Almendra', 'Palatino Linotype', serif;
+  --font-heading: 'Almendra', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-ui: 'Literata', Georgia, 'Times New Roman', serif;
 
   /* Ombres « pixel » (décalages nets, pas de flou) */
   --shadow-text: 0 var(--px-ui) 0 rgba(0, 0, 0, 0.55);

@@ -227,7 +227,7 @@ function buy(item) {
 .npc.npc .npc__name {
   margin: 0;
   color: var(--ink-accent);
-  font: 400 1.5rem/1 var(--font-heading);
+  font: 700 1.5rem/1.15 var(--font-heading);
   letter-spacing: 0.01em;
   text-shadow: none;
 }
@@ -271,7 +271,7 @@ function buy(item) {
 
 .npc__note {
   color: var(--text-faint);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   text-align: center;
 }
 
@@ -324,7 +324,7 @@ function buy(item) {
 .npc.npc .npc__quest p {
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.94rem;
+  font-size: 1rem;
   line-height: 1.35;
 }
 
@@ -340,7 +340,7 @@ function buy(item) {
 
 .npc__progress strong {
   color: var(--xp-hi);
-  font-size: 0.95rem;
+  font-size: 1rem;
 }
 
 .npc__quest > footer {
@@ -383,7 +383,7 @@ function buy(item) {
   }
 
   .npc.npc .npc__speech {
-    font-size: 0.92rem;
+    font-size: 0.95rem;
   }
 
   .npc__buy,

@@ -150,7 +150,7 @@ function rateLabel(rate) {
 .anvil__plus {
   position: absolute;
   padding: 0 calc(var(--px-ui) * 2);
-  font: 700 0.68rem/1.3 var(--font-ui);
+  font: 700 0.8rem/1.3 var(--font-ui);
 }
 
 .anvil__worn {
@@ -178,7 +178,7 @@ function rateLabel(rate) {
   grid-column: 1 / -1;
   margin: 0;
   color: var(--text-faint);
-  font-size: 0.95rem;
+  font-size: 1rem;
   line-height: 1.3;
 }
 
@@ -218,7 +218,7 @@ function rateLabel(rate) {
 
 .anvil__pip b {
   color: var(--text-faint);
-  font: 700 0.78rem/1 var(--font-ui);
+  font: 700 0.86rem/1 var(--font-ui);
   text-shadow: 0 1px 0 #000;
 }
 
@@ -306,7 +306,7 @@ function rateLabel(rate) {
   display: inline-flex;
   align-items: center;
   gap: calc(var(--px-ui) * 2);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
 }
 
 .anvil__go {
@@ -355,7 +355,7 @@ function rateLabel(rate) {
 .anvil__result small {
   display: block;
   color: var(--text-dim);
-  font-size: 0.86rem;
+  font-size: 0.9rem;
   font-weight: 600;
 }
 

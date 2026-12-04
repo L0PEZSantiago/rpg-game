@@ -317,7 +317,7 @@ function confirmPending() {
 /* ── Sélecteur de classe ── */
 .title-classes {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(70px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(6.2rem, 1fr));
   gap: calc(var(--px-ui) * 4) calc(var(--px-ui) * 2);
 }
 
@@ -331,7 +331,7 @@ function confirmPending() {
   background: none;
   box-shadow: none;
   color: var(--ink-soft);
-  font: 600 0.9rem/1 var(--font-ui);
+  font: 600 0.95rem/1 var(--font-ui);
   cursor: pointer;
 }
 
@@ -452,7 +452,7 @@ function confirmPending() {
   padding: 6px 10px;
   background: rgba(0, 0, 0, 0.28);
   box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.25;
   text-align: left;
 }
@@ -476,7 +476,7 @@ function confirmPending() {
 
 .title-actions__save {
   margin: -4px 0 0;
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   color: var(--text-faint);
 }
 
@@ -552,7 +552,7 @@ function confirmPending() {
 .title-history__msg {
   margin-right: auto;
   align-self: center;
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   color: var(--text-dim);
 }
 
@@ -562,6 +562,11 @@ function confirmPending() {
 
 /* ── Mobile ── */
 @media (max-width: 760px) {
+  /* « Nécromancien » doit tenir dans une colonne sur trois */
+  .title-class.title-class {
+    font-size: 0.86rem;
+  }
+
   .title-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: calc(var(--px) * 14);

@@ -133,7 +133,7 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
   padding: 0 calc(var(--px-ui) * 2);
   background: var(--xp-lo);
   color: var(--xp-hi);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
 }
 
 .loot__gain--gold {
@@ -146,7 +146,7 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
   background: var(--xp-lo);
   box-shadow: 0 0 0 var(--px-ui) var(--wood-900);
   color: var(--xp-hi);
-  font: 600 0.95rem/1.3 var(--font-ui);
+  font: 600 1rem/1.3 var(--font-ui);
   text-align: center;
 }
 

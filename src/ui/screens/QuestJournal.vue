@@ -106,7 +106,7 @@ const emit = defineEmits(['turn-in', 'close'])
 .quests.quests .quests__card p {
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   line-height: 1.35;
 }
 
@@ -122,7 +122,7 @@ const emit = defineEmits(['turn-in', 'close'])
 
 .quests__progress strong {
   color: var(--xp-hi);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
 }
 
 .quests__rewards {
@@ -141,7 +141,7 @@ const emit = defineEmits(['turn-in', 'close'])
 .quests.quests .quests__done h3 {
   margin: 0 0 calc(var(--px-ui) * 3);
   color: var(--text-dim);
-  font: 700 0.86rem/1.2 var(--font-ui);
+  font: 700 0.9rem/1.2 var(--font-ui);
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -159,7 +159,7 @@ const emit = defineEmits(['turn-in', 'close'])
   align-items: center;
   gap: calc(var(--px-ui) * 3);
   color: var(--text-dim);
-  font-size: 0.94rem;
+  font-size: 1rem;
   line-height: 1.3;
 }
 

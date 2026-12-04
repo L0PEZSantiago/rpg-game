@@ -104,14 +104,14 @@ const emit = defineEmits(['tab', 'depart'])
 .camp.camp .camp__title h1 {
   margin: 0;
   color: var(--gold-hi);
-  font: 400 2.4rem/1 var(--font-heading);
+  font: 700 2.4rem/1.15 var(--font-heading);
   text-shadow: var(--shadow-text);
 }
 
 .camp.camp .camp__title p {
   margin: calc(var(--px-ui) * 2) 0 0;
   color: var(--text-dim);
-  font-size: 0.98rem;
+  font-size: 1rem;
   line-height: 1.3;
 }
 
@@ -178,7 +178,7 @@ const emit = defineEmits(['tab', 'depart'])
   }
 
   .camp.camp .camp__title p {
-    font-size: 0.86rem;
+    font-size: 0.9rem;
   }
 
   .camp__go {
@@ -196,7 +196,7 @@ const emit = defineEmits(['tab', 'depart'])
     gap: calc(var(--px-ui) * 1);
     height: 58px;
     padding: 0 calc(var(--px-ui) * 1);
-    font-size: 0.8rem;
+    font-size: 0.86rem;
   }
 
   .rpg-tab.camp__tab > img {

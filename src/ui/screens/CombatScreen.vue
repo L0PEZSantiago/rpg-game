@@ -458,13 +458,13 @@ watch(itemCount, (count) => {
   display: flex;
   align-items: center;
   gap: calc(var(--px-ui) * 3);
-  overflow: hidden;
   color: var(--gold-hi);
   font-size: 1.05rem;
   line-height: 1.2;
-  text-overflow: ellipsis;
   text-shadow: var(--shadow-text);
-  white-space: nowrap;
+  /* un nom long passe sur deux lignes plutôt que d'être coupé */
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .cb__plate--enemy .cb__name {
@@ -512,7 +512,7 @@ watch(itemCount, (count) => {
   padding: 0 calc(var(--px-ui) * 3);
   background: var(--wood-800);
   box-shadow: 0 0 0 var(--px-ui) currentColor;
-  font-size: 0.74rem;
+  font-size: 0.82rem;
   font-weight: 700;
   line-height: 1.5;
 }
@@ -571,7 +571,7 @@ watch(itemCount, (count) => {
   background: rgba(60, 10, 8, 0.85);
   box-shadow: 0 0 0 var(--px-ui) var(--danger);
   color: #ffd0c4;
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 700;
   line-height: 1.25;
   text-align: left;
@@ -629,7 +629,7 @@ watch(itemCount, (count) => {
 .cb.cb .cb__line {
   margin: 0;
   color: var(--text);
-  font-size: 0.98rem;
+  font-size: 1rem;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -637,7 +637,7 @@ watch(itemCount, (count) => {
 .cb.cb .cb__line--old {
   overflow: hidden;
   color: var(--text-faint);
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -711,7 +711,7 @@ watch(itemCount, (count) => {
 .cb.cb .cb__log p {
   margin: 0;
   color: var(--ink);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   font-weight: 600;
   line-height: 1.3;
 }
@@ -822,7 +822,7 @@ watch(itemCount, (count) => {
   background: var(--wood-900);
   box-shadow: 0 0 0 var(--px-ui) var(--wood-500);
   color: var(--text-dim);
-  font: 700 0.7rem/1.4 var(--font-ui);
+  font: 700 0.82rem/1.4 var(--font-ui);
   text-align: center;
 }
 
@@ -837,7 +837,7 @@ watch(itemCount, (count) => {
   align-items: center;
   gap: calc(var(--px-ui) * 1);
   color: var(--text-dim);
-  font: 700 0.8rem/1.1 var(--font-ui);
+  font: 700 0.86rem/1.1 var(--font-ui);
   font-style: normal;
 }
 
@@ -893,7 +893,7 @@ watch(itemCount, (count) => {
 
 .cb__info-text small {
   color: var(--text-dim);
-  font-size: 0.88rem;
+  font-size: 0.95rem;
 }
 
 .cb__info-chips {
@@ -943,7 +943,7 @@ watch(itemCount, (count) => {
   gap: calc(var(--px-ui) * 4);
   margin: 0;
   color: var(--gold-hi);
-  font: 400 1.5rem/1 var(--font-heading);
+  font: 700 1.5rem/1.15 var(--font-heading);
   letter-spacing: 0.02em;
   text-shadow: var(--shadow-text);
 }
@@ -976,7 +976,7 @@ watch(itemCount, (count) => {
   gap: calc(var(--px-ui) * 3);
   margin: calc(var(--px-ui) * 2) 0 0;
   color: var(--text-dim);
-  font: 700 0.82rem/1.2 var(--font-ui);
+  font: 700 0.9rem/1.2 var(--font-ui);
   letter-spacing: 0.1em;
   text-transform: uppercase;
 }
@@ -1028,7 +1028,7 @@ watch(itemCount, (count) => {
 
 .cb__item-text small {
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
 }
 
 .cb__item-text .cb__item-why {
@@ -1081,7 +1081,7 @@ watch(itemCount, (count) => {
 .cb.cb .cb__bar--outro p {
   margin: 0;
   color: var(--gold-hi);
-  font: 400 1.6rem/1.2 var(--font-heading);
+  font: 700 1.6rem/1.2 var(--font-heading);
 }
 
 @keyframes cb-flicker {
@@ -1139,7 +1139,7 @@ watch(itemCount, (count) => {
   }
 
   .cb__name {
-    font-size: 0.92rem;
+    font-size: 0.95rem;
   }
 
   .cb__ap {
@@ -1196,7 +1196,7 @@ watch(itemCount, (count) => {
   }
 
   .cb.cb .cb__line {
-    font-size: 0.9rem;
+    font-size: 0.95rem;
   }
 }
 

@@ -147,7 +147,7 @@ defineProps({
 
 .rpg-sheet__stat-label {
   color: var(--text-dim);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   font-weight: 700;
 }
 
@@ -157,7 +157,7 @@ defineProps({
 
 .rpg-sheet__delta {
   margin-left: auto;
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   font-weight: 700;
 }
 
@@ -172,7 +172,7 @@ defineProps({
 .rpg-sheet.rpg-sheet .rpg-sheet__desc {
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   line-height: 1.3;
 }
 
@@ -182,7 +182,7 @@ defineProps({
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.25;
 }
 
@@ -216,13 +216,13 @@ defineProps({
 .rpg-sheet.rpg-sheet .rpg-sheet__versus-title {
   margin: 0;
   color: var(--text-faint);
-  font-size: 0.82rem;
+  font-size: 0.9rem;
 }
 
 .rpg-sheet__versus-rows {
   display: flex;
   flex-wrap: wrap;
   gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 6);
-  font-size: 0.86rem;
+  font-size: 0.9rem;
 }
 </style>

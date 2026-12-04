@@ -194,7 +194,7 @@ const emit = defineEmits(['strike', 'close'])
 
 .forge__hint {
   color: var(--text-faint);
-  font-size: 0.8rem;
+  font-size: 0.86rem;
 }
 
 .win.win .forge__result {

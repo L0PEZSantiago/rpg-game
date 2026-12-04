@@ -221,7 +221,7 @@ const sides = computed(() => {
   max-width: calc(var(--die) * 2 + 12px);
   overflow: hidden;
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -308,7 +308,7 @@ const sides = computed(() => {
 .duel__vs {
   align-self: center;
   color: var(--gold);
-  font: 400 2rem/1 var(--font-heading);
+  font: 700 2rem/1.15 var(--font-heading);
   text-shadow: var(--shadow-text);
 }
 
@@ -352,7 +352,7 @@ const sides = computed(() => {
 }
 
 .duel__verdict strong {
-  font: 400 2rem/1 var(--font-heading);
+  font: 700 2rem/1.15 var(--font-heading);
   text-shadow: var(--shadow-text);
 }
 

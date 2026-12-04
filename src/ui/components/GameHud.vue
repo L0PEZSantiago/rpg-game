@@ -108,7 +108,7 @@ const ICON = '/assets/Icons'
     0 0 0 var(--px-ui) var(--wood-900),
     inset var(--px-ui) var(--px-ui) 0 var(--gold-glint);
   color: #3a1d08;
-  font: 700 0.85rem/1.25 var(--font-ui);
+  font: 700 0.9rem/1.25 var(--font-ui);
   text-align: center;
 }
 
@@ -121,8 +121,8 @@ const ICON = '/assets/Icons'
   margin: 0;
   overflow: hidden;
   font-family: var(--font-heading);
-  font-size: 1.7rem;
-  line-height: 1;
+  font-size: 1.6rem;
+  line-height: 1.2;
   color: var(--gold-hi);
   text-overflow: ellipsis;
   text-shadow: var(--shadow-text);
@@ -131,7 +131,7 @@ const ICON = '/assets/Icons'
 
 .rpg-hud__class {
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   white-space: nowrap;
 }
 
@@ -156,9 +156,11 @@ const ICON = '/assets/Icons'
 }
 
 .rpg-hud__xp-tag {
-  font: 700 0.65rem/1 var(--font-ui);
+  font: 700 0.7rem/1 var(--font-ui);
+  letter-spacing: -0.02em;
   color: var(--xp-hi);
   text-align: center;
+  white-space: nowrap;
 }
 
 .rpg-hud__bar--xp .rpg-bar {
@@ -218,7 +220,7 @@ const ICON = '/assets/Icons'
   }
 
   .rpg-hud__purse .rpg-chip {
-    font-size: 0.9rem;
+    font-size: 0.95rem;
   }
 
   .rpg-hud__dock:empty {

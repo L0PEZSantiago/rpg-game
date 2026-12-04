@@ -60,7 +60,7 @@ const emit = defineEmits(['close'])
 .win.win .win__sub {
   margin: calc(var(--px-ui) * -3) 0 0;
   color: var(--text-dim);
-  font-size: 0.98rem;
+  font-size: 1rem;
   line-height: 1.4;
 }
 
@@ -73,7 +73,7 @@ const emit = defineEmits(['close'])
 .win.win .win__body p {
   margin: 0;
   color: var(--text);
-  font-size: 0.98rem;
+  font-size: 1rem;
   line-height: 1.4;
 }
 

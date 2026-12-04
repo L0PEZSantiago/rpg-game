@@ -63,8 +63,9 @@
   border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
   padding: 0 calc(var(--px-ui) * 2) calc(var(--px-ui) * 2);
   font-family: var(--font-heading);
+  font-weight: 700;
   font-size: 1.5rem;
-  line-height: 1;
+  line-height: 1.1;
   color: var(--gold-hi);
   text-shadow: var(--shadow-text);
   text-align: center;
@@ -80,7 +81,7 @@
 .rpg-heading {
   margin: 0;
   font-family: var(--font-heading);
-  font-weight: 400;
+  font-weight: 700;
   color: var(--gold-hi);
   text-shadow: var(--shadow-text);
 }
@@ -164,7 +165,7 @@
 
 .rpg-btn--sm.rpg-btn {
   min-height: calc(var(--s) * 16);
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   padding: 0 calc(var(--s) * 1);
 }
 
@@ -259,7 +260,7 @@
     0 0 0 var(--px-ui) #2a0705,
     inset var(--px-ui) var(--px-ui) 0 #f39a78;
   color: #fff;
-  font: 700 0.75rem/1 var(--font-ui);
+  font: 700 0.82rem/1 var(--font-ui);
 }
 
 /* ───────── Champs ───────── */
@@ -272,7 +273,7 @@
   display: flex;
   align-items: center;
   gap: calc(var(--px-ui) * 3);
-  font: 700 0.85rem/1 var(--font-ui);
+  font: 700 0.9rem/1 var(--font-ui);
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--ink-soft);
@@ -425,7 +426,7 @@
   inset: 0;
   display: grid;
   place-items: center;
-  font: 700 0.7rem/1 var(--font-ui);
+  font: 700 0.82rem/1 var(--font-ui);
   color: #fff;
   text-shadow:
     1px 0 0 #000,
@@ -450,7 +451,7 @@
     0 0 0 var(--px-ui) var(--wood-900),
     inset 0 var(--px-ui) 0 var(--wood-500);
   color: var(--text);
-  font: 600 0.8rem/1.2 var(--font-ui);
+  font: 600 0.86rem/1.2 var(--font-ui);
 }
 
 .rpg-chip img {
@@ -474,7 +475,7 @@
     0 0 0 calc(var(--px-ui) * 2) var(--copper),
     0 calc(var(--px-ui) * 3) 0 calc(var(--px-ui) * 1) rgba(0, 0, 0, 0.45);
   color: var(--ink);
-  font: 600 0.88rem/1.25 var(--font-ui);
+  font: 600 0.95rem/1.25 var(--font-ui);
   text-align: center;
   white-space: pre-line;
   pointer-events: none;
@@ -584,7 +585,7 @@
   background: var(--wood-900);
   box-shadow: 0 0 0 var(--px-ui) var(--wood-500);
   color: var(--text);
-  font: 700 0.72rem/1.35 var(--font-ui);
+  font: 700 0.82rem/1.35 var(--font-ui);
   text-align: center;
 }
 
@@ -625,7 +626,7 @@
 
 .rpg-win-head__sub {
   color: var(--text-dim);
-  font: 600 0.9rem/1.2 var(--font-ui);
+  font: 600 0.95rem/1.2 var(--font-ui);
 }
 
 /* Zone défilante sobre, aux couleurs du bois */
@@ -784,7 +785,7 @@ button.rpg-node.rpg-node.is-on:hover:enabled {
   background: var(--wood-800);
   box-shadow: 0 0 0 var(--px-ui) var(--xp-lo);
   color: var(--text-dim);
-  font: 700 0.9rem/1.2 var(--font-ui);
+  font: 700 0.95rem/1.2 var(--font-ui);
 }
 
 .rpg-cost b {
@@ -940,7 +941,7 @@ button.rpg-node.rpg-node.is-on:hover:enabled {
 .rpg-choice > small {
   grid-area: desc;
   align-self: start;
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   font-weight: 600;
   line-height: 1.2;
   opacity: 0.85;

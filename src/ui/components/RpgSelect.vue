@@ -390,7 +390,7 @@ onBeforeUnmount(() => {
 
 .rpg-select__text small {
   font-weight: 400;
-  font-size: 0.78rem;
+  font-size: 0.86rem;
   color: var(--ink-soft);
 }
 

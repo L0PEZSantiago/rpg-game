@@ -44,6 +44,7 @@ import WinFrame from './ui/components/WinFrame.vue'
 import { GLYPHS, passiveIcon, skillIcon, statIcon } from './ui/icons/glyphs'
 import { trimmedIcon } from './ui/icons/trimIcon'
 import { audioPrefs, installUiSfx, playSfx } from './ui/audio/sfx'
+import { controlPrefs } from './ui/input/controlPrefs'
 import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
@@ -5379,6 +5380,11 @@ watch(
   },
 )
 
+const PAD_SIDES = [
+  { id: 'left', label: 'À gauche' },
+  { id: 'right', label: 'À droite' },
+]
+
 const KEY_HINTS = [
   { key: 'E', icon: '/assets/Icons/use_action.svg', label: 'Interagir' },
   { key: 'I', icon: '/assets/Icons/backpack.png', label: 'Inventaire' },
@@ -5814,7 +5820,7 @@ onBeforeUnmount(() => {
       </Transition>
 
       <div class="gs-body">
-        <div class="gs-stage">
+        <div class="gs-stage" :class="{ 'gs-stage--pad-right': controlPrefs.padSide === 'right' }">
           <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': activeMap.width, '--grid-rows': activeMap.height }">
             <header class="rpg-panel__title">{{ activeMap.name }}</header>
             <span v-tip="'Niveaux recommandés'" class="gs-map__levels rpg-chip">Niv. {{ activeMap.levelRange }}</span>
@@ -5928,13 +5934,27 @@ onBeforeUnmount(() => {
               <kbd class="gs-key">Q</kbd><kbd class="gs-key">S</kbd><kbd class="gs-key">D</kbd>
             </div>
             <ul class="gs-keylist">
-              <li v-for="entry in KEY_HINTS" :key="entry.key"><kbd class="gs-key">{{ entry.key }}</kbd><img :src="entry.icon" alt="" />{{ entry.label }}</li>
+              <li v-for="entry in KEY_HINTS" :key="entry.key"><kbd class="gs-key">{{ entry.key }}</kbd><img :src="trimmedIcon(entry.icon)" alt="" />{{ entry.label }}</li>
             </ul>
           </section>
 
           <section class="gs-menu__audio" aria-label="Son">
             <RpgCheckbox v-model="audioPrefs.sfx">Bruitages</RpgCheckbox>
             <RpgCheckbox v-model="audioPrefs.music">Musique</RpgCheckbox>
+          </section>
+
+          <section class="gs-menu__touch" role="group" aria-label="Côté du joystick">
+            <span class="gs-menu__touch-label">Joystick</span>
+            <RpgButton
+              v-for="side in PAD_SIDES"
+              :key="side.id"
+              size="sm"
+              :variant="controlPrefs.padSide === side.id ? 'gold' : 'slate'"
+              :aria-pressed="controlPrefs.padSide === side.id"
+              @click="controlPrefs.padSide = side.id"
+            >
+              {{ side.label }}
+            </RpgButton>
           </section>
 
           <ul class="gs-legend" aria-label="Portails">
@@ -6824,9 +6844,9 @@ img[data-rarity="mythic"] {
 .tuto-coach-arrow { position: absolute; left: var(--arrow-x); width: 16px; height: 16px; background: #241409; border: 1px solid rgba(224, 166, 64, 0.7); transform: translateX(-50%) rotate(45deg); }
 .tuto-coach.placement-below .tuto-coach-arrow { top: -9px; border-right: none; border-bottom: none; }
 .tuto-coach.placement-above .tuto-coach-arrow { bottom: -9px; border-left: none; border-top: none; background: #150c06; }
-.tuto-coach-step { font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase; color: #c9a37c; }
+.tuto-coach-step { font-size: 0.8rem; letter-spacing: 0.1em; text-transform: uppercase; color: #c9a37c; }
 .tuto-coach-title { font-size: 1rem; color: #ffd99c; }
-.tuto-coach-text { margin: 0; font-size: 0.86rem; line-height: 1.4; }
+.tuto-coach-text { margin: 0; font-size: 0.9rem; line-height: 1.4; }
 .tuto-coach-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .tuto-highlight { outline: 2px solid #ffd45c !important; outline-offset: 2px; box-shadow: 0 0 0 4px rgba(255, 212, 92, 0.25), 0 0 16px rgba(255, 212, 92, 0.6) !important; animation: tuto-highlight-pulse 1.1s ease-in-out infinite; position: relative; z-index: 2; }
 @keyframes tuto-highlight-pulse { 0%, 100% { outline-color: rgba(255, 212, 92, 0.55); } 50% { outline-color: #ffd45c; } }
@@ -6842,14 +6862,14 @@ img[data-rarity="mythic"] {
   .ap-panel { gap: 7px; padding: 5px 9px; }
   .ap-pip { width: 12px; height: 12px; }
 }
-.boss-charge-warning { margin: 4px 0 0; padding: 4px 8px; border-radius: 0; background: rgba(255, 90, 60, 0.16); border: 1px solid rgba(255, 110, 80, 0.5); color: #ffb4a3; font-size: 0.78rem; animation: boss-charge-pulse 1s ease-in-out infinite; }
+.boss-charge-warning { margin: 4px 0 0; padding: 4px 8px; border-radius: 0; background: rgba(255, 90, 60, 0.16); border: 1px solid rgba(255, 110, 80, 0.5); color: #ffb4a3; font-size: 0.86rem; animation: boss-charge-pulse 1s ease-in-out infinite; }
 @keyframes boss-charge-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
 
 .item-perfect { position: relative; overflow: hidden; }
 .item-perfect::after { content: ''; position: absolute; top: -20%; bottom: -20%; left: 0; width: 40%; pointer-events: none; background: linear-gradient(105deg, transparent 0%, rgba(255, 236, 190, 0) 30%, rgba(255, 236, 190, 0.22) 50%, rgba(255, 236, 190, 0) 70%, transparent 100%); transform: translateX(-130%) skewX(-18deg); animation: idm-shine-sweep 3.6s ease-in-out infinite; z-index: 3; }
 .forge-game { text-align: center; }
 .forge-game-head h2 { margin: 0 0 4px; font-size: 1.1rem; color: #ffd99c; }
-.forge-game-head p { margin: 0; font-size: 0.82rem; color: #d9c3a6; }
+.forge-game-head p { margin: 0; font-size: 0.9rem; color: #d9c3a6; }
 .forge-game-rounds { display: flex; justify-content: center; gap: 10px; }
 .forge-game-round { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255, 217, 156, 0.4); background: rgba(0, 0, 0, 0.3); }
 .forge-game-round.current { border-color: #ffd99c; box-shadow: 0 0 8px rgba(255, 217, 156, 0.6); }
@@ -6864,7 +6884,7 @@ img[data-rarity="mythic"] {
 .forge-game-feedback.miss { color: #ff8a7a; }
 .forge-game-strike { padding: 12px; font-size: 1rem; font-weight: 800; border-radius: 10px; border: 2px solid #ffe2a0; background: radial-gradient(circle at 35% 28%, #ffe3a3 0%, #e0a640 55%, #a86a16 100%); color: #2a1706; }
 .forge-game-strike:disabled { opacity: 0.55; }
-.forge-game-hint { opacity: 0.6; font-size: 0.72rem; }
+.forge-game-hint { opacity: 0.6; font-size: 0.82rem; }
 .forge-game-result { margin: 0; font-size: 1.05rem; font-weight: 800; color: #d9c3a6; }
 .forge-game-result.perfect { color: #ffd45c; text-shadow: 0 0 10px rgba(255, 212, 92, 0.6); }
 .forge-game-item { display: flex; gap: 12px; align-items: center; text-align: left; padding: 10px; border-radius: 10px; background: rgba(255, 190, 120, 0.07); }
@@ -6884,20 +6904,20 @@ img[data-rarity="mythic"] {
 .idm-chip-equipped { color: #7fe3a1; border-color: rgba(127, 227, 161, 0.5); }
 .idm-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .idm-stat strong { font-size: 1.3rem; }
-.idm-stat-label { font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: #c9a37c; }
+.idm-stat-label { font-size: 0.82rem; letter-spacing: 0.06em; text-transform: uppercase; color: #c9a37c; }
 .idm-section { display: flex; flex-direction: column; gap: 6px; }
-.idm-section h3 { margin: 0; font-size: 0.72rem; letter-spacing: 0.08em; text-transform: uppercase; color: #c9a37c; }
-.idm-sub { margin: 0; font-size: 0.78rem; color: #aab3c6; }
-.idm-empty { margin: 0; font-size: 0.82rem; color: #7d8799; }
-.idm-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 0.85rem; color: #bde7ff; }
-.idm-list-muted { color: #8fa6b8; font-size: 0.8rem; }
+.idm-section h3 { margin: 0; font-size: 0.82rem; letter-spacing: 0.08em; text-transform: uppercase; color: #c9a37c; }
+.idm-sub { margin: 0; font-size: 0.86rem; color: #aab3c6; }
+.idm-empty { margin: 0; font-size: 0.9rem; color: #7d8799; }
+.idm-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; font-size: 0.9rem; color: #bde7ff; }
+.idm-list-muted { color: #8fa6b8; font-size: 0.86rem; }
 .idm-compare-section { padding: 12px; border-radius: 0; background: rgba(255, 170, 80, 0.1); border: 1px solid rgba(255, 170, 80, 0.4); gap: 8px; }
-.idm-compare-section h3 { color: #ffcf9a; font-size: 0.78rem; }
+.idm-compare-section h3 { color: #ffcf9a; font-size: 0.86rem; }
 .idm-compare { display: flex; flex-direction: column; gap: 8px; }
 .idm-compare-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 0; background: rgba(0, 0, 0, 0.3); border-left: 5px solid #8a7a6a; }
 .idm-compare-row.delta-up { border-left-color: #4fdc86; background: rgba(60, 200, 110, 0.14); }
 .idm-compare-row.delta-down { border-left-color: #ff6a5a; background: rgba(255, 90, 70, 0.14); }
-.idm-compare-label { font-size: 0.95rem; font-weight: 800; letter-spacing: 0.08em; color: #ffd9b0; }
+.idm-compare-label { font-size: 1rem; font-weight: 800; letter-spacing: 0.08em; color: #ffd9b0; }
 .idm-compare-values { text-align: center; font-size: 1.15rem; color: #d8c4ac; }
 .idm-compare-values b { color: #fff; font-size: 1.3rem; }
 .idm-arrow { color: #a08466; margin: 0 4px; }
@@ -6905,9 +6925,9 @@ img[data-rarity="mythic"] {
 .idm-compare-row.delta-up .idm-delta { color: #6dffa0; }
 .idm-compare-row.delta-down .idm-delta { color: #ff8a7a; }
 .idm-compare-row.delta-flat .idm-delta { color: #c9b49a; }
-.idm-bonus-title { margin: 6px 0 0; font-size: 0.7rem; letter-spacing: 0.08em; text-transform: uppercase; color: #ffcf9a; }
+.idm-bonus-title { margin: 6px 0 0; font-size: 0.82rem; letter-spacing: 0.08em; text-transform: uppercase; color: #ffcf9a; }
 .idm-bonus-compare { display: flex; flex-direction: column; gap: 4px; }
-.idm-bonus-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 0; background: rgba(0, 0, 0, 0.22); border-left: 3px solid #8a7a6a; font-size: 0.82rem; }
+.idm-bonus-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; padding: 6px 10px; border-radius: 0; background: rgba(0, 0, 0, 0.22); border-left: 3px solid #8a7a6a; font-size: 0.9rem; }
 .idm-bonus-row.delta-up { border-left-color: #4fdc86; }
 .idm-bonus-row.delta-down { border-left-color: #ff6a5a; }
 .idm-bonus-label { color: #e6d2ba; }
@@ -6917,7 +6937,7 @@ img[data-rarity="mythic"] {
 .idm-bonus-row.delta-up .idm-bonus-delta { color: #6dffa0; }
 .idm-bonus-row.delta-down .idm-bonus-delta { color: #ff8a7a; }
 .idm-bonus-row.delta-flat .idm-bonus-delta { color: #c9b49a; }
-.idm-unequip { padding: 10px; border-radius: 0; border: 1px solid rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.1); color: #ffb4a3; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
+.idm-unequip { padding: 10px; border-radius: 0; border: 1px solid rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.1); color: #ffb4a3; font-size: 0.95rem; font-weight: 600; cursor: pointer; }
 
 
 .delta-up {
@@ -7009,12 +7029,12 @@ img[data-rarity="mythic"] {
 .tuto-tip-title {
   display: block;
   color: #ffd166;
-  font-size: 0.84rem;
+  font-size: 0.9rem;
   margin-bottom: 3px;
 }
 .tuto-tip-text {
   color: rgba(220, 207, 175, 0.8);
-  font-size: 0.76rem;
+  font-size: 0.82rem;
   line-height: 1.4;
   margin: 0;
 }
@@ -7024,7 +7044,7 @@ img[data-rarity="mythic"] {
   color: rgba(220, 207, 175, 0.45);
   cursor: pointer;
   padding: 0;
-  font-size: 0.72rem;
+  font-size: 0.82rem;
   line-height: 1;
   flex-shrink: 0;
 }
@@ -7523,13 +7543,15 @@ img[data-rarity="mythic"] {
 
 .sell-confirm__text small {
   color: var(--text-dim);
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.3;
 }
 
 .tuto-welcome-footer {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: calc(var(--px-ui) * 5);
 }
 
@@ -7678,7 +7700,7 @@ img[data-rarity="mythic"] {
   backdrop-filter: blur(4px);
 }
 .location-toast-label {
-  font-size: 0.7rem;
+  font-size: 0.82rem;
   text-transform: uppercase;
   letter-spacing: 0.1em;
   color: rgba(240, 198, 123, 0.6);
@@ -7821,7 +7843,7 @@ img[data-rarity="mythic"] {
 }
 
 .chest-event-desc {
-  font-size: 0.88rem;
+  font-size: 0.95rem;
   opacity: 0.9;
   line-height: 1.4;
 }
@@ -7890,7 +7912,7 @@ img[data-rarity="mythic"] {
 }
 .merchant-toast-body {
   flex: 1;
-  font-size: 0.88rem;
+  font-size: 0.95rem;
   line-height: 1.4;
 }
 .merchant-toast-close {
@@ -7898,7 +7920,7 @@ img[data-rarity="mythic"] {
   border: none;
   color: #8a7a60;
   cursor: pointer;
-  font-size: 0.85rem;
+  font-size: 0.9rem;
   padding: 2px 4px;
   flex-shrink: 0;
 }
@@ -8002,7 +8024,7 @@ img[src$="anneau.png"] {
 .camp-modes__title {
   margin-left: calc(var(--px-ui) * 4);
   color: var(--gold-hi);
-  font: 400 1.7rem/1 var(--font-heading);
+  font: 700 1.7rem/1.15 var(--font-heading);
   text-shadow: var(--shadow-text);
 }
 
@@ -8061,7 +8083,7 @@ img[src$="anneau.png"] {
 .combat-intro-kicker {
   margin: 0;
   color: var(--text-dim);
-  font: 700 0.95rem/1.2 var(--font-ui);
+  font: 700 1rem/1.2 var(--font-ui);
   letter-spacing: 0.12em;
   text-transform: uppercase;
 }
@@ -8069,7 +8091,7 @@ img[src$="anneau.png"] {
 .combat-intro-name {
   margin: 0;
   color: var(--gold-hi);
-  font: 400 2.3rem/1 var(--font-heading);
+  font: 700 2.3rem/1.15 var(--font-heading);
   text-align: center;
   text-shadow: var(--shadow-text);
 }

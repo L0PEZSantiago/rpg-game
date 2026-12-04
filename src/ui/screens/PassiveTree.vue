@@ -293,7 +293,7 @@ onMounted(() => {
   gap: 0 calc(var(--px-ui) * 4);
   margin: 0;
   min-width: 0;
-  font-size: 0.9rem;
+  font-size: 0.95rem;
   line-height: 1.25;
 }
 
@@ -331,7 +331,7 @@ onMounted(() => {
   align-items: baseline;
   gap: calc(var(--px-ui) * 4);
   min-width: 0;
-  font-size: 0.86rem;
+  font-size: 0.9rem;
 }
 
 .tree__branch-head strong {
@@ -493,7 +493,7 @@ onMounted(() => {
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.94rem;
+  font-size: 1rem;
   line-height: 1.3;
 }
 
@@ -532,7 +532,7 @@ onMounted(() => {
   gap: calc(var(--px-ui) * 3);
   margin: 0;
   color: var(--text-dim);
-  font-size: 0.88rem;
+  font-size: 0.95rem;
   line-height: 1.25;
 }
 
@@ -588,7 +588,7 @@ onMounted(() => {
   }
 
   .tree.tree .tree__innate p {
-    font-size: 0.8rem;
+    font-size: 0.86rem;
   }
 
   .tree__tabs {
@@ -611,7 +611,7 @@ onMounted(() => {
     background: var(--wood-800);
     box-shadow: 0 0 0 var(--px-ui) var(--wood-900), inset 0 calc(var(--px-ui) * -2) 0 rgba(0, 0, 0, 0.3);
     color: var(--text-dim);
-    font: 700 0.82rem/1.15 var(--font-ui);
+    font: 700 0.9rem/1.15 var(--font-ui);
     transform: none;
   }
 
@@ -623,7 +623,7 @@ onMounted(() => {
 
   .tree .tree__tab small {
     color: var(--text-faint);
-    font-size: 0.72rem;
+    font-size: 0.82rem;
   }
 
   .tree .tree__tab.is-active {
@@ -694,7 +694,7 @@ onMounted(() => {
   }
 
   .tree__step-text strong {
-    font-size: 0.95rem;
+    font-size: 1rem;
     color: var(--text-dim);
   }
 
@@ -714,7 +714,7 @@ onMounted(() => {
   .tree__step-text small {
     overflow: hidden;
     color: var(--text-faint);
-    font-size: 0.78rem;
+    font-size: 0.86rem;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -729,7 +729,7 @@ onMounted(() => {
   }
 
   .tree.tree .tree__lines {
-    font-size: 0.86rem;
+    font-size: 0.9rem;
   }
 }
 </style>

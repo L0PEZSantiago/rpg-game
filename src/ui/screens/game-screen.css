@@ -52,7 +52,7 @@
 .gs-info {
   margin: calc(var(--px-ui) * 3) calc(var(--px-ui) * 2) calc(var(--px-ui) * 1);
   color: var(--gold-hi);
-  font-size: 0.92rem;
+  font-size: 0.95rem;
   text-align: center;
   text-shadow: var(--shadow-text);
 }
@@ -98,10 +98,34 @@
   }
 }
 
-/* souris + grand écran : le clavier suffit, on masque le pad tactile */
-@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
-  .gs-controls__pad {
+/* écran tactile sans clavier : les raccourcis ne servent à rien */
+@media (hover: none) and (pointer: coarse) {
+  .gs-menu__keys {
     display: none;
+  }
+}
+
+/* souris + grand écran : le clavier suffit, on masque le pad tactile et son réglage */
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+  .gs-controls__pad,
+  .gs-menu__touch {
+    display: none;
+  }
+}
+
+/* tablette tactile, joystick à droite : le rail passe de l'autre côté de la carte */
+@media (min-width: 901px) and (hover: none), (min-width: 901px) and (pointer: coarse) {
+  .gs-stage--pad-right {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .gs .gs-stage--pad-right .gs-map {
+    grid-column: 1;
+  }
+
+  .gs-stage--pad-right .gs-controls {
+    grid-column: 2;
+    grid-row: 1;
   }
 }
 
@@ -214,7 +238,7 @@
   justify-content: center;
   gap: calc(var(--px-ui) * 2);
   color: var(--text);
-  font: 700 0.72rem/1.1 var(--font-ui);
+  font: 700 0.82rem/1.1 var(--font-ui);
   text-shadow: var(--shadow-text);
 }
 
@@ -246,7 +270,7 @@
   right: calc(var(--px-ui) * -1);
   bottom: calc(var(--px-ui) * -2);
   color: var(--text);
-  font: 700 0.78rem/1 var(--font-ui);
+  font: 700 0.86rem/1 var(--font-ui);
   text-shadow: var(--shadow-text);
 }
 
@@ -263,7 +287,7 @@
   padding: 0;
   list-style: none;
   color: var(--ink);
-  font-size: 0.88rem;
+  font-size: 0.95rem;
   line-height: 1.25;
 }
 
@@ -311,7 +335,7 @@
 .gs.gs .location-toast-name {
   font-family: var(--font-heading);
   font-size: 1.5rem;
-  font-weight: 400;
+  font-weight: 700;
 }
 
 /* ───────── Dock mobile ───────── */
@@ -358,7 +382,7 @@
     0 0 0 var(--px-ui) var(--ink),
     inset 0 calc(var(--px-ui) * -3) 0 rgba(74, 44, 20, 0.32);
   color: var(--ink);
-  font: 700 0.95rem/1 var(--font-ui);
+  font: 700 1rem/1 var(--font-ui);
 }
 
 .gs-keylist {
@@ -368,7 +392,7 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
 }
 
 .gs-keylist li,
@@ -394,7 +418,7 @@
   padding: calc(var(--px-ui) * 4) 0;
   border-block: var(--px-ui) dotted rgba(74, 44, 20, 0.4);
   list-style: none;
-  font-size: 0.92rem;
+  font-size: 0.95rem;
 }
 
 .gs-portal {
@@ -436,7 +460,7 @@
 
 .gs-progress__row strong {
   overflow: hidden;
-  font-size: 0.95rem;
+  font-size: 1rem;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -470,6 +494,8 @@
   /* colonne flexible : les contrôles sont poussés en bas, sous le pouce */
   .gs.gs {
     --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
+    /* joystick large, borné par la hauteur pour laisser sa place à la carte */
+    --gs-pad: clamp(144px, min(50vw, 27dvh), 220px);
     display: flex;
     flex-direction: column;
     gap: calc(var(--px-ui) * 4);
@@ -489,7 +515,11 @@
   }
 
   .gs .gs-map {
-    --gs-map-room: calc(100dvh - 400px);
+    --gs-map-room: calc(100dvh - 266px - var(--gs-pad));
+  }
+
+  .gs .rpg-pad {
+    --size: var(--gs-pad);
   }
 
   .gs-controls {
@@ -499,8 +529,14 @@
     box-sizing: border-box;
   }
 
+  /* gaucher : joystick à droite, boutons d'action à gauche */
+  .gs-stage--pad-right .gs-controls {
+    flex-direction: row-reverse;
+  }
+
+  /* l'interaction au-dessus, la torche en dessous */
   .gs-controls__actions {
-    flex-direction: column;
+    flex-direction: column-reverse;
     align-items: center;
   }
 
@@ -569,7 +605,7 @@
   }
 
   .gs-keylist {
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
     gap: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5);
   }
 
@@ -583,10 +619,19 @@
   }
 }
 
+/* téléphone : le titre prend la largeur, la pastille de niveaux passe en bas du cadre */
+@media (max-width: 900px) and (orientation: portrait) {
+  .gs-map__levels.rpg-chip {
+    top: auto;
+    bottom: calc(var(--px) * -5);
+  }
+}
+
 /* paysage mobile : pad à gauche, carte au centre, actions + dock à droite */
 @media (max-width: 900px) and (orientation: landscape) and (max-height: 520px) {
   .gs.gs {
     --gs-dock-w: calc(var(--px-ui) * 26 + env(safe-area-inset-right, 0px));
+    --gs-pad: clamp(128px, 42dvh, 176px);
     padding: 0 var(--gs-dock-w) 0 0;
     gap: calc(var(--px-ui) * 2);
   }
@@ -625,6 +670,16 @@
     margin-right: calc(var(--px-ui) * 4);
   }
 
+  .gs-stage--pad-right .gs-controls__pad {
+    grid-column: 3;
+    margin: 0 calc(var(--px-ui) * 4) 0 0;
+  }
+
+  .gs-stage--pad-right .gs-controls__actions {
+    grid-column: 1;
+    margin: 0 0 0 calc(var(--px-ui) * 4);
+  }
+
   .gs-info {
     position: absolute;
     right: 0;
@@ -632,10 +687,6 @@
     left: 0;
     margin: 0;
     pointer-events: none;
-  }
-
-  .gs .rpg-pad {
-    --size: 128px;
   }
 
   .gs .gs-action.rpg-ibtn {
@@ -658,6 +709,11 @@
     --size: clamp(34px, 11.4dvh, 46px);
   }
 
+  /* la pastille ne doit pas dépasser du bord de l'écran */
+  .gs-dock-mobile .rpg-badge {
+    right: calc(var(--px-ui) * 1);
+  }
+
   .gs-side {
     right: var(--gs-dock-w);
     max-height: 92dvh;
@@ -678,4 +734,17 @@
   display: flex;
   flex-wrap: wrap;
   gap: calc(var(--px-ui) * 4) calc(var(--px-ui) * 12);
+}
+
+.gs-menu__touch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.gs-menu__touch-label {
+  margin-right: calc(var(--px-ui) * 2);
+  color: var(--text-dim);
+  font-weight: 700;
 }

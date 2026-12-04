@@ -154,7 +154,7 @@ onBeforeUnmount(() => {
     0 0 0 var(--px-ui) var(--ink),
     0 calc(var(--px-ui) * 2) 0 var(--px-ui) rgba(0, 0, 0, 0.45);
   color: var(--ink);
-  font: 600 0.78rem/1.25 var(--font-ui);
+  font: 600 0.86rem/1.25 var(--font-ui);
   text-align: center;
   pointer-events: none;
   translate: -50% calc(-100% - 14px);
