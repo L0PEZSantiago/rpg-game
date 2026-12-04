@@ -33,6 +33,10 @@
  *   --plan=fichier.json multiplicateurs à l'essai, par rang de carte, appliqués par-dessus le moteur :
  *                       { "basicHp": [..18], "basicAttack": [..18], "bossHp": [..18], "bossAttack": [..18] }
  *   --detail            tableau par classe
+ *   --calibrer          calcule le réglage des monstres (ENEMY_TUNING) qui suit l'escalier de
+ *                       staircase.mjs, dans les trois difficultés, et l'affiche pour le recopier dans
+ *                       le moteur (--runs : campagnes par classe à chaque passe, 10 par défaut ;
+ *                       --seulement=hardcore : une seule difficulté, les autres gardent le réglage du moteur)
  *   --json              résultat brut en JSON
  *
  * La variable d'environnement ENGINE_PATH fait jouer une autre copie du moteur.
@@ -41,11 +45,12 @@ import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { loadGame } from '../lib/load.mjs'
 import { PROFILES, mean, playCampaign, summarize } from './balance-lib.mjs'
+import { applyStatFloors, calibrateBasic, calibrateBosses, measureMaps, tuningSource } from './staircase.mjs'
 
 /* ── Options ─────────────────────────────────────────────────────────────────────────────── */
 
 function readOptions(argv) {
-  const options = { runs: 20, classes: null, profil: 'les-deux', difficulte: 'normal', niveau: 'jeu', ordre: 'coffres', ressources: 'pleines', cible: 4, immortel: false, mannequin: false, plan: null, detail: false, json: false }
+  const options = { runs: 20, classes: null, profil: 'les-deux', difficulte: 'normal', niveau: 'jeu', ordre: 'coffres', ressources: 'pleines', cible: 4, immortel: false, calibrer: false, seulement: '', mannequin: false, plan: null, detail: false, json: false }
   for (const arg of argv) {
     const [key, value] = arg.replace(/^--/, '').split('=')
     if (key === 'runs' || key === 'cible') options[key] = Number(value)
@@ -62,11 +67,11 @@ const num = (value, digits = 1) => (Number.isNaN(value) || value == null ? '  �
 
 function printTable(title, rows, wear = false) {
   console.log(`\n${title}`)
-  console.log(`carte                        niv   PV monstre | tours  p10   méd.  moy.   p90 | < cible | victoires | PV perdus (moy., p90) | mana${wear ? ' | mana au départ | repos avant | potions bues' : ''}`)
+  console.log(`carte                        niv   PV monstre  att. | tours  p10   méd.  moy.   p90 | < cible | victoires | PV perdus (moy., p90) | mana${wear ? ' | mana au départ | repos avant | potions bues' : ''}`)
   for (const row of rows) {
     const s = row.summary
     console.log(
-      `${row.label.padEnd(28)} ${num(s.level)} ${num(s.enemyHp, 0).padStart(8)}   |      ${num(s.turnsP10)} ${num(s.turnsMedian)} ${num(s.turnsMean)} ${num(s.turnsP90)} |  ${pct(s.underTarget)} |     ${pct(s.winRate)} |        ${pct(s.hpLost)}  ${pct(s.hpLostP90)} | ${pct(s.manaSpent)}${wear ? ` |          ${pct(s.manaAtStart)} |       ${pct(s.rests)} | ${num(s.potions, 2)}` : ''}`,
+      `${row.label.padEnd(28)} ${num(s.level)} ${num(s.enemyHp, 0).padStart(8)} ${num(s.enemyAttack, 0)} |      ${num(s.turnsP10)} ${num(s.turnsMedian)} ${num(s.turnsMean)} ${num(s.turnsP90)} |  ${pct(s.underTarget)} |     ${pct(s.winRate)} |        ${pct(s.hpLost)}  ${pct(s.hpLostP90)} | ${pct(s.manaSpent)}${wear ? ` |          ${pct(s.manaAtStart)} |       ${pct(s.rests)} | ${num(s.potions, 2)}` : ''}`,
     )
   }
 }
@@ -89,6 +94,28 @@ function printDummy(title, rows) {
 const options = readOptions(process.argv.slice(2))
 const enginePath = process.env.ENGINE_PATH
 const { engine, data, close } = await loadGame(enginePath ? { enginePath } : undefined)
+
+if (options.calibrer) {
+  const pctText = (value) => `${(value * 100).toFixed(0)} %`
+  const runs = options.runs === 20 ? 10 : options.runs
+  for (const difficulty of options.seulement ? options.seulement.split(',') : ['normal', 'hard', 'hardcore']) {
+    const { targets } = calibrateBasic({ engine, data, difficulty, runs, log: (line) => console.log(line) })
+    const raised = applyStatFloors({ engine, data, difficulty })
+    if (raised.length) console.log(`${difficulty} : statistiques relevées pour ne pas redescendre, cartes ${raised.map((index) => index + 1).join(', ')}`)
+    const measured = measureMaps({ engine, data, difficulty, runs })
+    console.log(`\n${difficulty} : carte, tours (marche → obtenu), points de vie perdus (marche → obtenu), victoires, PV et attaque moyens du monstre`)
+    data.MAP_ORDER.forEach((mapId, index) => {
+      console.log(
+        `${String(index).padStart(2)} ${mapId.padEnd(27)} ${targets.turns[index].toFixed(2)} → ${measured.turns[index].toFixed(2)}   ${pctText(targets.hpLost[index])} → ${pctText(measured.hpLost[index])}   ${pctText(measured.wins[index])}   ${Math.round(measured.enemyHp[index])}  ${measured.enemyAttack[index].toFixed(1)}`,
+      )
+    })
+  }
+  calibrateBosses({ engine, data })
+  console.log('\nÀ recopier dans src/game/engine.js :\n')
+  console.log(tuningSource(engine.ENEMY_TUNING))
+  await close()
+  process.exit(0)
+}
 
 const classes = options.classes ?? data.CLASS_DEFINITIONS.map((entry) => entry.id)
 const wear = options.ressources === 'garde'

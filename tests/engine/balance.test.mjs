@@ -1,15 +1,19 @@
 /**
- * Rééquilibrage du solo : les monstres du début restent tels qu'ils étaient ; ensuite le réglage
- * monte carte après carte, jusqu'à ce qu'un monstre de base tienne au moins quatre tours du joueur.
- * Un boss reste plus coriace que les monstres de sa carte, et le réglage s'applique là où il faut.
- * Les mesures viennent du simulateur (tests/engine/sim/) : npm run sim:balance pour le détail.
+ * Rééquilibrage du solo. Règle de l'utilisateur : « première map oui puis à chaque prochain niveau les
+ * monstres doivent monter d'un cran ». Les monstres de la première carte restent tels qu'ils étaient ;
+ * ensuite, carte après carte, ils ont plus de points de vie, et un combat dure un peu plus longtemps et
+ * coûte un peu plus de vie. Un boss reste plus coriace que les monstres de sa carte, et le réglage
+ * s'applique là où il faut. Les mesures viennent du simulateur (tests/engine/sim/) :
+ * npm run sim:balance pour le détail, npm run sim:balance -- --calibrer pour recalculer le réglage.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { seeded, useGame } from './lib/harness.mjs'
 import { PROFILES, mean, playCampaign, quantile, summarize } from './sim/balance-lib.mjs'
+import { basicStatsByMap } from './sim/staircase.mjs'
 
 const game = useGame()
+const DIFFICULTIES = ['normal', 'hard', 'hardcore']
 
 /** Campagne solo dont le héros est posé sur la carte `mapId`. */
 function soloOn(mapId, difficulty = 'normal') {
@@ -42,68 +46,77 @@ function untuned(template, mapIndex, difficulty, { secret = false, levelScale = 
   }
 }
 
-/** Un multiplicateur complet ramené à la part du réglage qui vaut sur cette carte. */
-const eased = (full, mapIndex) => full ** game.engine.ENEMY_TUNING.ramp[mapIndex]
-
-/** Rangs des cartes où le réglage s'applique en entier. */
-const fullMaps = () => game.engine.ENEMY_TUNING.ramp.flatMap((share, index) => (share === 1 ? [index] : []))
-
-/** Réglage attendu d'un monstre de base : celui de la carte, corrigé selon la difficulté. */
+/** Réglage attendu d'un monstre de base : la valeur de sa carte, dans sa difficulté. */
 function basicTuning(mapIndex, difficultyId = 'normal') {
-  const tuning = game.engine.ENEMY_TUNING
-  const byDifficulty = tuning.basicByDifficulty[difficultyId] ?? { hp: 1, attack: 1 }
-  return {
-    hp: eased(tuning.basicHp[mapIndex], mapIndex) * eased(byDifficulty.hp, mapIndex),
-    attack: eased(tuning.basicAttack[mapIndex], mapIndex) * eased(byDifficulty.attack, mapIndex),
-  }
+  const lists = game.engine.ENEMY_TUNING.basic[difficultyId]
+  return { hp: lists.hp[mapIndex], attack: lists.attack[mapIndex] }
 }
 
 /** Réglage attendu d'un boss. */
 function bossTuning(mapIndex) {
-  const tuning = game.engine.ENEMY_TUNING
-  return { hp: eased(tuning.bossHp[mapIndex], mapIndex), attack: eased(tuning.bossAttack[mapIndex], mapIndex) }
+  const lists = game.engine.ENEMY_TUNING.boss
+  return { hp: lists.hp[mapIndex], attack: lists.attack[mapIndex] }
+}
+
+/** Campagnes du joueur automatique ; rend les combats contre les monstres de base hors zones secrètes. */
+function basicFights({ seeds, profile = PROFILES.normal, options = {} }) {
+  const { engine, data } = game
+  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
+  const fights = []
+  for (const classId of classes) {
+    for (const seed of seeds) {
+      const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile, options })
+      for (const fight of result.fights) fights.push({ ...fight, classId })
+    }
+  }
+  return fights
+}
+
+/** Moyenne de `pick` par carte. */
+const perMap = (fights, pick) => game.data.MAP_ORDER.map((_, index) => mean(fights.filter((fight) => fight.mapIndex === index).map(pick)))
+
+/**
+ * Une suite qui monte d'un cran à chaque carte. Le simulateur ne joue que quelques campagnes : une
+ * carte peut sembler un peu plus facile que la précédente à `slack` près ; mais chaque groupe de trois
+ * cartes est au-dessus du groupe précédent, et les trois dernières bien au-dessus de la première.
+ */
+function assertRising(values, label, { slack, overall, blocks: byBlocks = true }) {
+  for (let index = 1; index < values.length; index += 1) {
+    assert.ok(values[index] >= values[index - 1] - slack, `${label}, carte ${index + 1} : ${values[index].toFixed(2)} après ${values[index - 1].toFixed(2)}`)
+  }
+  const blocks = []
+  for (let start = 0; start < values.length; start += 3) blocks.push(mean(values.slice(start, start + 3)))
+  blocks.forEach((value, index) => {
+    if (index === 0 || !byBlocks) return
+    assert.ok(value > blocks[index - 1], `${label}, cartes ${index * 3 + 1} à ${index * 3 + 3} : ${value.toFixed(2)} en moyenne, après ${blocks[index - 1].toFixed(2)}`)
+  })
+  assert.ok(blocks.at(-1) >= values[0] + overall, `${label} : ${values[0].toFixed(2)} au début, ${blocks.at(-1).toFixed(2)} sur les trois dernières cartes`)
 }
 
 test('le réglage couvre toutes les cartes du parcours, dans des bornes raisonnables', () => {
   const { engine, data } = game
   const tuning = engine.ENEMY_TUNING
-  for (const key of ['ramp', 'basicHp', 'basicAttack', 'bossHp', 'bossAttack']) {
-    assert.equal(tuning[key].length, data.MAP_ORDER.length, `${key} : une valeur par carte`)
-    assert.ok(tuning[key].every((value) => Number.isFinite(value) && value >= 0), key)
+  const lists = [...DIFFICULTIES.map((id) => [`basic.${id}`, tuning.basic[id]]), ['boss', tuning.boss]]
+  for (const [label, entry] of lists) {
+    for (const key of ['hp', 'attack']) {
+      assert.equal(entry[key].length, data.MAP_ORDER.length, `${label}.${key} : une valeur par carte`)
+      assert.ok(entry[key].every((value) => Number.isFinite(value) && value > 0), `${label}.${key}`)
+      assert.equal(entry[key][0], 1, `${label}.${key} : la première carte n’est pas touchée`)
+    }
+    assert.ok(entry.hp.every((value) => value >= 0.5 && value <= 6), `${label} : points de vie`)
+    assert.ok(entry.attack.every((value) => value >= 0.15 && value <= 1.5), `${label} : attaque`)
   }
-  // la montée : rien sur la première carte, jamais en arrière, tout le réglage sur l'essentiel du parcours
-  assert.equal(tuning.ramp[0], 0, 'les monstres de la première carte restent tels qu’ils étaient')
-  assert.ok(tuning.ramp.every((value) => value <= 1), 'une part du réglage, entre 0 et 1')
-  assert.ok(tuning.ramp.every((value, index) => index === 0 || value >= tuning.ramp[index - 1]), 'la montée ne redescend pas')
-  assert.equal(tuning.ramp.at(-1), 1, 'tout le réglage s’applique en fin de parcours')
-  assert.ok(fullMaps().length >= data.MAP_ORDER.length / 2, 'le réglage complet vaut sur la plus grande partie du parcours')
-
-  assert.ok(tuning.basicHp.every((value) => value >= 1 && value <= 6), 'les monstres de base ne perdent pas de points de vie')
-  assert.ok(tuning.bossHp.every((value) => value >= 1 && value <= 3), 'les boss non plus')
-  assert.ok(tuning.basicAttack.every((value) => value >= 0.6 && value <= 1), 'attaque des monstres de base')
-  assert.ok(tuning.bossAttack.every((value) => value >= 0.5 && value <= 1), 'attaque des boss')
+  assert.ok(tuning.boss.hp.every((value) => value >= 1 && value <= 3), 'un boss ne perd jamais de points de vie')
   // un boss qui dure plus longtemps frappe moins fort d'autant : le combat s'allonge sans devenir plus mortel
   data.MAP_ORDER.forEach((mapId, index) => {
-    const threat = tuning.bossHp[index] * tuning.bossAttack[index]
+    const threat = tuning.boss.hp[index] * tuning.boss.attack[index]
     assert.ok(threat >= 0.97 && threat <= 1.1, `${mapId} : points de vie × attaque du boss = ${threat.toFixed(2)}`)
-    const now = bossTuning(index)
-    assert.ok(now.hp * now.attack >= 0.97 && now.hp * now.attack <= 1.1, `${mapId} : pareil pendant la montée`)
   })
-  // la correction par difficulté ne concerne que des difficultés qui existent, et ne fait qu'adoucir
-  assert.equal(tuning.basicByDifficulty.normal, undefined, 'la difficulté normale sert de référence')
-  for (const [difficultyId, factors] of Object.entries(tuning.basicByDifficulty)) {
-    assert.ok(data.DIFFICULTY_CONFIG[difficultyId], `difficulté ${difficultyId}`)
-    assert.ok(factors.hp >= 0.6 && factors.hp < 1 && factors.attack >= 0.6 && factors.attack < 1, difficultyId)
-    // un monstre de base y reste au moins aussi solide et aussi dangereux qu'en normal
-    assert.ok(factors.hp * data.DIFFICULTY_CONFIG[difficultyId].enemyHpMultiplier >= 1, `${difficultyId} : points de vie`)
-    assert.ok(factors.attack * data.DIFFICULTY_CONFIG[difficultyId].enemyDamageMultiplier >= 1, `${difficultyId} : attaque`)
-  }
 })
 
-test('les monstres du début restent tels qu’ils étaient, puis le réglage monte carte après carte', () => {
+test('les monstres de la première carte restent tels qu’ils étaient, dans chaque difficulté', () => {
   const { engine, data } = game
-  // première carte : monstres de base et boss exactement comme avant le rééquilibrage, dans chaque difficulté
-  for (const difficultyId of ['normal', 'hard', 'hardcore']) {
+  for (const difficultyId of DIFFICULTIES) {
     seeded(41, () => {
       const mapId = data.MAP_ORDER[0]
       const run = soloOn(mapId, difficultyId)
@@ -120,20 +133,18 @@ test('les monstres du début restent tels qu’ils étaient, puis le réglage mo
       }
     })
   }
+})
 
-  // ensuite : chaque carte un peu plus que la précédente, sans à-coup, jusqu'au réglage complet
-  const firstFull = fullMaps()[0]
-  assert.ok(firstFull >= 2 && firstFull <= 6, `le réglage complet arrive à la carte ${firstFull + 1}`)
-  for (const difficultyId of ['normal', 'hard', 'hardcore']) {
-    let previous = { hp: 1, attack: 1 }
-    for (let mapIndex = 1; mapIndex <= firstFull; mapIndex += 1) {
-      const current = basicTuning(mapIndex, difficultyId)
-      const label = `${difficultyId}, carte ${mapIndex + 1}`
-      assert.ok(current.hp >= previous.hp * 1.15, `${label} : points de vie ×${current.hp.toFixed(2)} après ×${previous.hp.toFixed(2)}`)
-      assert.ok(current.hp <= previous.hp * 1.7, `${label} : pas plus de 70 % de points de vie en plus d’une carte à la suivante`)
-      assert.ok(current.attack < previous.attack, `${label} : l’attaque baisse à mesure que les combats s’allongent`)
-      previous = current
-    }
+test('les points de vie des monstres montent à chaque carte, dans chaque difficulté', () => {
+  const { engine, data } = game
+  for (const difficulty of DIFFICULTIES) {
+    // moyenne sur des tirages fixés : certaines cartes tirent une partie de leurs monstres au hasard
+    const { hp } = basicStatsByMap({ engine, data, difficulty })
+    hp.forEach((value, index) => {
+      if (index === 0) return
+      assert.ok(value >= hp[index - 1], `${difficulty}, carte ${index + 1} : ${Math.round(value)} PV en moyenne après ${Math.round(hp[index - 1])}`)
+    })
+    assert.ok(hp.at(-1) >= hp[0] * 5, `${difficulty} : ${Math.round(hp[0])} PV au début, ${Math.round(hp.at(-1))} à la fin`)
   }
 })
 
@@ -198,7 +209,7 @@ test('le tutoriel n’est pas touché ; une zone secrète prend le réglage de l
     engine.revealAround(run, data.TUTORIAL_MAP_ID, start.x, start.y, 3)
   }
   const enterOnFoot = (run) => engine.navigateToMap(run, 'p1', data.TUTORIAL_MAP_ID)
-  const advanced = fullMaps()[0]
+  const advanced = 6
   for (const [label, enter, from] of [['comme le jeu', enterLikeTheGame, 0], ['à pied', enterOnFoot, advanced]]) {
     seeded(5, () => {
       const run = soloOn(data.MAP_ORDER[from])
@@ -322,123 +333,86 @@ test('un boss aux points de vie relevés perd patience plus tard', () => {
   })
 })
 
-test('la cible : comme avant au début, puis au moins quatre tours du joueur par monstre de base', () => {
-  const { engine, data } = game
-  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
-  const fights = []
-  for (const classId of classes) {
-    for (const seed of [101, 202, 303]) {
-      const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile: PROFILES.normal })
-      for (const fight of result.fights) fights.push({ ...fight, classId })
-    }
-  }
+test('l’escalier : comme avant au début, puis chaque carte un peu plus longue et un peu plus coûteuse', () => {
+  const { data } = game
+  const fights = basicFights({ seeds: [101, 202, 303] })
   const basic = fights.filter((fight) => !fight.boss && !fight.secret)
   assert.ok(basic.length > 1500, `${basic.length} combats mesurés`)
-  const full = new Set(fullMaps())
-  const firstFull = Math.min(...full)
-  const on = (mapIndex) => summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)
-  const turns = (list) => list.map((fight) => fight.turns).sort((a, b) => a - b)
+  // un combat perdu s'arrête avant son terme : la durée se mesure sur les combats gagnés
+  const turns = perMap(basic.filter((fight) => fight.won), (fight) => fight.turns)
+  const lost = perMap(basic, (fight) => fight.hpLost)
 
   // la première carte se joue comme avant le rééquilibrage : deux tours, sans grand danger
-  const first = on(0)
-  assert.ok(first.turnsMedian <= 3, `première carte : médiane de ${first.turnsMedian} tours`)
-  assert.ok(first.hpLost <= 0.2, `première carte : un combat coûte ${Math.round(first.hpLost * 100)} % des points de vie en moyenne`)
+  assert.ok(turns[0] <= 2.2, `première carte : ${turns[0].toFixed(2)} tours en moyenne`)
+  assert.ok(lost[0] <= 0.13, `première carte : un combat coûte ${Math.round(lost[0] * 100)} % des points de vie en moyenne`)
 
-  // puis les combats s'allongent carte après carte, jusqu'au réglage complet
-  for (let mapIndex = 1; mapIndex <= firstFull; mapIndex += 1) {
-    const before = on(mapIndex - 1).turnsMean
-    const now = on(mapIndex).turnsMean
-    assert.ok(now >= before + 0.2, `carte ${mapIndex + 1} : ${now.toFixed(1)} tours en moyenne après ${before.toFixed(1)}`)
-  }
+  // puis un cran de plus à chaque carte, en durée comme en coût
+  assertRising(turns, 'tours du joueur', { slack: 0.45, overall: 3.5 })
+  assertRising(lost, 'points de vie perdus', { slack: 0.045, overall: 0.18 })
 
   data.MAP_ORDER.forEach((mapId, mapIndex) => {
-    const summary = on(mapIndex)
-    assert.ok(summary.turnsMedian <= 6, `${mapId} : médiane de ${summary.turnsMedian} tours, pas interminable`)
-    // les dernières cartes sont au-dessus du niveau qu'on atteint en jouant simplement : on y perd parfois
-    assert.ok(summary.winRate >= (mapIndex <= 12 ? 0.98 : 0.7), `${mapId} : ${Math.round(summary.winRate * 100)} % de victoires`)
-    if (mapIndex <= 12) assert.ok(summary.hpLost <= 0.3, `${mapId} : un combat coûte ${Math.round(summary.hpLost * 100)} % des points de vie en moyenne`)
-    if (!full.has(mapIndex)) return
-    assert.ok(summary.turnsMedian >= 4, `${mapId} : médiane de ${summary.turnsMedian} tours`)
-    assert.ok(summary.underTarget <= 0.35, `${mapId} : ${Math.round(summary.underTarget * 100)} % des combats en moins de 4 tours`)
-    // sur les dernières cartes, les combats les plus courts sont des défaites : on ne les juge pas là-dessus
-    if (mapIndex <= 12) assert.ok(summary.turnsP10 >= 3, `${mapId} : les combats les plus courts durent ${summary.turnsP10} tours`)
+    const summary = summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)
+    assert.ok(summary.winRate >= (mapIndex <= 12 ? 0.97 : 0.85), `${mapId} : ${Math.round(summary.winRate * 100)} % de victoires`)
+    assert.ok(summary.turnsMedian <= 8, `${mapId} : médiane de ${summary.turnsMedian} tours, pas interminable`)
+    // la cible décidée plus tôt : au moins quatre tours une fois passé le début
+    if (mapIndex >= 5) assert.ok(summary.turnsMedian >= 4, `${mapId} : médiane de ${summary.turnsMedian} tours`)
   })
 
-  // une fois le réglage complet : chaque classe, et l'ensemble des combats
-  const settled = basic.filter((fight) => full.has(fight.mapIndex))
-  for (const classId of classes) {
-    const mine = turns(settled.filter((fight) => fight.classId === classId))
-    assert.ok(quantile(mine, 0.5) >= 4, `${classId} : médiane de ${quantile(mine, 0.5)} tours`)
-    assert.ok(quantile(mine, 0.5) <= 8, `${classId} : médiane de ${quantile(mine, 0.5)} tours, pas interminable`)
+  // chaque classe suit la même pente, les plus lentes sans tomber dans l'interminable
+  for (const classId of data.CLASS_DEFINITIONS.map((entry) => entry.id)) {
+    const mine = basic.filter((fight) => fight.classId === classId)
+    const early = mean(mine.filter((fight) => fight.mapIndex <= 2).map((fight) => fight.turns))
+    const late = mean(mine.filter((fight) => fight.mapIndex >= 10 && fight.mapIndex <= 12).map((fight) => fight.turns))
+    assert.ok(late > early + 1.5, `${classId} : ${early.toFixed(1)} tours au début, ${late.toFixed(1)} vers la treizième carte`)
+    assert.ok(late <= 10, `${classId} : ${late.toFixed(1)} tours vers la treizième carte`)
   }
-  const all = turns(settled)
-  assert.ok(all.filter((value) => value >= 4).length / all.length >= 0.75, 'au moins trois combats sur quatre durent quatre tours ou plus')
 
-  // et un boss dure nettement plus qu'un monstre de base, tant qu'on est de taille à l'affronter
+  // et un boss dure nettement plus qu'un monstre de sa carte, tant qu'on est de taille à l'affronter
   const bosses = fights.filter((fight) => fight.boss && !fight.secret)
-  for (let mapIndex = firstFull; mapIndex <= 7; mapIndex += 1) {
+  for (let mapIndex = 1; mapIndex <= 7; mapIndex += 1) {
     const summary = summarize(bosses.filter((fight) => fight.mapIndex === mapIndex), 4)
-    assert.ok(summary.turnsMedian >= 6, `boss de ${data.MAP_ORDER[mapIndex]} : médiane de ${summary.turnsMedian} tours`)
+    assert.ok(summary.turnsMedian >= turns[mapIndex] + 1, `boss de ${data.MAP_ORDER[mapIndex]} : médiane de ${summary.turnsMedian} tours, ${turns[mapIndex].toFixed(1)} pour ses monstres`)
   }
 })
 
-test('un joueur très optimisé va plus vite, sans retomber à un ou deux tours passé le début', () => {
-  const { engine, data } = game
-  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
-  const fights = []
-  for (const classId of classes) {
-    for (const seed of [404, 505]) {
-      const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile: PROFILES.optimise })
-      fights.push(...result.fights)
-    }
-  }
-  const full = new Set(fullMaps())
-  const settled = fights.filter((fight) => !fight.boss && !fight.secret && full.has(fight.mapIndex))
-  const turns = settled.map((fight) => fight.turns).sort((a, b) => a - b)
-  assert.ok(turns.length > 800, `${turns.length} combats mesurés`)
-  assert.ok(quantile(turns, 0.5) >= 4, `médiane de ${quantile(turns, 0.5)} tours`)
-  assert.ok(turns.filter((value) => value <= 2).length / turns.length <= 0.2, 'les combats en un ou deux tours restent l’exception')
-  assert.ok(turns.filter((value) => value <= 1).length / turns.length <= 0.02, 'plus de monstre tué en un tour')
+test('un joueur très optimisé va plus vite, mais l’escalier monte aussi pour lui', () => {
+  const fights = basicFights({ seeds: [404, 505], profile: PROFILES.optimise })
+  const basic = fights.filter((fight) => !fight.boss && !fight.secret)
+  const turns = perMap(basic.filter((fight) => fight.won), (fight) => fight.turns)
+  assertRising(turns, 'tours du joueur optimisé', { slack: 0.4, overall: 2.5 })
+  const settled = basic.filter((fight) => fight.mapIndex >= 5).map((fight) => fight.turns).sort((a, b) => a - b)
+  assert.ok(quantile(settled, 0.5) >= 4, `médiane de ${quantile(settled, 0.5)} tours à partir de la sixième carte`)
+  assert.ok(settled.filter((value) => value <= 1).length / settled.length <= 0.02, 'plus de monstre tué en un tour')
 })
 
-test('en difficile et en hardcore, la cible tient sans rendre les monstres de base plus mortels', () => {
-  const { engine, data } = game
-  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
-  const full = new Set(fullMaps())
-  const campaigns = (options, seeds) => {
-    const fights = []
-    for (const classId of classes) {
-      for (const seed of seeds) {
-        const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile: PROFILES.normal, options })
-        fights.push(...result.fights)
-      }
-    }
-    return fights.filter((fight) => !fight.boss && !fight.secret)
-  }
-
-  const hard = campaigns({ difficulte: 'hard' }, [606, 707])
-  assert.ok(hard.length > 1000, `${hard.length} combats mesurés en difficile`)
+test('en difficile et en hardcore aussi : comme avant au début, puis un cran de plus à chaque carte', () => {
+  const { data } = game
   // hardcore : la mort y est définitive et le premier boss arrête presque toutes les campagnes ; pour
   // mesurer la suite, le simulateur laisse la campagne continuer (le combat reste compté comme perdu)
-  const hardcore = campaigns({ difficulte: 'hardcore', immortel: true }, [808, 909])
-  assert.ok(hardcore.length > 1000, `${hardcore.length} combats mesurés en hardcore`)
-
-  // sans la correction par difficulté, un combat y durerait 6 à 7 tours et coûterait plus du quart des points de vie
-  for (const [name, list, lost, length] of [['difficile', hard, 0.26, 5.8], ['hardcore', hardcore, 0.27, 6.1]]) {
-    const settled = list.filter((fight) => full.has(fight.mapIndex) && fight.mapIndex <= 12)
-    const average = mean(settled.map((fight) => fight.turns))
-    assert.ok(average <= length, `${name} : ${average.toFixed(1)} tours en moyenne une fois le réglage complet`)
-    data.MAP_ORDER.forEach((mapId, mapIndex) => {
-      if (mapIndex > 12) return
-      const summary = summarize(list.filter((fight) => fight.mapIndex === mapIndex), 4)
-      const label = `${name}, ${mapId}`
-      assert.ok(summary.winRate >= 0.95, `${label} : ${Math.round(summary.winRate * 100)} % de victoires`)
-      // pendant la montée, la troisième carte est la plus rude, comme avant le rééquilibrage
-      assert.ok(summary.hpLost <= (full.has(mapIndex) ? lost : 0.32), `${label} : un combat coûte ${Math.round(summary.hpLost * 100)} % des points de vie en moyenne`)
-      if (!full.has(mapIndex)) return
-      assert.ok(summary.winRate >= 0.97, `${label} : ${Math.round(summary.winRate * 100)} % de victoires`)
-      assert.ok(summary.turnsMedian >= 4 && summary.turnsMedian <= 7, `${label} : médiane de ${summary.turnsMedian} tours`)
-      assert.ok(summary.underTarget <= 0.35, `${label} : ${Math.round(summary.underTarget * 100)} % des combats en moins de 4 tours`)
+  const cases = [
+    // en hardcore la mort est définitive : le danger d'un combat y monte à peine, la marche passe par la durée
+    ['difficile', { difficulte: 'hard' }, [606, 707, 1606], { turns: 2.6, lost: 0.2 }, { slack: 0.045, overall: 0.1 }],
+    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }],
+  ]
+  for (const [name, options, seeds, first, danger] of cases) {
+    const basic = basicFights({ seeds, options }).filter((fight) => !fight.boss && !fight.secret)
+    assert.ok(basic.length > 1000, `${basic.length} combats mesurés en ${name}`)
+    // le joueur automatique atteint rarement les dernières cartes en hardcore : on ne juge que les
+    // cartes où il a livré assez de combats pour que la moyenne veuille dire quelque chose
+    const counts = data.MAP_ORDER.map((_, index) => basic.filter((fight) => fight.mapIndex === index).length)
+    const reached = counts.findIndex((count) => count < 60)
+    const judged = reached < 0 ? counts.length : reached
+    assert.ok(judged >= 13, `${name} : assez de combats sur ${judged} cartes seulement`)
+    const turns = perMap(basic.filter((fight) => fight.won), (fight) => fight.turns).slice(0, judged)
+    const lost = perMap(basic, (fight) => fight.hpLost).slice(0, judged)
+    assert.ok(turns[0] <= first.turns, `${name}, première carte : ${turns[0].toFixed(2)} tours`)
+    assert.ok(lost[0] <= first.lost, `${name}, première carte : ${Math.round(lost[0] * 100)} % des points de vie`)
+    assertRising(turns, `${name}, tours du joueur`, { slack: 0.7, overall: 2.5 })
+    assertRising(lost, `${name}, points de vie perdus`, danger)
+    data.MAP_ORDER.slice(0, judged).forEach((mapId, mapIndex) => {
+      const summary = summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)
+      assert.ok(summary.winRate >= (mapIndex <= 12 ? 0.95 : 0.82), `${name}, ${mapId} : ${Math.round(summary.winRate * 100)} % de victoires`)
+      assert.ok(summary.turnsMedian <= 8, `${name}, ${mapId} : médiane de ${summary.turnsMedian} tours`)
     })
   }
 })

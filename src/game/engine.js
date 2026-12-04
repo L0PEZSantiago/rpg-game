@@ -3069,42 +3069,44 @@ function endgameEnemyScale(level) {
 }
 
 /*
- * Rééquilibrage du solo (décembre 2026). Constat de l'utilisateur : les monstres sont comme il faut
- * au début, puis deviennent trop faciles. Cible décidée pour la suite : un monstre de base tient au
- * moins quatre tours du joueur (les tours du monstre ne comptent pas). Avant, il tombait en deux
- * tours d'un bout à l'autre des treize premières cartes, alors que le héros ne cesse de se renforcer.
+ * Réglage des monstres (rééquilibrage du solo, décembre 2026). Règle de l'utilisateur : les monstres
+ * de la première carte restent tels qu'ils étaient (« ils sont comme il faut au début ») ; ensuite, à
+ * chaque carte, ils montent d'un cran, en statistiques comme en difficulté. Avant, un monstre de base
+ * tombait en deux tours du joueur d'un bout à l'autre des treize premières cartes, alors que le héros
+ * ne cesse de se renforcer.
  *
- * Un réglage par rang de carte dans le parcours (les zones secrètes prennent celui de la carte d'où
- * l'on vient, le tutoriel n'est pas touché), mesuré au simulateur :
- *   npm run sim:balance        (tests/engine/sim/balance.mjs)
+ * Une valeur par rang de carte dans le parcours, 1 sur la première carte : multiplicateurs des points
+ * de vie (hp) et de l'attaque (attack). Les zones secrètes prennent la valeur de la carte d'où l'on
+ * vient ; le tutoriel n'est pas touché.
+ *   basic.normal, basic.hard, basic.hardcore
+ *                monstres de base, par difficulté (une difficulté inconnue prend « normal »)
+ *   boss         boss, dans toutes les difficultés : toujours nettement plus coriaces que les monstres
+ *                de leur carte, et leur attaque baissée d'autant : le combat est plus long, pas plus
+ *                mortel. Leur colère arrive plus tard dans la même proportion que leurs points de vie.
  *
- *   ramp         part du réglage appliquée sur chaque carte : rien sur la première — les monstres
- *                du début restent exactement tels qu'ils étaient —, puis de plus en plus, et tout
- *                à partir de la cinquième. C'EST LA LISTE À RETOUCHER pour décaler ou étaler la
- *                montée. Un multiplicateur complet `m` vaut `m ** part` sur la carte : points de
- *                vie et attaque montent ensemble, le coût d'un combat suit sans à-coup.
- *   Les listes suivantes donnent le réglage complet (part de 1) :
- *   basicHp      points de vie des monstres de base : pour un joueur ordinaire, la moitié des
- *                combats durent 4 à 5 tours et quatre sur cinq au moins 4
- *   basicAttack  leur attaque, baissée pour qu'un combat plus long ne coûte pas trois fois plus de vie
- *   bossHp       points de vie des boss : un boss reste nettement plus coriace que les monstres de
- *                sa carte (environ 8 à 10 tours), sans quoi ceux-ci l'auraient dépassé
- *   bossAttack   son attaque, baissée d'autant : le combat est plus long, pas plus mortel
- *                Les derniers boss (rang 10 et au-delà) ne changent pas.
- *   basicByDifficulty  en difficile et en hardcore les monstres ont déjà plus de points de vie et
- *                frappent plus fort : sans correction un combat y durerait 6 à 8 tours et coûterait
- *                deux fois plus de vie qu'avant. Avec elle : 5 à 6 tours, et le même danger qu'avant.
- *                Les boss gardent tout l'écart entre les difficultés.
+ * Les valeurs viennent du simulateur, qui les calcule pour suivre un escalier : pour un joueur
+ * ordinaire, chaque carte demande un peu plus de tours et coûte un peu plus de points de vie que la
+ * précédente (tests/engine/sim/staircase.mjs). Pour changer la hauteur des marches, modifier STAIRCASE
+ * dans ce fichier-là, puis lancer   npm run sim:balance -- --calibrer   et recopier ici ce qu'il affiche.
  */
 export const ENEMY_TUNING = {
-  ramp: [0, 0.3, 0.55, 0.8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-  basicHp: [3.4, 3.45, 3.3, 3.85, 4.1, 4.3, 4.35, 3.55, 3.45, 3.3, 3.15, 3.1, 3.2, 1.7, 1.45, 1.45, 1.3, 1.2],
-  basicAttack: [0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.75, 0.8, 0.8, 0.8, 0.8],
-  bossHp: [1.45, 1.6, 1.55, 1.6, 1.85, 1.75, 1.95, 1.6, 1.32, 1.1, 1, 1, 1, 1, 1, 1, 1, 1],
-  bossAttack: [0.72, 0.66, 0.68, 0.66, 0.58, 0.61, 0.55, 0.66, 0.78, 0.92, 1, 1, 1, 1, 1, 1, 1, 1],
-  basicByDifficulty: {
-    hard: { hp: 0.85, attack: 0.87 },
-    hardcore: { hp: 0.7, attack: 0.65 },
+  basic: {
+    normal: {
+      hp: [1, 1.33, 1.65, 2.56, 3.16, 3.68, 3.91, 3.35, 3.28, 3.22, 3.21, 3.2, 3.54, 2.06, 1.81, 1.84, 1.65, 1.44],
+      attack: [1, 1.1, 0.87, 0.93, 0.97, 0.98, 1.16, 0.96, 1.05, 1, 1.08, 1.19, 1.23, 0.61, 0.46, 0.52, 0.44, 0.46],
+    },
+    hard: {
+      hp: [1, 1.3, 1.41, 2.22, 2.66, 2.84, 3.1, 2.65, 2.51, 2.5, 2.44, 2.5, 2.64, 1.54, 1.35, 1.37, 1.23, 1.08],
+      attack: [1, 1.06, 0.77, 0.81, 0.88, 1.04, 0.98, 1.08, 0.87, 0.96, 0.99, 1.05, 1.19, 0.46, 0.41, 0.46, 0.37, 0.38],
+    },
+    hardcore: {
+      hp: [1, 1.2, 1.25, 1.89, 2.16, 2.36, 2.49, 2.13, 2, 1.99, 1.99, 2.03, 2.16, 1.26, 1.11, 1.13, 1.02, 0.94],
+      attack: [1, 0.85, 0.66, 0.65, 0.63, 0.69, 0.72, 0.67, 0.67, 0.6, 0.62, 0.67, 0.66, 0.29, 0.23, 0.21, 0.23, 0.17],
+    },
+  },
+  boss: {
+    hp: [1, 1, 1, 1.06, 1.44, 1.52, 1.79, 1.56, 1.29, 1.1, 1.03, 1, 1, 1, 1, 1, 1, 1],
+    attack: [1, 1, 1, 0.95, 0.71, 0.68, 0.58, 0.66, 0.79, 0.91, 0.98, 1, 1, 1, 1, 1, 1, 1],
   },
 }
 
@@ -3114,18 +3116,9 @@ export function enemyTuning(run, pid, isBoss = false) {
   if (index < 0 || currentMap(run, pid)?.isTutorial) {
     return { hp: 1, attack: 1 }
   }
-  const pick = (list) => list[Math.min(index, list.length - 1)] ?? 1
-  // la part du réglage qui vaut sur cette carte : un multiplicateur complet `full` devient 1 quand elle est nulle
-  const share = pick(ENEMY_TUNING.ramp)
-  const eased = (full) => full ** share
-  if (isBoss) {
-    return { hp: eased(pick(ENEMY_TUNING.bossHp)), attack: eased(pick(ENEMY_TUNING.bossAttack)) }
-  }
-  const byDifficulty = ENEMY_TUNING.basicByDifficulty[difficultyFor(run).id] ?? { hp: 1, attack: 1 }
-  return {
-    hp: eased(pick(ENEMY_TUNING.basicHp)) * eased(byDifficulty.hp),
-    attack: eased(pick(ENEMY_TUNING.basicAttack)) * eased(byDifficulty.attack),
-  }
+  const lists = isBoss ? ENEMY_TUNING.boss : (ENEMY_TUNING.basic[difficultyFor(run).id] ?? ENEMY_TUNING.basic.normal)
+  const pick = (list) => list?.[Math.min(index, list.length - 1)] ?? 1
+  return { hp: pick(lists.hp), attack: pick(lists.attack) }
 }
 
 function applyDifficultyToEnemy(template, difficulty, extraScale = 1) {
