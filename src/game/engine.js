@@ -4772,8 +4772,10 @@ export function performChallengeRoll(run, npcId) {
   if (!npc || npc.completed) {
     return { ok: false, reason: 'Défi déjà terminé ou introuvable.' }
   }
-  const playerRoll = randomInt(1, 6) + randomInt(1, 6)
-  const npcRoll = randomInt(1, 6) + randomInt(1, 6)
+  const playerDice = [randomInt(1, 6), randomInt(1, 6)]
+  const npcDice = [randomInt(1, 6), randomInt(1, 6)]
+  const playerRoll = playerDice[0] + playerDice[1]
+  const npcRoll = npcDice[0] + npcDice[1]
   const won = playerRoll > npcRoll
   npc.completed = true
   let gold = 0
@@ -4792,7 +4794,7 @@ export function performChallengeRoll(run, npcId) {
     run.player.gold = Math.max(0, run.player.gold - penalty)
     appendLog(run, `Défi perdu. (${playerRoll} vs ${npcRoll}): −${penalty} or.`)
   }
-  return { ok: true, won, playerRoll, npcRoll, gold, xp, penalty }
+  return { ok: true, won, playerRoll, npcRoll, playerDice, npcDice, gold, xp, penalty }
 }
 
 export function claimChallengeReward(run, gold, xp) {

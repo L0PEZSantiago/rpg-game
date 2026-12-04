@@ -1,0 +1,981 @@
+/*
+ * Kit UI — classes globales `rpg-*`.
+ * Utilisables telles quelles dans le markup existant ou via les composants
+ * de src/ui/components. Les sélecteurs sont doublés (.x.x) pour passer
+ * devant les règles scopées historiques d'App.vue sans !important.
+ */
+
+/* ───────── Panneaux ───────── */
+.rpg-panel.rpg-panel {
+  position: relative;
+  box-sizing: border-box;
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 0;
+  background: none;
+  image-rendering: pixelated;
+  border-width: calc(var(--px) * 5);
+  border-image: var(--img-panel-wood) 8 fill / calc(var(--px) * 8) / 0 repeat;
+  padding: calc(var(--px) * 2) calc(var(--px) * 3);
+  color: var(--text);
+  filter: drop-shadow(0 calc(var(--px) * 2) 0 rgba(0, 0, 0, 0.4));
+}
+
+.rpg-panel--parchment.rpg-panel {
+  border-width: calc(var(--px) * 8);
+  border-image: var(--img-panel-parchment) 12 fill / calc(var(--px) * 12) / 0 repeat;
+  color: var(--ink);
+}
+
+.rpg-panel--ornate.rpg-panel {
+  border-width: calc(var(--px) * 8);
+  border-image: var(--img-panel-ornate) 12 fill / calc(var(--px) * 12) / 0 repeat;
+}
+
+.rpg-panel--stone.rpg-panel {
+  border-width: calc(var(--px) * 4);
+  border-image: var(--img-panel-stone) 8 fill / calc(var(--px) * 8) / 0 repeat;
+}
+
+.rpg-panel--scroll.rpg-panel {
+  border-width: calc(var(--px) * 5);
+  border-image: var(--img-panel-scroll) 8 fill / calc(var(--px) * 8) / 0 repeat;
+  color: var(--ink);
+}
+
+.rpg-panel--inset.rpg-panel {
+  border-width: calc(var(--px-ui) * 3);
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 3);
+  filter: none;
+}
+
+/* Titre de panneau : cartouche de bois centré sur le bord haut */
+.rpg-panel__title {
+  position: relative;
+  z-index: 1;
+  width: fit-content;
+  max-width: 100%;
+  margin: calc(var(--px) * -11) auto calc(var(--px) * 3);
+  border-style: solid;
+  border-color: transparent;
+  border-width: calc(var(--px-ui) * 4) calc(var(--px-ui) * 9);
+  border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
+  padding: 0 calc(var(--px-ui) * 2) calc(var(--px-ui) * 2);
+  font-family: var(--font-heading);
+  font-size: 1.5rem;
+  line-height: 1;
+  color: var(--gold-hi);
+  text-shadow: var(--shadow-text);
+  text-align: center;
+  white-space: nowrap;
+}
+
+.rpg-panel--parchment .rpg-heading,
+.rpg-panel--scroll .rpg-heading {
+  color: var(--ink-accent);
+  text-shadow: none;
+}
+
+.rpg-heading {
+  margin: 0;
+  font-family: var(--font-heading);
+  font-weight: 400;
+  color: var(--gold-hi);
+  text-shadow: var(--shadow-text);
+}
+
+/* ───────── Boutons ───────── */
+.rpg-btn.rpg-btn {
+  --s: var(--px-ui);
+  --btn-img: var(--img-btn-wood);
+  --btn-img-down: var(--img-btn-wood-down);
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--s) * 3);
+  box-sizing: border-box;
+  min-height: calc(var(--s) * 22);
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 0;
+  border-width: calc(var(--s) * 3) calc(var(--s) * 5) calc(var(--s) * 5);
+  border-image: var(--btn-img) 5 fill / calc(var(--s) * 5) / 0 stretch;
+  padding: 0 calc(var(--s) * 3);
+  background: none;
+  box-shadow: none;
+  font-family: var(--font-ui);
+  font-size: 1.12rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.03em;
+  color: var(--text);
+  text-shadow: var(--shadow-text);
+  text-decoration: none;
+  cursor: pointer;
+  user-select: none;
+  touch-action: manipulation;
+  image-rendering: pixelated;
+  transform: none;
+  transition: filter 90ms steps(2);
+}
+
+.rpg-btn.rpg-btn:hover:enabled {
+  filter: brightness(1.14) saturate(1.08);
+  transform: none;
+  background: none;
+}
+
+.rpg-btn.rpg-btn:active:enabled,
+.rpg-btn.rpg-btn.is-pressed {
+  border-image-source: var(--btn-img-down);
+  border-width: calc(var(--s) * 5) calc(var(--s) * 5) calc(var(--s) * 3);
+  filter: brightness(0.96);
+}
+
+.rpg-btn.rpg-btn:disabled {
+  filter: grayscale(0.85) brightness(0.62);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.rpg-btn--gold.rpg-btn {
+  --btn-img: var(--img-btn-gold);
+  --btn-img-down: var(--img-btn-gold-down);
+  color: #3a1d08;
+  text-shadow: 0 var(--s) 0 rgba(255, 240, 184, 0.55);
+}
+
+.rpg-btn--red.rpg-btn {
+  --btn-img: var(--img-btn-red);
+  --btn-img-down: var(--img-btn-red-down);
+}
+
+.rpg-btn--green.rpg-btn {
+  --btn-img: var(--img-btn-green);
+  --btn-img-down: var(--img-btn-green-down);
+}
+
+.rpg-btn--slate.rpg-btn {
+  --btn-img: var(--img-btn-slate);
+  --btn-img-down: var(--img-btn-slate-down);
+}
+
+.rpg-btn--sm.rpg-btn {
+  min-height: calc(var(--s) * 16);
+  font-size: 0.85rem;
+  padding: 0 calc(var(--s) * 1);
+}
+
+.rpg-btn--lg.rpg-btn {
+  --s: var(--px);
+  font-size: 1.25rem;
+}
+
+.rpg-btn--block.rpg-btn {
+  display: flex;
+  width: 100%;
+}
+
+.rpg-btn__icon {
+  flex: none;
+  width: calc(var(--s) * 8);
+  height: calc(var(--s) * 8);
+  object-fit: contain;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 var(--s) 0 rgba(0, 0, 0, 0.4));
+}
+
+/* ───────── Bouton médaillon (icône seule) ───────── */
+.rpg-ibtn.rpg-ibtn {
+  --size: calc(var(--px-ui) * 28);
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--size);
+  height: var(--size);
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--img-medallion) center / 100% 100% no-repeat;
+  box-shadow: none;
+  color: var(--text);
+  cursor: pointer;
+  image-rendering: pixelated;
+  touch-action: manipulation;
+  transform: none;
+  transition: filter 90ms steps(2);
+}
+
+.rpg-ibtn.rpg-ibtn:hover:enabled {
+  filter: brightness(1.2);
+  transform: none;
+  background: var(--img-medallion) center / 100% 100% no-repeat;
+}
+
+.rpg-ibtn.rpg-ibtn:active:enabled {
+  filter: brightness(0.9);
+  translate: 0 var(--px-ui);
+}
+
+.rpg-ibtn.rpg-ibtn.is-active,
+.rpg-ibtn.rpg-ibtn.is-active:hover:enabled {
+  background-image: var(--img-medallion-gold);
+  filter: drop-shadow(0 0 6px rgba(255, 190, 80, 0.75));
+}
+
+.rpg-ibtn.rpg-ibtn:disabled {
+  filter: grayscale(0.9) brightness(0.6);
+  opacity: 1;
+  cursor: not-allowed;
+}
+
+.rpg-ibtn--lg.rpg-ibtn {
+  --size: calc(var(--px) * 24);
+}
+
+.rpg-ibtn__icon {
+  width: 62%;
+  height: 62%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
+}
+
+.rpg-badge {
+  position: absolute;
+  top: calc(var(--px-ui) * -1);
+  right: calc(var(--px-ui) * -1);
+  min-width: calc(var(--px-ui) * 9);
+  height: calc(var(--px-ui) * 9);
+  box-sizing: border-box;
+  padding: 0 calc(var(--px-ui) * 2);
+  display: grid;
+  place-items: center;
+  background: var(--danger);
+  box-shadow:
+    0 0 0 var(--px-ui) #2a0705,
+    inset var(--px-ui) var(--px-ui) 0 #f39a78;
+  color: #fff;
+  font: 700 0.75rem/1 var(--font-ui);
+}
+
+/* ───────── Champs ───────── */
+.rpg-field {
+  display: grid;
+  gap: calc(var(--px-ui) * 2);
+}
+
+.rpg-label {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+  font: 700 0.85rem/1 var(--font-ui);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+
+.rpg-well.rpg-well,
+.rpg-input.rpg-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(var(--px-ui) * 20);
+  border-style: solid;
+  border-color: transparent;
+  border-radius: 0;
+  border-width: calc(var(--px-ui) * 3);
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 4);
+  background: none;
+  color: var(--text);
+  font: 500 1rem/1.2 var(--font-ui);
+  image-rendering: pixelated;
+}
+
+.rpg-input.rpg-input::placeholder {
+  color: var(--text-faint);
+}
+
+.rpg-input.rpg-input:focus-visible,
+.rpg-well.rpg-well:focus-visible {
+  outline: var(--px-ui) solid var(--gold-hi);
+  outline-offset: 0;
+}
+
+/* Case à cocher */
+.rpg-check {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+  cursor: pointer;
+  user-select: none;
+}
+
+.rpg-check__input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.rpg-check__box {
+  flex: none;
+  width: calc(var(--px-ui) * 12);
+  height: calc(var(--px-ui) * 12);
+  box-sizing: border-box;
+  border: calc(var(--px-ui) * 3) solid transparent;
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  background: none;
+  display: grid;
+  place-items: center;
+}
+
+.rpg-check__box::after {
+  content: '';
+  width: calc(var(--px-ui) * 9);
+  height: calc(var(--px-ui) * 8);
+  margin: calc(var(--px-ui) * -3) calc(var(--px-ui) * -2) 0 0;
+  background: var(--img-check) center / 100% 100% no-repeat;
+  scale: 0;
+  transition: scale 120ms steps(3);
+}
+
+.rpg-check__input:checked + .rpg-check__box::after {
+  scale: 1;
+}
+
+.rpg-check__input:focus-visible + .rpg-check__box {
+  outline: var(--px-ui) solid var(--gold-hi);
+}
+
+.rpg-check__input:disabled ~ * {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ───────── Séparateur ───────── */
+.rpg-divider {
+  height: calc(var(--px-ui) * 7);
+  margin: calc(var(--px-ui) * 4) 0;
+  border-style: solid;
+  border-color: transparent;
+  border-width: 0 calc(var(--px-ui) * 9);
+  border-image: var(--img-divider) 0 9 fill / 0 calc(var(--px-ui) * 9) / 0 stretch;
+  image-rendering: pixelated;
+}
+
+/* ───────── Jauges ───────── */
+.rpg-bar {
+  --fill-hi: var(--hp-hi);
+  --fill: var(--hp);
+  --fill-lo: var(--hp-lo);
+  position: relative;
+  box-sizing: border-box;
+  height: calc(var(--px-ui) * 9);
+  min-width: 48px;
+  border: calc(var(--px-ui) * 2) solid transparent;
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  image-rendering: pixelated;
+}
+
+.rpg-bar__ghost,
+.rpg-bar__fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: calc(var(--ratio, 1) * 100%);
+}
+
+.rpg-bar__ghost {
+  background: #fff3d0;
+  transition: width 520ms 240ms steps(8);
+}
+
+.rpg-bar__fill {
+  background: linear-gradient(
+    to bottom,
+    var(--fill-hi) 0 calc(var(--px-ui) * 1),
+    var(--fill) calc(var(--px-ui) * 1) calc(100% - var(--px-ui) * 2),
+    var(--fill-lo) calc(100% - var(--px-ui) * 2) 100%
+  );
+  transition: width 220ms steps(6);
+}
+
+.rpg-bar--mana {
+  --fill-hi: var(--mana-hi);
+  --fill: var(--mana);
+  --fill-lo: var(--mana-lo);
+}
+
+.rpg-bar--xp {
+  --fill-hi: var(--xp-hi);
+  --fill: var(--xp);
+  --fill-lo: var(--xp-lo);
+}
+
+.rpg-bar--gold {
+  --fill-hi: var(--gold-glint);
+  --fill: var(--gold);
+  --fill-lo: var(--gold-lo);
+}
+
+.rpg-bar__label {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font: 700 0.7rem/1 var(--font-ui);
+  color: #fff;
+  text-shadow:
+    1px 0 0 #000,
+    -1px 0 0 #000,
+    0 1px 0 #000,
+    0 -1px 0 #000;
+  white-space: nowrap;
+}
+
+.rpg-bar--lg {
+  height: calc(var(--px-ui) * 12);
+}
+
+/* ───────── Puce / étiquette ───────── */
+.rpg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 4);
+  background: var(--wood-700);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--wood-900),
+    inset 0 var(--px-ui) 0 var(--wood-500);
+  color: var(--text);
+  font: 600 0.8rem/1.2 var(--font-ui);
+}
+
+.rpg-chip img {
+  width: calc(var(--px-ui) * 9);
+  height: calc(var(--px-ui) * 9);
+  object-fit: contain;
+}
+
+/* ───────── Infobulle (directive v-tip) ───────── */
+.rpg-tip {
+  position: fixed;
+  top: 0;
+  left: 0;
+  z-index: 20000; /* au-dessus de toutes les fenêtres, y compris héritées */
+  max-width: min(280px, calc(100vw - 16px));
+  box-sizing: border-box;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  background: var(--parchment);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--ink),
+    0 0 0 calc(var(--px-ui) * 2) var(--copper),
+    0 calc(var(--px-ui) * 3) 0 calc(var(--px-ui) * 1) rgba(0, 0, 0, 0.45);
+  color: var(--ink);
+  font: 600 0.88rem/1.25 var(--font-ui);
+  text-align: center;
+  white-space: pre-line;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  translate: 0 4px;
+  transition: opacity 90ms steps(3), translate 90ms steps(3), visibility 0s 90ms;
+}
+
+.rpg-tip--below {
+  translate: 0 -4px;
+}
+
+.rpg-tip.is-visible {
+  opacity: 1;
+  visibility: visible;
+  translate: 0 0;
+  transition: opacity 90ms steps(3), translate 90ms steps(3);
+}
+
+/* Manette : le focus doit toujours être visible */
+.using-gamepad :focus {
+  outline: calc(var(--px-ui) * 1.5) solid var(--gold-hi);
+  outline-offset: calc(var(--px-ui) * 1.5);
+}
+
+/* ───────── Animations partagées ───────── */
+@keyframes rpg-torch-flicker {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  22% {
+    opacity: 0.82;
+  }
+  41% {
+    opacity: 0.95;
+  }
+  63% {
+    opacity: 0.74;
+  }
+  80% {
+    opacity: 0.9;
+  }
+}
+
+@keyframes rpg-pop-in {
+  from {
+    opacity: 0;
+    scale: 0.94;
+    translate: 0 8px;
+  }
+}
+
+@keyframes rpg-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ───────── Onglet-icône (catégories d'un sac, d'un atelier…) ───────── */
+.rpg-tab.rpg-tab {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: var(--tab, 52px);
+  height: var(--tab, 52px);
+  min-width: 0;
+  min-height: 0;
+  flex: none;
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 4);
+  border-image: var(--img-btn-wood) 4 fill / calc(var(--px-ui) * 4) / 0 stretch;
+  border-radius: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+  filter: brightness(0.78) saturate(0.8);
+  transition: filter 90ms steps(2), translate 90ms steps(2);
+}
+
+.rpg-tab.rpg-tab:hover {
+  background: none;
+  filter: brightness(1);
+}
+
+.rpg-tab.rpg-tab.is-active {
+  border-image-source: var(--img-btn-gold);
+  filter: none;
+  translate: 0 calc(var(--px-ui) * -2);
+}
+
+.rpg-tab > img {
+  width: 62%;
+  height: 62%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.rpg-tab__count {
+  position: absolute;
+  right: calc(var(--px-ui) * -3);
+  bottom: calc(var(--px-ui) * -4);
+  min-width: calc(var(--px-ui) * 8);
+  padding: 0 calc(var(--px-ui) * 1.5);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--wood-500);
+  color: var(--text);
+  font: 700 0.72rem/1.35 var(--font-ui);
+  text-align: center;
+}
+
+.rpg-tab__dot.rpg-dot {
+  top: calc(var(--px-ui) * -2);
+  right: calc(var(--px-ui) * -2);
+}
+
+/* ───────── En-tête de fenêtre : icône + titre + extras + sceau de fermeture ───────── */
+.rpg-win-head {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 5);
+  min-width: 0;
+}
+
+.rpg-win-head .rpg-win-head__title {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+
+.rpg-win-head__title > img {
+  width: calc(var(--px-ui) * 12);
+  height: calc(var(--px-ui) * 12);
+  flex: none;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.rpg-win-head .rpg-modal__close.rpg-modal__close {
+  position: static;
+  flex: none;
+}
+
+.rpg-win-head__sub {
+  color: var(--text-dim);
+  font: 600 0.9rem/1.2 var(--font-ui);
+}
+
+/* Zone défilante sobre, aux couleurs du bois */
+.rpg-scroll {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--copper) var(--wood-900);
+}
+
+/* Cuvette sombre où reposent les cases d'objets */
+.rpg-well-dark {
+  padding: calc(var(--px-ui) * 4);
+  background: rgba(10, 6, 3, 0.42);
+  box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900);
+}
+
+/* Cadre creusé générique (fiche, encart) */
+.rpg-inset {
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 4);
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+}
+
+/* ───────── Nœud médaillon : compétence, talent (états : acquis / disponible / verrouillé) ───────── */
+.rpg-node.rpg-node {
+  --node: 56px;
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--node);
+  height: var(--node);
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  border-radius: 50%;
+  margin: 0;
+  padding: 0;
+  background: var(--img-medallion-stone) center / 100% 100% no-repeat;
+  box-shadow: none;
+  color: var(--text);
+  image-rendering: pixelated;
+  transform: none;
+  transition: filter 90ms steps(2), scale 90ms steps(2);
+}
+
+button.rpg-node.rpg-node {
+  cursor: pointer;
+}
+
+button.rpg-node.rpg-node:hover:enabled {
+  background: var(--img-medallion-stone) center / 100% 100% no-repeat;
+  filter: brightness(1.2);
+  transform: none;
+}
+
+.rpg-node > img {
+  width: 60%;
+  height: 60%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
+  filter: grayscale(1) brightness(0.55);
+}
+
+/* disponible : cuivre, halo qui bat */
+.rpg-node.rpg-node.is-available,
+button.rpg-node.rpg-node.is-available:hover:enabled {
+  background-image: var(--img-medallion);
+  animation: rpg-node-pulse 1.4s steps(6) infinite;
+}
+
+.rpg-node.is-available > img {
+  filter: brightness(0.9);
+}
+
+/* acquis : or, icône en pleine couleur */
+.rpg-node.rpg-node.is-on,
+button.rpg-node.rpg-node.is-on:hover:enabled {
+  background-image: var(--img-medallion-gold);
+}
+
+.rpg-node.is-on > img {
+  filter: none;
+}
+
+.rpg-node.rpg-node.is-selected {
+  scale: 1.12;
+  filter: drop-shadow(0 0 0 var(--gold-glint)) drop-shadow(0 0 6px rgba(255, 210, 110, 0.9));
+  z-index: 1;
+}
+
+.rpg-node.rpg-node:focus-visible {
+  outline: var(--px-ui) solid var(--gold-glint);
+  outline-offset: calc(var(--px-ui) * 1);
+}
+
+.rpg-node--major.rpg-node {
+  --node: 66px;
+}
+
+.rpg-node__mark {
+  position: absolute;
+  right: -8%;
+  bottom: -8%;
+  width: 42%;
+  height: 42%;
+  image-rendering: pixelated;
+  filter: none !important;
+}
+
+@keyframes rpg-node-pulse {
+  50% {
+    filter: brightness(1.25) drop-shadow(0 0 5px rgba(255, 170, 70, 0.85));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpg-node.rpg-node.is-available {
+    animation: none;
+  }
+}
+
+/* ───────── Fenêtre v2 hébergée dans .overlay-meta > .meta-modal ─────────
+   Largeur par --win-w ; `rpg-win--fill` : le contenu gère lui-même son défilement. */
+.meta-modal.rpg-win.rpg-win {
+  box-sizing: border-box;
+  width: min(var(--win-w, 45rem), calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+}
+
+.overlay-meta.overlay-meta:has(> .rpg-win) {
+  padding: 8px;
+}
+
+.meta-modal.rpg-win--fill.rpg-win--fill {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ───────── Matériau (icône tirée de la planche) et pastille de coût ───────── */
+.rpg-mat {
+  display: inline-block;
+  flex: none;
+  width: calc(var(--px-ui) * 10);
+  height: calc(var(--px-ui) * 10);
+  image-rendering: pixelated;
+}
+
+.rpg-cost {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 4) calc(var(--px-ui) * 1) calc(var(--px-ui) * 2);
+  background: var(--wood-800);
+  box-shadow: 0 0 0 var(--px-ui) var(--xp-lo);
+  color: var(--text-dim);
+  font: 700 0.9rem/1.2 var(--font-ui);
+}
+
+.rpg-cost b {
+  color: var(--xp-hi);
+}
+
+.rpg-cost.is-short {
+  box-shadow: 0 0 0 var(--px-ui) var(--hp-lo);
+}
+
+.rpg-cost.is-short b {
+  color: var(--hp-hi);
+}
+
+/* ───────── Bourse (or possédé) ───────── */
+.rpg-purse {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-lo);
+  color: var(--gold-hi);
+  font: 700 1.1rem/1.2 var(--font-ui);
+}
+
+.rpg-purse img {
+  width: calc(var(--px-ui) * 9);
+  height: calc(var(--px-ui) * 9);
+  image-rendering: pixelated;
+}
+
+/* ───────── Gain (récolte, récompense) : pastille qui « saute » à l'apparition ───────── */
+.rpg-gains {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.rpg-gain {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+  padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 6);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-lo);
+  color: var(--text);
+  font: 700 1rem/1.2 var(--font-ui);
+  animation: rpg-gain-pop 280ms steps(5) both;
+}
+
+.rpg-gain:nth-child(2) { animation-delay: 70ms; }
+.rpg-gain:nth-child(3) { animation-delay: 140ms; }
+.rpg-gain:nth-child(n + 4) { animation-delay: 210ms; }
+
+.rpg-gain strong {
+  color: var(--gold-hi);
+  font-size: 1.15rem;
+}
+
+.rpg-gain .rpg-mat {
+  width: calc(var(--px-ui) * 13);
+  height: calc(var(--px-ui) * 13);
+}
+
+@keyframes rpg-gain-pop {
+  0% { scale: 0.4; opacity: 0; }
+  70% { scale: 1.12; opacity: 1; }
+  100% { scale: 1; opacity: 1; }
+}
+
+/* ───────── Choix illustré : gros bouton icône + titre + précision ───────── */
+.rpg-choices {
+  display: grid;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.rpg-choice.rpg-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: 'icon label' 'icon desc';
+  align-items: center;
+  column-gap: calc(var(--px-ui) * 6);
+  width: 100%;
+  min-height: 56px;
+  margin: 0;
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5) calc(var(--px-ui) * 5);
+  border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
+  border-radius: 0;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4);
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: left;
+  text-shadow: var(--shadow-text);
+  cursor: pointer;
+  transform: none;
+}
+
+.rpg-choice.rpg-choice:hover:enabled {
+  background: none;
+  filter: brightness(1.15);
+  transform: none;
+}
+
+.rpg-choice.rpg-choice:active:enabled {
+  border-image-source: var(--img-btn-wood-down);
+  translate: 0 var(--px-ui);
+}
+
+.rpg-choice--gold.rpg-choice {
+  border-image-source: var(--img-btn-gold);
+  color: #3a1d08;
+  text-shadow: 0 var(--px-ui) 0 rgba(255, 240, 184, 0.55);
+}
+
+/* le choix conseillé : plus haut, plus gros, impossible à manquer */
+.rpg-choice--gold.rpg-choice {
+  min-height: 78px;
+}
+
+.rpg-choice--gold.rpg-choice > img {
+  width: calc(var(--px-ui) * 22);
+  height: calc(var(--px-ui) * 22);
+}
+
+.rpg-choice--gold.rpg-choice > strong {
+  font-size: 1.3rem;
+}
+
+.rpg-choice--gold.rpg-choice:active:enabled {
+  border-image-source: var(--img-btn-gold-down);
+}
+
+.rpg-choice > img {
+  grid-area: icon;
+  width: calc(var(--px-ui) * 16);
+  height: calc(var(--px-ui) * 16);
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.rpg-choice > strong {
+  grid-area: label;
+  align-self: end;
+  font-size: 1.08rem;
+  line-height: 1.15;
+}
+
+.rpg-choice > small {
+  grid-area: desc;
+  align-self: start;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.2;
+  opacity: 0.85;
+}
+
+.rpg-choice > strong:only-of-type:last-child,
+.rpg-choice > strong:last-child {
+  grid-row: 1 / -1;
+  align-self: center;
+}
+
+/* Bloc de parchemin (énigme, texte à lire) */
+.rpg-parchment {
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 6);
+  border-image: var(--img-panel-parchment) 12 fill / calc(var(--px-ui) * 12) / 0 repeat;
+  padding: calc(var(--px-ui) * 5) calc(var(--px-ui) * 8);
+  color: var(--ink);
+  font: 600 1.05rem/1.4 var(--font-ui);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpg-gain {
+    animation: none;
+  }
+}
+
+.rpg-gain__icon {
+  width: calc(var(--px-ui) * 11);
+  height: calc(var(--px-ui) * 11);
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.rpg-purse--xp {
+  box-shadow: 0 0 0 var(--px-ui) var(--xp-lo);
+  color: var(--xp-hi);
+}

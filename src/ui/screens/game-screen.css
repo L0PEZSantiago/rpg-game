@@ -1,0 +1,681 @@
+/*
+ * Écran d'exploration (v2) — mise en page unique bureau / tablette / mobile.
+ *
+ *   bureau  : bandeau + [ carte | colonne équipement-butin-journal ]
+ *   mobile  : bandeau compact, carte pleine largeur, pad + actions sous le pouce,
+ *             dock de médaillons en bas, colonne latérale en feuille coulissante.
+ *
+ * Les sélecteurs sont préfixés `.gs` pour passer devant les règles héritées
+ * (scopées) d'App.vue le temps de la migration.
+ */
+.gs.gs {
+  --gs-dock-h: 0px;
+  display: grid;
+  gap: calc(var(--px-ui) * 6);
+  max-width: 1500px;
+  margin: 0 auto;
+}
+
+.gs-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(250px, 24vw, 330px);
+  align-items: start;
+  gap: calc(var(--px-ui) * 7);
+}
+
+.gs-stage {
+  display: grid;
+  justify-items: center;
+  gap: calc(var(--px-ui) * 6);
+  min-width: 0;
+}
+
+/* ───────── Carte ───────── */
+.gs .gs-map {
+  /* la carte tient toujours dans la hauteur visible : largeur bornée par le ratio */
+  --gs-map-room: calc(100dvh - 300px);
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 16));
+  min-width: min(100%, 300px);
+  margin-top: calc(var(--px) * 4);
+  padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 1) calc(var(--px-ui) * 1);
+}
+
+.gs-map__levels.rpg-chip {
+  position: absolute;
+  top: calc(var(--px) * -7);
+  right: calc(var(--px) * 2);
+  z-index: 1;
+}
+
+.gs-info {
+  margin: calc(var(--px-ui) * 3) calc(var(--px-ui) * 2) calc(var(--px-ui) * 1);
+  color: var(--gold-hi);
+  font-size: 0.92rem;
+  text-align: center;
+  text-shadow: var(--shadow-text);
+}
+
+/* ───────── Contrôles : pad + médaillons d'action ───────── */
+.gs-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 10);
+  width: 100%;
+}
+
+.gs-controls__actions {
+  display: flex;
+  align-items: flex-end;
+  gap: calc(var(--px-ui) * 6);
+}
+
+/* grand écran : les contrôles forment un rail à gauche de la carte */
+@media (min-width: 901px) {
+  .gs-stage {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: end;
+  }
+
+  .gs-controls {
+    flex-direction: column-reverse;
+    width: auto;
+    gap: calc(var(--px-ui) * 8);
+    padding-bottom: calc(var(--px) * 4);
+  }
+
+  .gs-controls__actions {
+    flex-direction: column-reverse;
+    align-items: center;
+  }
+
+  .gs .gs-map {
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: center;
+  }
+}
+
+/* souris + grand écran : le clavier suffit, on masque le pad tactile */
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+  .gs-controls__pad {
+    display: none;
+  }
+}
+
+.gs .gs-action.rpg-ibtn {
+  --size: calc(var(--px-ui) * 36);
+  width: var(--size);
+  height: var(--size);
+}
+
+.gs .gs-torch.rpg-ibtn {
+  --size: calc(var(--px-ui) * 26);
+  width: var(--size);
+  height: var(--size);
+}
+
+.gs .gs-action.is-ready {
+  background-image: var(--img-medallion-gold);
+  animation: gs-action-pulse 1.4s steps(6) infinite;
+}
+
+/* PNJ qui n'a plus rien à offrir : bouton éteint, coche à la place de l'icône */
+.gs .gs-action.is-spent {
+  filter: grayscale(0.6) brightness(0.8);
+}
+
+.gs .gs-action:disabled,
+.gs .gs-torch:disabled {
+  filter: grayscale(0.9) brightness(0.7);
+  opacity: 0.7;
+}
+
+@keyframes gs-action-pulse {
+  50% {
+    filter: brightness(1.22) drop-shadow(0 0 8px rgba(255, 180, 70, 0.75));
+  }
+}
+
+/* ───────── Colonne latérale ───────── */
+.gs-side {
+  display: grid;
+  gap: calc(var(--px-ui) * 9);
+  min-width: 0;
+  padding-top: calc(var(--px) * 4);
+}
+
+.gs .gs-side__close {
+  display: none;
+}
+
+.gs .gs-card {
+  position: relative;
+  padding: calc(var(--px-ui) * 5) calc(var(--px-ui) * 3) calc(var(--px-ui) * 3);
+}
+
+.gs-slots {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: calc(var(--px-ui) * 4);
+}
+
+.gs .gs-slot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  min-width: 0;
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 4);
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+  border-radius: 0;
+  padding: calc(var(--px-ui) * 2);
+  background: none;
+  box-shadow: none;
+  opacity: 1;
+  transition: filter 90ms steps(2), translate 90ms steps(2);
+}
+
+.gs .gs-slot:not(.is-empty) {
+  box-shadow: inset 0 0 0 var(--px-ui) var(--rarity, transparent);
+  cursor: pointer;
+}
+
+.gs .gs-slot:not(.is-empty):hover {
+  filter: brightness(1.25);
+  translate: 0 calc(var(--px-ui) * -1);
+}
+
+.gs .gs-slot img {
+  width: 72%;
+  height: 72%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.gs .gs-slot.is-empty {
+  cursor: default;
+}
+
+.gs .gs-slot.is-empty img {
+  filter: grayscale(1) brightness(0.55);
+  opacity: 0.45;
+}
+
+.gs-slot__stats {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 2);
+  color: var(--text);
+  font: 700 0.72rem/1.1 var(--font-ui);
+  text-shadow: var(--shadow-text);
+}
+
+.gs-mats {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  gap: calc(var(--px-ui) * 3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gs-mat {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 1;
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 4);
+  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
+}
+
+.gs-mat.is-none {
+  opacity: 0.38;
+}
+
+.gs-mat__qty {
+  position: absolute;
+  right: calc(var(--px-ui) * -1);
+  bottom: calc(var(--px-ui) * -2);
+  color: var(--text);
+  font: 700 0.78rem/1 var(--font-ui);
+  text-shadow: var(--shadow-text);
+}
+
+.gs .gs-journal {
+  max-height: 220px;
+  overflow-y: auto;
+  padding: calc(var(--px-ui) * 4) calc(var(--px-ui) * 6);
+}
+
+.gs-journal ul {
+  display: grid;
+  gap: calc(var(--px-ui) * 3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ink);
+  font-size: 0.88rem;
+  line-height: 1.25;
+}
+
+.gs-journal li:first-child {
+  font-weight: 700;
+}
+
+.gs-journal li + li {
+  padding-top: calc(var(--px-ui) * 3);
+  border-top: var(--px-ui) dotted rgba(74, 44, 20, 0.35);
+  opacity: 0.8;
+}
+
+/* ───────── Voiles, panneau de quêtes, toast ───────── */
+.gs-veil {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 44;
+  background: rgba(0, 0, 0, 0.6);
+  animation: rpg-fade-in 160ms linear both;
+}
+
+.gs.gs .quest-panel {
+  width: min(330px, 86vw);
+  border: solid transparent;
+  border-width: 0 calc(var(--px) * 5) 0 0;
+  border-image: var(--img-panel-wood) 8 fill / 0 calc(var(--px) * 8) 0 0 / 0 repeat;
+  background: var(--img-tex-wood) 0 0 / calc(var(--px) * 32) auto;
+  box-shadow: 10px 0 30px rgba(0, 0, 0, 0.6);
+  padding: calc(var(--px-ui) * 8) calc(var(--px-ui) * 8) calc(var(--px-ui) * 8) calc(var(--px-ui) * 7);
+  transition: transform 220ms steps(6);
+}
+
+.gs.gs .location-toast {
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 5);
+  border-image: var(--img-panel-wood) 8 fill / calc(var(--px-ui) * 8) / 0 repeat;
+  border-radius: 0;
+  background: none;
+  backdrop-filter: none;
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 8);
+}
+
+.gs.gs .location-toast-name {
+  font-family: var(--font-heading);
+  font-size: 1.5rem;
+  font-weight: 400;
+}
+
+/* ───────── Dock mobile ───────── */
+.gs-dock-mobile {
+  display: none;
+}
+
+/* ───────── Menu système ───────── */
+.gs-menu {
+  display: grid;
+  gap: calc(var(--px-ui) * 7);
+}
+
+.gs-menu__keys {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(var(--px-ui) * 6) calc(var(--px-ui) * 12);
+}
+
+.gs-keys--move {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: calc(var(--px-ui) * 2);
+}
+
+.gs-key--up {
+  grid-column: 2;
+}
+
+.gs-key--up + .gs-key {
+  grid-column: 1;
+}
+
+.gs-key {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-width: calc(var(--px-ui) * 15);
+  height: calc(var(--px-ui) * 15);
+  padding: 0 calc(var(--px-ui) * 3) calc(var(--px-ui) * 2);
+  background: var(--parchment-hi, #ecd9a8);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--ink),
+    inset 0 calc(var(--px-ui) * -3) 0 rgba(74, 44, 20, 0.32);
+  color: var(--ink);
+  font: 700 0.95rem/1 var(--font-ui);
+}
+
+.gs-keylist {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, auto));
+  gap: calc(var(--px-ui) * 3) calc(var(--px-ui) * 10);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.92rem;
+}
+
+.gs-keylist li,
+.gs-legend li {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+}
+
+.gs-keylist img,
+.gs-legend img {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.gs-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui) * 3) calc(var(--px-ui) * 10);
+  margin: 0;
+  padding: calc(var(--px-ui) * 4) 0;
+  border-block: var(--px-ui) dotted rgba(74, 44, 20, 0.4);
+  list-style: none;
+  font-size: 0.92rem;
+}
+
+.gs-portal {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background: #8fd4ff;
+  box-shadow:
+    0 0 0 2px #1b2a3a,
+    0 0 8px currentColor;
+  color: #8fd4ff;
+  rotate: 45deg;
+}
+
+.gs-portal--secret {
+  background: #c79bff;
+  color: #c79bff;
+}
+
+.gs-portal--return {
+  background: #9be08a;
+  color: #9be08a;
+}
+
+.gs-progress {
+  display: grid;
+  gap: calc(var(--px-ui) * 3);
+  max-height: 34vh;
+  overflow-y: auto;
+  padding: calc(var(--px-ui) * 1);
+}
+
+.gs-progress__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(5, auto);
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.gs-progress__row strong {
+  overflow: hidden;
+  font-size: 0.95rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-progress .rpg-chip.is-done {
+  background: #3f6b2c;
+  box-shadow:
+    0 0 0 var(--px-ui) #1c3312,
+    inset 0 var(--px-ui) 0 #6fa64e;
+}
+
+.gs-progress .rpg-chip .gs-portal {
+  width: 8px;
+  height: 8px;
+  margin: 3px;
+}
+
+.gs-progress__totals {
+  display: flex;
+  justify-content: flex-end;
+  gap: calc(var(--px-ui) * 4);
+  margin: calc(var(--px-ui) * 2) 0 0;
+}
+
+/* ═════════ Tablette & mobile ═════════ */
+@media (max-width: 900px) {
+  .layout.layout:has(> .gs) {
+    padding: 8px 8px 0;
+  }
+
+  /* colonne flexible : les contrôles sont poussés en bas, sous le pouce */
+  .gs.gs {
+    --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--px-ui) * 4);
+    min-height: calc(100dvh - 8px);
+    padding-bottom: var(--gs-dock-h);
+    box-sizing: border-box;
+  }
+
+  .gs-body,
+  .gs-stage {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    gap: calc(var(--px-ui) * 4);
+    width: 100%;
+  }
+
+  .gs .gs-map {
+    --gs-map-room: calc(100dvh - 400px);
+  }
+
+  .gs-controls {
+    margin-top: auto;
+    justify-content: space-between;
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5) calc(var(--px-ui) * 4);
+    box-sizing: border-box;
+  }
+
+  .gs-controls__actions {
+    flex-direction: column;
+    align-items: center;
+  }
+
+  .gs .rpg-hud__dock {
+    display: none;
+  }
+
+  .gs-dock-mobile {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: var(--z-hud);
+    display: flex;
+    justify-content: space-around;
+    align-items: center;
+    height: var(--gs-dock-h);
+    padding: 0 calc(var(--px-ui) * 2) env(safe-area-inset-bottom, 0px);
+    box-sizing: border-box;
+    border-top: calc(var(--px-ui) * 4) solid transparent;
+    border-image: var(--img-panel-stone) 8 fill / calc(var(--px-ui) * 8) 0 0 / 0 repeat;
+  }
+
+  .gs-dock-mobile .rpg-ibtn {
+    --size: clamp(40px, 12.4vw, 52px);
+    width: var(--size);
+    height: var(--size);
+  }
+
+  .gs-veil {
+    display: block;
+  }
+
+  /* colonne latérale → feuille coulissante */
+  .gs-side {
+    position: fixed;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 46;
+    max-height: 82dvh;
+    overflow-y: auto;
+    border-top: calc(var(--px) * 5) solid transparent;
+    border-image: var(--img-panel-wood) 8 fill / calc(var(--px) * 8) 0 0 / 0 repeat;
+    background: var(--img-tex-wood) 0 0 / calc(var(--px) * 32) auto;
+    padding: calc(var(--px-ui) * 12) calc(var(--px-ui) * 7) calc(var(--px-ui) * 10 + env(safe-area-inset-bottom, 0px));
+    translate: 0 105%;
+    visibility: hidden;
+    transition: translate 220ms steps(6), visibility 0s 220ms;
+  }
+
+  .gs--side-open .gs-side {
+    translate: 0 0;
+    visibility: visible;
+    transition: translate 220ms steps(6);
+  }
+
+  .gs .gs-side__close {
+    display: block;
+    top: calc(var(--px-ui) * 3);
+    right: calc(var(--px-ui) * 4);
+  }
+
+  .gs.gs .location-toast {
+    bottom: calc(var(--gs-dock-h) + 12px);
+  }
+
+  .gs-keylist {
+    grid-template-columns: 1fr 1fr;
+    gap: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5);
+  }
+
+  .gs-progress__row {
+    grid-template-columns: repeat(5, auto);
+    justify-content: start;
+  }
+
+  .gs-progress__row strong {
+    grid-column: 1 / -1;
+  }
+}
+
+/* paysage mobile : pad à gauche, carte au centre, actions + dock à droite */
+@media (max-width: 900px) and (orientation: landscape) and (max-height: 520px) {
+  .gs.gs {
+    --gs-dock-w: calc(var(--px-ui) * 26 + env(safe-area-inset-right, 0px));
+    padding: 0 var(--gs-dock-w) 0 0;
+    gap: calc(var(--px-ui) * 2);
+  }
+
+  .gs-stage {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    justify-items: center;
+  }
+
+  .gs-controls {
+    display: contents;
+  }
+
+  .gs-controls__pad {
+    grid-column: 1;
+    grid-row: 1;
+    margin-left: calc(var(--px-ui) * 4);
+  }
+
+  .gs .gs-map {
+    --gs-map-room: calc(100dvh - 168px);
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .gs-map__levels.rpg-chip {
+    top: auto;
+    bottom: calc(var(--px) * -5);
+  }
+
+  .gs-controls__actions {
+    grid-column: 3;
+    grid-row: 1;
+    margin-right: calc(var(--px-ui) * 4);
+  }
+
+  .gs-info {
+    position: absolute;
+    right: 0;
+    bottom: calc(var(--px-ui) * 3);
+    left: 0;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  .gs .rpg-pad {
+    --size: 128px;
+  }
+
+  .gs .gs-action.rpg-ibtn {
+    --size: calc(var(--px-ui) * 30);
+  }
+
+  .gs-dock-mobile {
+    top: 0;
+    left: auto;
+    flex-direction: column;
+    width: var(--gs-dock-w);
+    height: auto;
+    padding: calc(var(--px-ui) * 2) env(safe-area-inset-right, 0px) calc(var(--px-ui) * 2) 0;
+    border-top: 0;
+    border-left: calc(var(--px-ui) * 4) solid transparent;
+    border-image: var(--img-panel-stone) 8 fill / 0 0 0 calc(var(--px-ui) * 8) / 0 repeat;
+  }
+
+  .gs-dock-mobile .rpg-ibtn {
+    --size: clamp(34px, 11.4dvh, 46px);
+  }
+
+  .gs-side {
+    right: var(--gs-dock-w);
+    max-height: 92dvh;
+  }
+
+  .gs.gs .location-toast {
+    bottom: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gs .gs-action.is-ready {
+    animation: none;
+  }
+}
+
+.gs-menu__audio {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui) * 4) calc(var(--px-ui) * 12);
+}

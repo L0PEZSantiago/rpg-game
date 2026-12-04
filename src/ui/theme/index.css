@@ -1,0 +1,10 @@
+/* Point d'entrée du thème « RPG médiéval ». Importé une seule fois dans main.js. */
+@import '@fontsource/jacquard-24/latin-400.css';
+@import '@fontsource/jacquard-12/latin-400.css';
+@import '@fontsource/grenze/latin-400.css';
+@import '@fontsource/grenze/latin-500.css';
+@import '@fontsource/grenze/latin-600.css';
+@import '@fontsource/grenze/latin-700.css';
+@import './tokens.css';
+@import './base.css';
+@import './kit.css';
