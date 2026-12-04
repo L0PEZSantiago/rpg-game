@@ -15,14 +15,35 @@ import {
   RESOURCE_TABLE,
 } from './game/data'
 import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
-import ItemMeta from './components/ItemMeta.vue'
 import TitleScreen from './ui/screens/TitleScreen.vue'
-import { GameHud, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, RpgSelect, VirtualPad } from './ui/components'
+import { GameHud, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
 import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
 import gearIcon from './ui/theme/gen/ic-gear.png'
 import CaveCanvas from './ui/cave/CaveCanvas.vue'
 import InventoryPanel from './ui/screens/InventoryPanel.vue'
+import LootPanel from './ui/screens/LootPanel.vue'
+import MerchantPanel from './ui/screens/MerchantPanel.vue'
+import PassiveTree from './ui/screens/PassiveTree.vue'
+import SkillsPanel from './ui/screens/SkillsPanel.vue'
+import CharacterSheet from './ui/screens/CharacterSheet.vue'
+import LevelUpPanel from './ui/screens/LevelUpPanel.vue'
+import NpcPanel from './ui/screens/NpcPanel.vue'
+import DiceDuel from './ui/screens/DiceDuel.vue'
+import ForgeGame from './ui/screens/ForgeGame.vue'
+import CombatScreen from './ui/screens/CombatScreen.vue'
+import HubScreen from './ui/screens/HubScreen.vue'
+import QuestJournal from './ui/screens/QuestJournal.vue'
+import ForgeBench from './ui/components/ForgeBench.vue'
+import RecipePicker from './ui/components/RecipePicker.vue'
+import ItemPicker from './ui/components/ItemPicker.vue'
+import ItemSheet from './ui/components/ItemSheet.vue'
+import ItemSlot from './ui/components/ItemSlot.vue'
+import SocketBench from './ui/components/SocketBench.vue'
+import WinFrame from './ui/components/WinFrame.vue'
+import { GLYPHS, passiveIcon, skillIcon, statIcon } from './ui/icons/glyphs'
+import { trimmedIcon } from './ui/icons/trimIcon'
+import { audioPrefs, installUiSfx, playSfx } from './ui/audio/sfx'
 import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
@@ -144,20 +165,15 @@ const characteristicsModalOpen = ref(false)
 const sideSheetOpen = ref(false)
 const systemMenuOpen = ref(false)
 const abandonArmed = ref(false)
-const selectedPassiveBranchId = ref('')
 const riddleModal = ref(null)
 const riddleFeedbackModal = ref(null)
 const lootModal = ref(null)
 const chestEvent = ref(null)
-const combatMobilePanel = ref(/** @type {null|'skills'|'actions'|'inventory'} */(null))
 let chestEventTimer = null
 const spiritSocketerModal = ref(/** @type {{ npcId: string, npcName: string } | null} */(null))
 const spiritIdentifierModal = ref(/** @type {{ npcId: string, npcName: string } | null} */(null))
 const challengeModal = ref(/** @type {{ npcId: string, npcName: string, result: null | { won: boolean, playerRoll: number, npcRoll: number, gold: number, xp: number, penalty: number } } | null} */(null))
 const challengeRolling = ref(false)
-const challengeAnimPlayer = ref(2)
-const challengeAnimNpc = ref(2)
-let challengeAnimTimer = null
 const wanderingMerchantModal = ref(/** @type {{ npcId: string, npcName: string, portrait: string } | null} */(null))
 const merchantArrivalModal = ref(/** @type {{ npcName: string } | null} */(null))
 const merchantDepartedModal = ref(/** @type {{ npcName: string } | null} */(null))
@@ -175,9 +191,8 @@ const locationToast = ref('')
 let locationToastTimer = null
 const inventoryTab = ref('weapon')
 const inventorySelectedId = ref(null)
-const combatConsumableTab = ref('regen')
 const hubTab = ref('character')
-const invSubTab = ref('equipment')
+const forgeMode = ref('upgrade')
 const forgeSelectedItemId = ref(null)
 const forgeResult = ref(null)
 const forgeUseStabilityShard = ref(false)
@@ -187,13 +202,6 @@ const exitChoiceModal = ref(/** @type {{ portalType: 'exit'|'secret', targetMapI
 const inventoryTrackingPrimed = ref(false)
 const inventorySnapshot = ref(new Map())
 const newInventoryItems = reactive({})
-const hoveredInventoryItemId = ref(null)
-const hoveredMerchantItem = ref(null)
-const inventoryTooltip = reactive({
-  x: 12,
-  y: 12,
-  visible: false,
-})
 const openedChestFx = ref(null)
 const mapAnimTick = ref(0)
 const mapAnimTimer = ref(null)
@@ -251,23 +259,6 @@ const playerIdleSprite = computed(() => {
 const skillCatalog = computed(() => currentClass.value?.skills ?? [])
 const passiveCatalog = computed(() => currentClass.value?.passives ?? [])
 const passiveBranches = computed(() => currentClass.value?.passiveTree ?? [])
-const selectedPassiveBranch = computed(() => {
-  const branches = passiveBranches.value
-  return branches.find((branch) => branch.id === selectedPassiveBranchId.value) ?? branches[0] ?? null
-})
-watch(
-  passiveBranches,
-  (branches) => {
-    if (!branches.length) {
-      selectedPassiveBranchId.value = ''
-      return
-    }
-    if (!branches.some((branch) => branch.id === selectedPassiveBranchId.value)) {
-      selectedPassiveBranchId.value = branches[0].id
-    }
-  },
-  { immediate: true },
-)
 const currentNpc = computed(() => (run.value ? nearbyNpc(run.value) : null))
 const currentResource = computed(() => (run.value ? nearbyResource(run.value) : null))
 const currentChest = computed(() => (run.value ? nearbyChest(run.value) : null))
@@ -321,8 +312,61 @@ watch(currentLever, (lever) => {
   puzzleHintShownMaps.add(mapId)
   showSpeechBubble('Des leviers... Il doit sûrement y avoir un ordre à respecter.')
 })
+/**
+ * Ce qu'un PNJ a encore à offrir : 'todo' (quelque chose d'unique nous attend),
+ * 'done' (plus rien : on le signale sur la carte et sa fenêtre ne s'ouvre plus),
+ * ou null (service permanent : marchand, soigneur, artisan…).
+ */
+function npcStatus(npc) {
+  if (!run.value || !npc || run.value.metadata?.isTutorial) {
+    return null
+  }
+  if (npc.role === 'challenger') {
+    return npc.completed ? 'done' : 'todo'
+  }
+  if (npc.role === 'shrine') {
+    return run.value.player.lunarBlessingReceived ? 'done' : 'todo'
+  }
+  if (npc.role === 'lore') {
+    const riddle = getNpcRiddle(run.value, npc.id)
+    if (riddle && !riddle.locked) return 'todo'
+    return npc.met ? 'done' : 'todo'
+  }
+  if (npc.role === 'quest') {
+    const quests = availableQuestsForNpc(run.value, npc.id)
+    if (!quests.length) return npc.met ? 'done' : 'todo'
+    const active = run.value.player.quests.active
+    const pending = quests.some((quest) => !active.includes(quest.id) || isQuestComplete(run.value, quest.id))
+    return pending ? 'todo' : null
+  }
+  return null
+}
+
+const NPC_DONE_LINES = {
+  challenger: (name) => `${name} a rangé ses dés : la partie est jouée.`,
+  shrine: () => 'L’autel est apaisé : sa bénédiction est déjà en toi.',
+  lore: (name) => `${name} n’a plus rien à t’apprendre.`,
+  quest: (name) => `${name} n’a plus de travail pour toi.`,
+}
+
+/** Mot d'accueil d'un PNJ déjà rencontré : on ne lui fait pas répéter sa présentation. */
+const NPC_RETURN_LINES = {
+  merchant: 'Te revoilà. Regarde donc mes étals.',
+  craft: 'De retour ? L’établi est à toi.',
+  healer: 'Encore toi ? Montre-moi ces blessures.',
+  respec: 'Tu veux revoir tes choix ? Je t’écoute.',
+  quest: 'Alors, où en es-tu ?',
+  lore: 'Te revoilà. Mon énigme t’attend toujours.',
+  shrine: 'L’autel attend, silencieux.',
+}
+
+const npcGreeting = ref('')
+
 const primaryInteractionTarget = computed(() => {
   if (currentNpc.value) {
+    if (npcStatus(currentNpc.value) === 'done') {
+      return { type: 'npc_done', label: `${currentNpc.value.name} : plus rien à faire`, done: true }
+    }
     return { type: 'npc', label: `Parler à ${currentNpc.value.name}` }
   }
   if (currentChest.value) {
@@ -417,14 +461,14 @@ const characterStatRows = computed(() => {
   const list = [
     { id: 'max-hp', label: 'PV max', value: stats.value.maxHp },
     { id: 'max-mana', label: 'Mana max', value: stats.value.maxMana },
-    { id: 'atk', label: 'ATK', value: stats.value.attack },
-    { id: 'def', label: 'DEF', value: stats.value.defense },
+    { id: 'atk', label: 'Attaque', value: stats.value.attack },
+    { id: 'def', label: 'Défense', value: stats.value.defense },
     { id: 'crit', label: 'Critique', value: `${Math.round((stats.value.critChance ?? 0) * 100)}%` },
     { id: 'dodge', label: 'Esquive', value: `${Math.round((stats.value.dodgeChance ?? 0) * 100)}%` },
     { id: 'speed', label: 'Vitesse', value: stats.value.speed },
   ]
   const magicPower = Math.max(1, Math.round(stats.value.attack * (1 + (stats.value.spellPowerPercent ?? 0))))
-  list.push({ id: 'magic', label: 'Puissance magique', value: magicPower })
+  list.push({ id: 'magic', label: 'Magie', value: magicPower, tip: 'Puissance magique' })
   return list
 })
 const passiveResetRemaining = computed(() => {
@@ -494,15 +538,11 @@ const INVENTORY_GROUP_DEFS = [
 ]
 const AZERTY_SKILL_KEYS = ['&', 'é', '"', "'", '(']
 const COMBAT_CONSUMABLE_GROUP_DEFS = [
-  { id: 'regen', label: 'Regeneration', icon: '/assets/Icons/potion.png' },
-  { id: 'buff', label: 'Buff', icon: '/assets/Icons/skills.png' },
+  { id: 'regen', label: 'Soins et mana', icon: '/assets/Icons/potion.png' },
+  { id: 'buff', label: 'Renforts', icon: '/assets/Icons/skills.png' },
   { id: 'utility', label: 'Utilitaire', icon: '/assets/Icons/armor.png' },
 ]
 
-const INVENTORY_TOOLTIP_WIDTH = 304
-const INVENTORY_TOOLTIP_HEIGHT = 192
-const INVENTORY_TOOLTIP_GAP = 16
-const INVENTORY_TOOLTIP_PAD = 10
 
 const isInHub = computed(() => run.value?.phase === 'hub')
 const hubNextLevel = computed(() => (run.value ? nextLevelInfo(run.value) : null))
@@ -543,44 +583,6 @@ const hubInventoryEquipment = computed(() => {
   if (!run.value) return []
   return run.value.player.inventory.filter((i) => i.kind === 'equipment')
 })
-
-const transcendableItems = computed(() => {
-  if (!run.value) return []
-  const all = [
-    ...hubEquipmentItems.value,
-    ...hubInventoryEquipment.value,
-  ]
-  return all.filter(item => {
-    if ((item.enhancementLevel ?? 0) < 5) return false
-    const idx = RARITY_ORDER.indexOf(item.rarity)
-    return idx >= 0 && idx < RARITY_ORDER.length - 1
-  })
-})
-
-function nextRarityFor(item) {
-  const idx = RARITY_ORDER.indexOf(item.rarity)
-  return RARITY_ORDER[idx + 1] ?? item.rarity
-}
-
-function canTranscendItem(item) {
-  if (!run.value) return false
-  const next = nextRarityFor(item)
-  if (next === 'mythic') return (run.value.player.materials.misty_heart ?? 0) >= 1
-  return true
-}
-
-function handleTranscendItem(itemId) {
-  if (!run.value) return
-  const result = upgradeItemRarity(run.value, itemId)
-  if (!result.ok) {
-    setInfo(result.reason)
-  } else {
-    forgeResult.value = result
-    clearTimeout(forgeResultTimer)
-    forgeResultTimer = setTimeout(() => { forgeResult.value = null }, 3500)
-  }
-  persistRun()
-}
 
 function consumableGroupIdFromEffect(effect) {
   if (effect === 'heal_50' || effect === 'heal_80' || effect === 'mana_60' || effect === 'heal_45_mana_35') {
@@ -630,12 +632,6 @@ const inventoryGroups = computed(() => {
 })
 const inventoryActiveGroup = computed(() => inventoryGroups.value.find((entry) => entry.id === inventoryTab.value) ?? null)
 const newInventoryCount = computed(() => Object.keys(newInventoryItems).length)
-const hoveredInventoryItem = computed(() => {
-  if (!run.value || !hoveredInventoryItemId.value) {
-    return null
-  }
-  return run.value.player.inventory.find((item) => item.id === hoveredInventoryItemId.value) ?? null
-})
 const itemDetailItem = computed(() => {
   if (!run.value || !itemDetailModal.value) return null
   const id = itemDetailModal.value
@@ -652,13 +648,8 @@ const itemDetailIsEquipped = computed(() => {
 
 function openItemDetail(item) {
   if (item?.kind !== 'equipment') return
-  hideInventoryItemTooltip()
   itemDetailModal.value = item.id
 }
-const inventoryTooltipStyle = computed(() => ({
-  left: `${inventoryTooltip.x}px`,
-  top: `${inventoryTooltip.y}px`,
-}))
 
 const combatConsumableGroups = computed(() => {
   const groups = COMBAT_CONSUMABLE_GROUP_DEFS.map((entry) => ({ ...entry, items: [] }))
@@ -675,9 +666,6 @@ const combatConsumableGroups = computed(() => {
 
   return groups
 })
-const combatActiveConsumableGroup = computed(
-  () => combatConsumableGroups.value.find((entry) => entry.id === combatConsumableTab.value) ?? combatConsumableGroups.value[0] ?? null,
-)
 
 function classDisplayName(classId) {
   return CLASS_DEFINITIONS.find((entry) => entry.id === classId)?.name ?? classId
@@ -699,27 +687,6 @@ function sortInventoryItems(left, right) {
   return (left.name ?? '').localeCompare(right.name ?? '')
 }
 
-function inventoryTypeLabel(item) {
-  if (item.kind === 'equipment') {
-    if (item.slot === 'weapon') {
-      return 'Categorie: Arme'
-    }
-    if (item.slot === 'armor') {
-      return 'Categorie: Armure'
-    }
-    if (item.slot === 'trinket') {
-      return 'Categorie: Anneau'
-    }
-    return 'Categorie: Equipement'
-  }
-  if (item.kind === 'consumable') {
-    return 'Categorie: Consommable'
-  }
-  if (item.kind === 'spirit_stone') {
-    return 'Categorie: Pierre d\'esprit'
-  }
-  return `Categorie: ${item.kind ?? 'Divers'}`
-}
 
 function inventoryDetail(item) {
   if (item.kind === 'equipment') {
@@ -1014,27 +981,6 @@ function handleHubCraft(recipeId) {
   persistRun()
 }
 
-function shopItemDisabled(shop) {
-  if (!run.value) {
-    return true
-  }
-  if ((shop.stock ?? 0) > 0) {
-    const remaining = run.value.world.shopStock?.[shop.id] ?? shop.stock ?? 0
-    if (remaining <= 0) {
-      return true
-    }
-  }
-  return run.value.player.gold < shop.price
-}
-
-function shopStockLabel(shop) {
-  if ((shop.stock ?? 0) <= 0) {
-    return 'Stock: infini'
-  }
-  const remaining = run.value?.world?.shopStock?.[shop.id] ?? shop.stock ?? 0
-  return `Stock: ${remaining}`
-}
-
 function clearNewInventoryBadges() {
   for (const key of Object.keys(newInventoryItems)) {
     delete newInventoryItems[key]
@@ -1060,103 +1006,19 @@ function inventoryGroupHasNew(groupId) {
   return group.items.some((item) => itemIsNew(item.id))
 }
 
-function setInventoryTooltipPosition(clientX, clientY) {
-  const viewportWidth = window.innerWidth || 1280
-  const viewportHeight = window.innerHeight || 720
 
-  let x = clientX + INVENTORY_TOOLTIP_GAP
-  let y = clientY + INVENTORY_TOOLTIP_GAP
 
-  if (x + INVENTORY_TOOLTIP_WIDTH + INVENTORY_TOOLTIP_PAD > viewportWidth) {
-    x = clientX - INVENTORY_TOOLTIP_WIDTH - INVENTORY_TOOLTIP_GAP
-  }
-  if (y + INVENTORY_TOOLTIP_HEIGHT + INVENTORY_TOOLTIP_PAD > viewportHeight) {
-    y = viewportHeight - INVENTORY_TOOLTIP_HEIGHT - INVENTORY_TOOLTIP_PAD
-  }
 
-  if (x < INVENTORY_TOOLTIP_PAD) {
-    x = INVENTORY_TOOLTIP_PAD
-  }
-  if (y < INVENTORY_TOOLTIP_PAD) {
-    y = INVENTORY_TOOLTIP_PAD
-  }
 
-  inventoryTooltip.x = Math.round(x)
-  inventoryTooltip.y = Math.round(y)
-}
 
-function updateInventoryTooltipFromEvent(event) {
-  if (!event) {
-    return
-  }
 
-  if (typeof event.clientX === 'number' && typeof event.clientY === 'number') {
-    setInventoryTooltipPosition(event.clientX, event.clientY)
-    return
-  }
 
-  const rect = event.currentTarget?.getBoundingClientRect?.()
-  if (rect) {
-    setInventoryTooltipPosition(rect.right, rect.top + rect.height * 0.5)
-  }
-}
-
-let tooltipShownAt = 0
-
-function showInventoryItemTooltip(item, event = null) {
-  if (!item?.id) {
-    hideInventoryItemTooltip()
-    return
-  }
-  markInventoryItemSeen(item.id)
-  if (item.kind !== 'equipment') {
-    hideInventoryItemTooltip()
-    return
-  }
-  hoveredInventoryItemId.value = item.id
-  inventoryTooltip.visible = true
-  tooltipShownAt = Date.now()
-  updateInventoryTooltipFromEvent(event)
-}
-
-function moveInventoryItemTooltip(event) {
-  if (!inventoryTooltip.visible) {
-    return
-  }
-  updateInventoryTooltipFromEvent(event)
-}
-
-function hideInventoryItemTooltip() {
-  hoveredInventoryItemId.value = null
-  inventoryTooltip.visible = false
-}
-
-function showMerchantItemTooltip(item, event = null) {
-  if (item?.kind !== 'equipment') return
-  hoveredMerchantItem.value = item
-  inventoryTooltip.visible = true
-  tooltipShownAt = Date.now()
-  updateInventoryTooltipFromEvent(event)
-}
-
-function hideMerchantItemTooltip() {
-  hoveredMerchantItem.value = null
-  inventoryTooltip.visible = false
-}
 
 function equippedItemForComparison(item) {
   if (!run.value || item?.kind !== 'equipment') {
     return null
   }
   return run.value.player.equipment?.[item.slot] ?? null
-}
-
-function equippedComparisonLabel(item) {
-  const equipped = equippedItemForComparison(item)
-  if (!equipped) {
-    return 'Equipe: aucun objet sur ce slot'
-  }
-  return `Equipe: ${equipped.name} (${rarityLabel(equipped.rarity)})`
 }
 
 function equipmentCompareRows(item) {
@@ -1231,32 +1093,8 @@ function bonusCompareRows(item) {
   })
 }
 
-function statDeltaLabel(delta) {
-  if (delta > 0) {
-    return `+${delta}`
-  }
-  if (delta < 0) {
-    return `${delta}`
-  }
-  return '0'
-}
-
-function statDeltaClass(delta) {
-  if (delta > 0) {
-    return 'delta-up'
-  }
-  if (delta < 0) {
-    return 'delta-down'
-  }
-  return 'delta-flat'
-}
-
 function selectInventoryTab(groupId) {
   inventoryTab.value = groupId
-}
-
-function selectCombatConsumableTab(groupId) {
-  combatConsumableTab.value = groupId
 }
 
 const COMBAT_SOUND_BANK = {
@@ -1476,18 +1314,10 @@ const combatTurnLabel = computed(() => {
     return 'Victoire'
   }
   if (combatOutro.value?.result === 'defeat') {
-    return 'Defaite'
+    return 'Défaite'
   }
   return ''
 })
-const combatPlayerHpPercent = computed(() => ratioPercent(run.value?.player?.hp ?? 0, stats.value?.maxHp ?? 1))
-const combatPlayerManaPercent = computed(() => ratioPercent(run.value?.player?.mana ?? 0, stats.value?.maxMana ?? 1))
-const combatEnemyHpPercent = computed(() =>
-  ratioPercent(activeCombatView.value?.enemyHp ?? 0, activeCombatView.value?.enemyStats?.maxHp ?? 1),
-)
-const combatEnemyManaPercent = computed(() =>
-  ratioPercent(activeCombatView.value?.enemyMana ?? 0, activeCombatView.value?.enemyStats?.maxMana ?? 0),
-)
 const combatEnemyHasMana = computed(() => (activeCombatView.value?.enemyStats?.maxMana ?? 0) > 0)
 
 const EFFECT_LABEL_MAP = {
@@ -1551,13 +1381,6 @@ const combatSpriteScale = computed(() => {
   }
 })
 
-function ratioPercent(value, max) {
-  if (!max || max <= 0) {
-    return 0
-  }
-  const ratio = (Math.max(0, value) / max) * 100
-  return Math.round(Math.max(0, Math.min(100, ratio)))
-}
 
 function queueCombatFx(callback, delayMs = 0) {
   const timer = window.setTimeout(() => {
@@ -1600,7 +1423,6 @@ function openPendingLootModal() {
 }
 
 function closeLootModal() {
-  hideInventoryItemTooltip()
   lootModal.value = null
 }
 
@@ -1680,6 +1502,8 @@ function loadSpriteMeta(source) {
       let maxOccupiedWidth = 1
       let maxOccupiedHeight = 1
       let lowestOccupiedRow = 0
+      // boîte englobante de toutes les images (en coordonnées d'une image)
+      const union = { left: base.frameWidth, top: base.frameHeight, right: -1, bottom: -1 }
       for (let frameIndex = 0; frameIndex < base.frames; frameIndex += 1) {
         const frameStartX = frameIndex * base.frameWidth
         let minX = base.frameWidth
@@ -1716,6 +1540,10 @@ function loadSpriteMeta(source) {
           maxOccupiedWidth = Math.max(maxOccupiedWidth, occupiedWidth)
           maxOccupiedHeight = Math.max(maxOccupiedHeight, occupiedHeight)
           lowestOccupiedRow = Math.max(lowestOccupiedRow, maxY + 1)
+          union.left = Math.min(union.left, minX)
+          union.top = Math.min(union.top, minY)
+          union.right = Math.max(union.right, maxX + 1)
+          union.bottom = Math.max(union.bottom, maxY + 1)
         }
       }
 
@@ -1724,6 +1552,14 @@ function loadSpriteMeta(source) {
         occupiedWidth: maxOccupiedWidth,
         occupiedHeight: maxOccupiedHeight,
         bottomGapRatio: lowestOccupiedRow > 0 ? (base.frameHeight - lowestOccupiedRow) / base.frameHeight : 0,
+        box: union.right > union.left
+          ? {
+              left: union.left / base.frameWidth,
+              top: union.top / base.frameHeight,
+              right: union.right / base.frameWidth,
+              bottom: union.bottom / base.frameHeight,
+            }
+          : null,
       }
       spriteMetaCache.set(source, meta)
       resolve(meta)
@@ -2006,7 +1842,7 @@ function startMusicTrack(trackRef, source, volume) {
 }
 
 function syncBackgroundMusic() {
-  if (!run.value || run.value.gameOver) {
+  if (!run.value || run.value.gameOver || !audioPrefs.music) {
     stopMusicTrack(worldMusic, true)
     stopMusicTrack(battleMusic, true)
     return
@@ -2026,6 +1862,9 @@ const COMBAT_SOUND_COOLDOWN_MS = 180
 let lastCombatSoundAt = 0
 
 function playCombatSound(pool, volume = 0.18) {
+  if (!audioPrefs.sfx) {
+    return
+  }
   const now = Date.now()
   if (now - lastCombatSoundAt < COMBAT_SOUND_COOLDOWN_MS) {
     return
@@ -2047,6 +1886,9 @@ function playCombatSound(pool, volume = 0.18) {
 }
 
 function playUiSound(pool, volume = 0.22) {
+  if (!audioPrefs.sfx) {
+    return
+  }
   primeUiSounds()
   const source = randomFrom(pool)
   if (!source) {
@@ -2239,6 +2081,10 @@ function processCombatLogEntry(entry, delayMs = 0) {
     return
   }
 
+  if (lower.includes('esquive')) {
+    queueCombatFx(() => playSfx('whoosh'), delayMs + 140)
+  }
+
   const launchMatch = text.match(/^(.+?) lance (.+?)\./)
   if (launchMatch) {
     const actorName = launchMatch[1].trim().toLowerCase()
@@ -2369,7 +2215,6 @@ watch(
     lastCombatTopLog.value = run.value?.eventLog?.[0] ?? ''
     lastPlayerDeaths.value = run.value?.player?.deaths ?? 0
     combatIntroActive.value = true
-    combatMobilePanel.value = null
     if (combatIntroTimer) window.clearTimeout(combatIntroTimer)
     combatIntroTimer = window.setTimeout(closeCombatIntro, 2800)
   },
@@ -2470,23 +2315,12 @@ watch(
   { immediate: true },
 )
 
-watch(
-  () => combatConsumableGroups.value.map((entry) => `${entry.id}:${entry.items.length}`).join('|'),
-  () => {
-    if (!combatConsumableGroups.value.some((entry) => entry.id === combatConsumableTab.value)) {
-      combatConsumableTab.value = combatConsumableGroups.value[0]?.id ?? 'regen'
-    }
-  },
-  { immediate: true },
-)
 
 watch(
   () => run.value,
   (current) => {
     clearLootModalTimer()
     lootModal.value = null
-    hoveredInventoryItemId.value = null
-    inventoryTooltip.visible = false
     openedChestFx.value = null
     clearNewInventoryBadges()
     inventorySnapshot.value = new Map()
@@ -2618,13 +2452,12 @@ watch(
     if (!previous) {
       return
     }
-    const inventoryChanged = current[0] !== previous[0]
-    const npcChanged = current[4] !== previous[4]
-    if (inventoryChanged) {
+    // à l'ouverture seulement : la fermeture a son propre bruit (ui/audio/sfx)
+    if (current[0] && !previous[0]) {
       playUiSound(OPEN_BACKPACK_SOUND, 0.2)
       return
     }
-    if (npcChanged) {
+    if (current[4] && !previous[4]) {
       playUiSound(NPC_DIALOG_SOUND, 0.2)
       return
     }
@@ -2632,7 +2465,19 @@ watch(
 )
 
 watch(
-  () => [npcOpen.value, currentNpc.value?.id, currentNpc.value?.dialogue, npcDialogueSceneEnabled.value],
+  () => Boolean(lootModal.value),
+  (isOpen) => {
+    if (isOpen) playSfx('sparkle')
+  },
+)
+
+watch(
+  () => audioPrefs.music,
+  () => syncBackgroundMusic(),
+)
+
+watch(
+  () => [npcOpen.value, currentNpc.value?.id, npcGreeting.value || currentNpc.value?.dialogue, npcDialogueSceneEnabled.value],
   ([isOpen, _id, dialogue, sceneEnabled]) => {
     if (!isOpen) {
       stopNpcDialogueAnimation()
@@ -2673,15 +2518,6 @@ watch(
       combatDialogueHistory.value = []
       combatDialogueQueue.value = []
       combatDialogueFullText = ''
-    }
-  },
-)
-
-watch(
-  () => inventoryModalOpen.value,
-  (isOpen) => {
-    if (!isOpen) {
-      hideInventoryItemTooltip()
     }
   },
 )
@@ -2904,6 +2740,37 @@ function animatedSpriteStripStyle(source, fallbackFrames = 4, pace = 1) {
   }
 }
 
+/* Les planches de sprites n'ont pas la même marge transparente (le guerrier occupe
+   un tiers de son image, le nécromancien presque toute) : un grossissement fixe
+   donne un héros minuscule ou énorme selon la classe. On cadre donc chaque
+   portrait d'après sa zone réellement dessinée, pieds posés en bas du cadre. */
+const avatarBoxes = reactive({})
+
+function avatarFitStyle(source, { flip = false, fill = 0.84 } = {}) {
+  if (!source || (typeof source === 'string' && source.endsWith('.svg'))) {
+    // image fixe (autel) : déjà cadrée, jamais retournée
+    return { transform: 'none' }
+  }
+  if (!(source in avatarBoxes)) {
+    avatarBoxes[source] = false
+    loadSpriteMeta(source).then((meta) => {
+      avatarBoxes[source] = meta.box ?? { left: 0, top: 0, right: 1, bottom: 1 }
+    })
+  }
+  const box = avatarBoxes[source]
+  if (!box) {
+    return { visibility: 'hidden' }
+  }
+  const scale = Math.min(3, fill / Math.max(0.05, box.right - box.left), fill / Math.max(0.05, box.bottom - box.top))
+  const centerX = (box.left + box.right) / 2
+  const shiftX = (0.5 - centerX) * 100
+  const shiftY = (0.95 - box.bottom) * 100
+  return {
+    transformOrigin: `${(centerX * 100).toFixed(2)}% ${(box.bottom * 100).toFixed(2)}%`,
+    transform: `translate(${shiftX.toFixed(2)}%, ${shiftY.toFixed(2)}%) scale(${(flip ? -scale : scale).toFixed(3)}, ${scale.toFixed(3)})`,
+  }
+}
+
 function buildMapCellSprite(cell) {
   if (!cell.discovered) {
     return null
@@ -2917,7 +2784,7 @@ function buildMapCellSprite(cell) {
       src: cell.npc.portrait ?? '',
       frames: isStaticPortrait ? 1 : 4,
       staticFit: isStaticPortrait,
-      className: isStaticPortrait ? 'entity-npc entity-shrine' : 'entity-npc',
+      className: `${isStaticPortrait ? 'entity-npc entity-shrine' : 'entity-npc'}${cell.npcMark === 'done' ? ' is-done' : ''}`,
     }
   }
   if (cell.lever) {
@@ -3066,6 +2933,7 @@ const mapCells = computed(() => {
         discovered,
         enemy,
         npc,
+        npcMark: npc ? npcStatus(npc) : null,
         resource,
         chest,
         trap,
@@ -3234,8 +3102,6 @@ function closeMetaModals() {
   riddleFeedbackModal.value = null
   lootModal.value = null
   portalConfirmModal.value = null
-  hoveredInventoryItemId.value = null
-  inventoryTooltip.visible = false
   stopNpcDialogueAnimation()
   npcDialogueText.value = ''
   clearLootModalTimer()
@@ -3794,6 +3660,7 @@ function handleForgeUpgrade() {
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
+    playSfx('sparkle')
   } else if (result.ok && result.success === false) {
     playUiSound(UI_SOUND_BANK.forgeFail, 0.32)
   } else {
@@ -3810,6 +3677,7 @@ function handleForgeRarityUpgrade() {
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
+    playSfx('sparkle')
   } else if (result.ok && result.success === false) {
     playUiSound(UI_SOUND_BANK.forgeFail, 0.32)
   }
@@ -3842,28 +3710,9 @@ function stoneIsSocketable(stoneId) {
   return true
 }
 
-function handleStoneDragStart(stoneId, event) {
-  if (!stoneIsSocketable(stoneId)) {
-    event.preventDefault()
-    return
-  }
-  armedStoneId.value = stoneId
-  if (event.dataTransfer) {
-    event.dataTransfer.setData('text/plain', stoneId)
-    event.dataTransfer.effectAllowed = 'move'
-  }
-}
-
 function handleStoneTap(stoneId) {
   if (!stoneIsSocketable(stoneId)) return
   armedStoneId.value = armedStoneId.value === stoneId ? null : stoneId
-}
-
-function handleSocketDrop(socketIndex, event, isOccupied) {
-  event.preventDefault()
-  if (isOccupied) return
-  const stoneId = event.dataTransfer?.getData('text/plain') || armedStoneId.value
-  handleInsertSpiritStone(socketIndex, stoneId)
 }
 
 function handleSocketTap(socketIndex) {
@@ -4230,6 +4079,16 @@ function openNpcPanel() {
     setInfo('Aucun PNJ à proximité.')
     return
   }
+  if (npcStatus(npc) === 'done') {
+    // plus rien à faire ici : un mot suffit, on ne rouvre pas une fenêtre vide
+    const line = (NPC_DONE_LINES[npc.role] ?? ((name) => `${name} n’a plus rien à te proposer.`))(npc.name)
+    setInfo(line)
+    showSpeechBubble('Plus rien à faire ici.')
+    playSfx('deny')
+    return
+  }
+  const firstMeeting = !npc.met
+  npc.met = true
   if (npc.role === 'challenger') {
     challengeModal.value = { npcId: npc.id, npcName: npc.name, result: null }
     appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
@@ -4257,8 +4116,11 @@ function openNpcPanel() {
     persistRun()
     return
   }
+  npcGreeting.value = firstMeeting || run.value.metadata?.isTutorial ? npc.dialogue : (NPC_RETURN_LINES[npc.role] ?? npc.dialogue)
   npcOpen.value = true
-  appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+  if (firstMeeting) {
+    appendLog(run.value, `${npc.name}: ${npc.dialogue}`)
+  }
   persistRun()
 }
 
@@ -4318,20 +4180,19 @@ function openChestAction() {
 }
 
 function closeChallengeModal() {
-  clearInterval(challengeAnimTimer)
-  challengeAnimTimer = null
   challengeRolling.value = false
-  const result = challengeModal.value?.result
+  // Ne jamais perdre une récompense non réclamée (ni un lancer en cours) si la fenêtre est fermée directement.
+  const result = challengeModal.value?.result ?? challengeModal.value?.pending
   if (result?.won && !result.claimed && run.value) {
-    // Ne jamais perdre une récompense non réclamée si le joueur ferme la fenêtre directement.
     claimChallengeReward(run.value, result.gold, result.xp)
     persistRun()
   }
   challengeModal.value = null
 }
 
+/** Le moteur tire les dés tout de suite ; DiceDuel les met en scène puis appelle settleChallengeGame. */
 function rollChallengeGame() {
-  if (!run.value || !challengeModal.value) return
+  if (!run.value || !challengeModal.value || challengeRolling.value) return
   const result = performChallengeRoll(run.value, challengeModal.value.npcId)
   if (!result.ok) {
     setInfo(result.reason)
@@ -4339,24 +4200,16 @@ function rollChallengeGame() {
     return
   }
   persistRun()
+  challengeModal.value = { ...challengeModal.value, pending: result }
   challengeRolling.value = true
-  clearInterval(challengeAnimTimer)
-  let ticks = 0
-  const maxTicks = 10
-  challengeAnimTimer = setInterval(() => {
-    challengeAnimPlayer.value = Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1
-    challengeAnimNpc.value = Math.floor(Math.random() * 6) + 1 + Math.floor(Math.random() * 6) + 1
-    ticks += 1
-    if (ticks >= maxTicks) {
-      clearInterval(challengeAnimTimer)
-      challengeAnimTimer = null
-      challengeRolling.value = false
-      if (challengeModal.value) {
-        challengeModal.value = { ...challengeModal.value, result: { ...result, claimed: false } }
-      }
-      playUiSound(UI_SOUND_BANK.uiConfirm, 0.25)
-    }
-  }, 90)
+}
+
+function settleChallengeGame() {
+  const modal = challengeModal.value
+  if (!modal?.pending) return
+  challengeRolling.value = false
+  challengeModal.value = { npcId: modal.npcId, npcName: modal.npcName, result: { ...modal.pending, claimed: false } }
+  playSfx(modal.pending.won ? 'sparkle' : 'deny')
 }
 
 function claimChallengeRewardAction() {
@@ -4412,16 +4265,16 @@ function answerRiddle(optionId) {
     setInfo(result.reason)
   } else if (result.ok) {
     riddleFeedbackModal.value = {
-      title: result.correct ? 'Reponse validee' : 'Mauvaise reponse',
+      title: result.correct ? 'Bonne réponse' : 'Mauvaise réponse',
+      correct: Boolean(result.correct),
       text: result.text,
       portalOpened: Boolean(result.portalOpened),
     }
     if (result.portalOpened) {
       playUiSound(UI_SOUND_BANK.portal_spawned, 0.3)
+    } else {
+      playSfx(result.correct ? 'sparkle' : 'deny')
     }
-    // else {
-    //   playUiSound(UI_SOUND_BANK.uiConfirm, 0.24)
-    // }
     npcOpen.value = false
     riddleModal.value = null
   }
@@ -4454,15 +4307,21 @@ function npcAction(action, payload = null) {
 
   if (action === 'lore') {
     const riddle = getNpcRiddle(run.value, currentNpc.value.id)
-    if (riddle && !riddle.solved) {
+    if (riddle && !riddle.locked) {
       openRiddle(currentNpc.value)
-      setInfo('Ce PNJ propose une énigme.')
     } else {
-      appendLog(run.value, currentNpc.value.dialogue)
-      if (activeMapState.value?.secretPortal && !activeMapState.value?.secretPortalRevealed) {
-        appendLog(run.value, 'Indice: le secret se revele parfois apres un succes contre la Brume.')
+      const hasSecret = activeMapState.value?.secretPortal && !activeMapState.value?.secretPortalRevealed
+      const hint = hasSecret
+        ? 'On raconte qu’un passage secret se révèle parfois après une victoire contre la Brume.'
+        : 'Je t’ai dit tout ce que je savais. Bonne route.'
+      appendLog(run.value, `${currentNpc.value.name}: ${hint}`)
+      currentNpc.value.hintGiven = true
+      if (npcDialogueSceneEnabled.value) {
+        startNpcDialogueAnimation(hint)
+      } else {
+        stopNpcDialogueAnimation()
+        npcDialogueText.value = hint
       }
-      setInfo('Indice ajoute au journal.')
     }
   }
 
@@ -4644,8 +4503,10 @@ function equipAction(itemId) {
   const result = equipItem(run.value, itemId)
   if (!result.ok) {
     setInfo(result.reason)
+    playSfx('deny')
   } else {
     playUiSound(UI_SOUND_BANK.uiConfirm, 0.22)
+    playSfx('equip')
   }
   persistRun()
 }
@@ -4657,8 +4518,10 @@ function unequipAction(slot) {
   const result = unequipItem(run.value, slot)
   if (!result.ok) {
     setInfo(result.reason)
+    playSfx('deny')
   } else {
     playUiSound(UI_SOUND_BANK.uiConfirm, 0.22)
+    playSfx('equip')
   }
   persistRun()
 }
@@ -4890,19 +4753,486 @@ const CRAFT_FILTER_OPTIONS = [
   { value: 'trinket', label: 'Accessoires', icon: '/assets/Icons/anneau.png' },
 ]
 
-const passiveBranchOptions = computed(() =>
-  passiveBranches.value.map((branch) => ({ value: branch.id, label: branch.name, hint: branch.description })),
-)
-
 const EQUIP_SLOTS = [
   { id: 'weapon', label: 'Arme', icon: '/assets/Icons/sword.png' },
   { id: 'armor', label: 'Armure', icon: '/assets/Icons/armor.png' },
   { id: 'trinket', label: 'Anneau', icon: '/assets/Icons/anneau.png' },
 ]
 
+/* ───────── Talents, compétences, fiche de personnage : vues « prêtes à afficher » ───────── */
+const passiveTreeView = computed(() => {
+  const player = run.value?.player
+  if (!player) return []
+  const source = passiveBranches.value.length
+    ? passiveBranches.value
+    : passiveCatalog.value.length
+      ? [{ id: 'all', name: 'Talents', description: '', passives: passiveCatalog.value }]
+      : []
+  return source.map((branch) => ({
+    id: branch.id,
+    name: branch.name,
+    description: branch.description ?? '',
+    passives: branch.passives.map((passive) => {
+      const unlocked = player.unlockedPassives.includes(passive.id)
+      const missing = Boolean(passive.requires) && !player.unlockedPassives.includes(passive.requires)
+      let blocked = ''
+      if (!unlocked && missing) blocked = `Requiert : ${passive.requiresName ?? passive.requires}`
+      else if (!unlocked && player.passivePoints <= 0) blocked = 'Aucun point de talent'
+      return {
+        id: passive.id,
+        name: passive.name,
+        lines: passive.effectLines?.length ? passive.effectLines : [passive.description],
+        icon: passiveIcon(passive),
+        isMajor: Boolean(passive.isMajor),
+        unlocked,
+        available: passiveCanUnlock(passive),
+        blocked,
+      }
+    }),
+  }))
+})
+
+const skillsView = computed(() =>
+  skillCatalog.value.map((skill) => ({
+    id: skill.id,
+    name: skill.name,
+    description: skill.description,
+    icon: skillIcon(skill, currentClass.value?.id),
+    unlocked: unlockedPlayerSkills.value.some((entry) => entry.id === skill.id),
+    unlockLevel: skill.unlockLevel,
+    apCost: skill.apCost,
+    manaCost: effectiveSkillManaCost(skill),
+    cooldown: skill.cooldown,
+  })),
+)
+
+const characterStatView = computed(() => characterStatRows.value.map((row) => ({ ...row, icon: statIcon(row.id) })))
+
+const levelUpView = computed(() => {
+  const modal = run.value?.levelUpModal
+  if (!modal) return null
+  return {
+    level: modal.level,
+    gained: modal.gained,
+    points: run.value.player.passivePoints,
+    skills: (modal.newSkills ?? []).map((name) => {
+      const skill = skillCatalog.value.find((entry) => entry.name === name)
+      return { name, icon: skillIcon(skill, currentClass.value?.id) }
+    }),
+  }
+})
+
+/* ───────── PNJ : services, étal, atelier, quêtes ───────── */
+const HEAL_PRICE = 55
+/** Liseré des objets sans rareté (consommables de boutique). */
+const NEUTRAL_ITEM_COLOR = '#c4a877'
+
+const npcServicesView = computed(() => {
+  const npc = currentNpc.value
+  const player = run.value?.player
+  if (!npc || !player) return []
+  if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
+    const riddle = getNpcRiddle(run.value, npc.id)
+    if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter l’énigme', icon: GLYPHS.scroll }]
+    if (npc.hintGiven) return []
+    return [{ id: 'lore', label: 'Un indice ?', icon: GLYPHS.scroll }]
+  }
+  if (npc.role === 'healer') {
+    return [{ id: 'heal', label: 'Soin complet', icon: '/assets/Icons/heart.png', price: HEAL_PRICE }]
+  }
+  if (npc.role === 'shrine') {
+    if (player.lunarBlessingReceived) return []
+    return [{ id: 'shrine', label: 'Se recueillir', icon: '/assets/Icons/lunar_altar.svg' }]
+  }
+  if (npc.role === 'respec') {
+    const left = passiveResetRemaining.value
+    return [{
+      id: 'respec',
+      label: 'Réinitialiser les talents',
+      icon: GLYPHS.hourglass,
+      price: PASSIVE_RESET_RULES.cost,
+      disabled: left <= 0 || player.gold < PASSIVE_RESET_RULES.cost,
+      note: `Restant : ${left} / ${PASSIVE_RESET_RULES.limit}`,
+      tip: left <= 0 ? 'Plus de réinitialisation possible' : player.gold < PASSIVE_RESET_RULES.cost ? 'Pas assez d’or' : '',
+    }]
+  }
+  return []
+})
+
+const npcShopView = computed(() => {
+  if (currentNpc.value?.role !== 'merchant' || !run.value) return null
+  const gold = run.value.player.gold
+  return merchantShopEntries.value.map((shop) => ({
+    id: shop.id,
+    icon: itemIcon(shop),
+    name: shop.name,
+    color: shop.rarity ? rarityColor(shop.rarity) : NEUTRAL_ITEM_COLOR,
+    rarity: shop.rarity,
+    rarityLabel: shop.rarity ? rarityLabel(shop.rarity) : '',
+    typeLabel: 'Consommable',
+    description: shop.description ?? '',
+    quantity: shop.limited ? shop.remaining : null,
+    price: shop.price,
+    sold: shop.limited && shop.remaining <= 0,
+    affordable: gold >= shop.price,
+  }))
+})
+
+/** Fiche d'une recette (case = objet produit) pour RecipePicker. */
+function recipeView(recipe) {
+  const result = recipe.result ?? {}
+  const craftable = canCraftRecipe(recipe)
+  const stats = []
+  if (result.kind === 'equipment') {
+    if (result.attack) stats.push({ id: 'atk', label: 'ATK', icon: STAT_ICONS.atk, tip: STAT_NAMES.atk, value: result.attack, delta: 0 })
+    if (result.defense) stats.push({ id: 'def', label: 'DEF', icon: STAT_ICONS.def, tip: STAT_NAMES.def, value: result.defense, delta: 0 })
+  }
+  return {
+    id: recipe.id,
+    icon: itemIcon(result),
+    name: recipe.name,
+    color: rarityColor(recipe.rarity),
+    rarity: recipe.rarity,
+    rarityLabel: recipe.rarity ? rarityLabel(recipe.rarity) : '',
+    typeLabel: result.kind === 'equipment' ? (EQUIP_SLOTS.find((slot) => slot.id === result.slot)?.label ?? '') : 'Consommable',
+    quantity: (result.quantity ?? 1) > 1 ? result.quantity : null,
+    description: recipe.description ?? '',
+    stats,
+    costs: recipeRequirementEntries(recipe).map((cost) => ({ ...cost, style: materialIconStyle(cost.material) })),
+    craftable,
+    dim: !craftable,
+    forge: result.kind === 'equipment',
+  }
+}
+
+const npcRecipesView = computed(() => {
+  if (currentNpc.value?.role !== 'craft' || !run.value) return null
+  const filter = craftFilter.value
+  return RECIPES
+    .filter((recipe) => !recipe.category && (filter === 'all' || recipe.result.kind === filter || recipe.result.slot === filter))
+    .map(recipeView)
+})
+
+function questRewardsView(quest) {
+  const rewards = quest.rewards ?? {}
+  const list = []
+  if (rewards.gold) list.push({ key: 'gold', icon: '/assets/Icons/gold_coin.png', text: `${rewards.gold}`, tip: 'Or' })
+  for (const [material, quantity] of Object.entries(rewards.materials ?? {})) {
+    list.push({ key: `m-${material}`, style: materialIconStyle(material), text: `×${quantity}`, tip: MATERIAL_LABELS[material] ?? material })
+  }
+  for (const entry of rewards.consumables ?? []) {
+    list.push({ key: `c-${entry.name}`, icon: itemIcon({ kind: 'consumable', ...entry }), text: `×${entry.quantity ?? 1}`, tip: entry.name })
+  }
+  if (rewards.loot) list.push({ key: 'loot', icon: '/assets/Icons/backpack.png', text: 'Équipement', tip: 'Une pièce d’équipement' })
+  return list
+}
+
+const npcQuestsView = computed(() => {
+  if (currentNpc.value?.role !== 'quest') return null
+  return npcQuests.value.map((quest) => ({
+    id: quest.id,
+    name: quest.name,
+    description: quest.description,
+    isActive: quest.isActive,
+    isComplete: quest.isComplete,
+    progress: quest.progress ?? { current: 0, target: 1 },
+    rewards: questRewardsView(quest),
+  }))
+})
+
+/* ───────── Pierres d'esprit : établi de sertissage, identification ───────── */
+const benchItemsView = computed(() =>
+  [...hubEquipmentItems.value, ...hubInventoryEquipment.value].map((item) => ({
+    ...inventorySlotView(item),
+    isNew: false,
+    equipped: Boolean(item._isEquipped),
+    level: item.enhancementLevel ?? 0,
+  })),
+)
+
+const benchSocketsView = computed(() => {
+  const info = forgeSocketInfo.value
+  if (!info) return null
+  return info.sockets.map((socket) =>
+    socket ? { name: socket.name, color: rarityColor(socket.rarity), rarity: socket.rarity, affixes: socket.affixes ?? [] } : null,
+  )
+})
+
+const benchStonesView = computed(() =>
+  (forgeSocketInfo.value?.availableStones ?? []).map((stone) => ({
+    id: stone.id,
+    icon: itemIcon(stone),
+    name: stone.name,
+    color: rarityColor(stone.rarity),
+    rarity: stone.rarity,
+    affixesText: stoneDisplayAffixes(stone),
+    identified: Boolean(stone.identified),
+    successRate: stone.successRate ?? 0,
+  })),
+)
+
+const identifierStonesView = computed(() => {
+  const xp = run.value?.player?.xp ?? 0
+  return unidentifiedStones.value.map((stone) => ({
+    ...itemSheetView(stone),
+    isNew: false,
+    description: 'Sa nature reste voilée. Fais-la identifier pour pouvoir la sertir.',
+    xpCost: stone.xpCost,
+    affordable: xp >= stone.xpCost,
+  }))
+})
+
+const itemDetailView = computed(() => (itemDetailItem.value ? { ...itemSheetView(itemDetailItem.value), isNew: false } : null))
+
+const forgeGameView = computed(() => {
+  const game = forgeGame.value
+  if (!game) return null
+  return {
+    title: RECIPES.find((recipe) => recipe.id === game.recipeId)?.name ?? 'Forge',
+    game,
+    item: game.item ? { ...itemSheetView(game.item), isNew: false, versus: null } : null,
+  }
+})
+
+const sellConfirmView = computed(() => {
+  const modal = sellConfirmModal.value
+  if (!modal) return null
+  const recycle = Boolean(modal.type?.startsWith('recycle'))
+  const all = modal.type === 'sell-all'
+  return {
+    all,
+    recycle,
+    title: all ? 'Tout vendre ?' : recycle ? 'Recycler ?' : 'Vendre ?',
+    label: modal.label,
+    slot: all ? null : { id: 'confirm', icon: modal.icon, name: modal.label, color: rarityColor(modal.rarity), rarity: modal.rarity },
+    color: all ? '' : rarityColor(modal.rarity),
+    rarityLabel: all ? '' : rarityLabel(modal.rarity),
+    warning: all
+      ? 'Tous les objets de cette catégorie seront vendus.'
+      : recycle
+        ? 'L’objet sera détruit pour récupérer des matériaux. C’est irréversible.'
+        : 'Objet de grande valeur : la vente est irréversible.',
+  }
+})
+
+/* ───────── Journal de quêtes ───────── */
+const journalActiveView = computed(() =>
+  activeQuestsList.value.map((quest) => ({
+    id: quest.id,
+    name: quest.name,
+    description: quest.description,
+    isComplete: quest.isComplete,
+    progress: quest.progress ?? { current: 0, target: 1 },
+    rewards: questRewardsView(quest),
+  })),
+)
+
+const journalDoneView = computed(() => completedQuestsList.value.map((quest) => ({ id: quest.id, name: quest.name })))
+
+/* ───────── Campement : vues « prêtes à afficher » pour HubScreen, ForgeBench, RecipePicker ───────── */
+const HUB_TABS = [
+  { id: 'character', label: 'Camp', icon: '/assets/Icons/firecamp.png' },
+  { id: 'inventory', label: 'Sac', icon: '/assets/Icons/backpack.png' },
+  { id: 'forge', label: 'Forge', icon: GLYPHS.hammer },
+  { id: 'craft', label: 'Provisions', icon: '/assets/Icons/life_potion.png' },
+]
+
+const hubDepartView = computed(() => {
+  const next = hubNextLevel.value
+  if (!next) return { label: 'Fin de l’aventure', ending: true }
+  return { label: next.isReturn ? `Aller dans ${next.name}` : `Partir vers ${next.name}`, ending: false }
+})
+
+const hubMaterialsView = computed(() =>
+  Object.entries(run.value?.player?.materials ?? {})
+    .filter(([, quantity]) => quantity > 0)
+    .map(([material, quantity]) => ({
+      material,
+      quantity,
+      label: MATERIAL_LABELS[material] ?? material,
+      style: materialIconStyle(material),
+    })),
+)
+
+const campRecipesView = computed(() => (run.value ? RECIPES.filter((recipe) => recipe.category === 'camp').map(recipeView) : []))
+
+/** Coût (or + matériaux) en pastilles « possédé / requis ». */
+function forgeCostsView(cost) {
+  const player = run.value.player
+  const list = []
+  if (cost.goldCost > 0) {
+    list.push({ key: 'gold', icon: '/assets/Icons/gold_coin.png', label: 'Or', owned: player.gold, needed: cost.goldCost, enough: player.gold >= cost.goldCost })
+  }
+  for (const [material, needed] of Object.entries(cost.materials ?? {})) {
+    const owned = player.materials[material] ?? 0
+    list.push({ key: material, style: materialIconStyle(material), label: MATERIAL_LABELS[material] ?? material, owned, needed, enough: owned >= needed })
+  }
+  return list
+}
+
+const forgeDetailView = computed(() =>
+  forgeSelectedItem.value ? { ...itemSheetView(forgeSelectedItem.value), isNew: false, versus: null } : null,
+)
+
+const forgeUpgradeView = computed(() => {
+  const cost = forgeUpgradeCost.value
+  const item = forgeSelectedItem.value
+  if (!cost || !item || !run.value) return null
+  const stock = run.value.player.materials.stability_shard ?? 0
+  const shardCost = forgeStabilityShardCost.value
+  return {
+    next: (item.enhancementLevel ?? 0) + 1,
+    costs: forgeCostsView(cost),
+    rate: cost.successRate ?? 1,
+    affordable: Boolean(cost.canAfford),
+    shard: (cost.successRate ?? 1) < 1 ? { cost: shardCost, stock, style: materialIconStyle('stability_shard'), enabled: stock >= shardCost } : null,
+  }
+})
+
+const forgeAscendView = computed(() => {
+  const cost = forgeRarityUpgradeCost.value
+  if (!cost || !run.value) return null
+  return {
+    label: rarityLabel(cost.nextRarity),
+    color: rarityColor(cost.nextRarity),
+    costs: forgeCostsView(cost),
+    rate: cost.successRate ?? 1,
+    affordable: Boolean(cost.canAfford),
+  }
+})
+
+const forgeResultView = computed(() => {
+  const result = forgeResult.value
+  if (!result) return null
+  if (!result.ok) return { tone: 'error', text: result.reason ?? 'Impossible.' }
+  if (result.success) {
+    if (result.newRarity) return { tone: 'good', text: `Transcendé : ${rarityLabel(result.newRarity)}`, sub: (result.affixes ?? []).join(' · ') }
+    return { tone: 'good', text: 'Amélioration réussie !' }
+  }
+  if (result.protectedByShard) return { tone: 'bad', text: 'Échec', sub: 'L’éclat de stabilité a évité le recul.' }
+  if (result.newRarity !== undefined) return { tone: 'bad', text: 'Transcendance échouée', sub: 'La rareté est conservée.' }
+  return { tone: 'bad', text: 'Échec', sub: 'La pièce perd un niveau.' }
+})
+
+const benchAddSocketView = computed(() => {
+  const info = forgeSocketInfo.value
+  return info ? { enabled: Boolean(info.canAddSocket), stock: info.chiselStock ?? 0, cap: info.cap ?? 0 } : null
+})
+
+/* ───────── Combat : vues « prêtes à afficher » pour CombatScreen ───────── */
+const combatPlayerView = computed(() => {
+  const view = activeCombatView.value
+  const player = run.value?.player
+  return {
+    name: player?.name ?? '',
+    hp: player?.hp ?? 0,
+    maxHp: stats.value?.maxHp ?? player?.hp ?? 1,
+    mana: player?.mana ?? 0,
+    maxMana: stats.value?.maxMana ?? player?.mana ?? 0,
+    hasMana: true,
+    ap: view?.playerAp ?? 0,
+    maxAp: stats.value?.ap ?? 0,
+    effects: playerEffectPills.value,
+  }
+})
+
+const combatEnemyView = computed(() => {
+  const view = activeCombatView.value
+  return {
+    name: view?.enemyName ?? '',
+    boss: Boolean(view?.enemyIsBoss),
+    hp: view?.enemyHp ?? 0,
+    maxHp: view?.enemyStats?.maxHp ?? 1,
+    mana: view?.enemyMana ?? 0,
+    maxMana: view?.enemyStats?.maxMana ?? 0,
+    hasMana: combatEnemyHasMana.value,
+    ap: view?.enemyAp ?? 0,
+    maxAp: view?.enemyStats?.ap ?? 0,
+    effects: enemyEffectPills.value,
+  }
+})
+
+/** Pourquoi une action coûtant `apCost` PA et `manaCost` mana est refusée ('' si possible). */
+function combatBlockReason(apCost, manaCost = 0, remaining = 0) {
+  const battle = run.value?.combat
+  if (!battle) return ''
+  if (battle.actor !== 'player') return 'Attends ton tour'
+  if (remaining > 0) return `Recharge : ${remaining} tour${remaining > 1 ? 's' : ''}`
+  if (battle.playerAp < apCost) return 'Pas assez de PA'
+  if ((run.value.player.mana ?? 0) < manaCost) return 'Pas assez de mana'
+  return ''
+}
+
+const combatAttackView = computed(() => {
+  const apCost = stats.value?.normalAttackCost ?? 2
+  return { ready: normalAttackReady(), apCost, blocked: combatBlockReason(apCost) }
+})
+
+const combatSkillsView = computed(() => {
+  const battle = run.value?.combat
+  if (!battle) return []
+  return unlockedPlayerSkills.value.map((skill, index) => {
+    const manaCost = effectiveSkillManaCost(skill)
+    const remaining = battle.playerCooldowns[skill.id] ?? 0
+    return {
+      id: skill.id,
+      index: index + 1,
+      name: skill.name,
+      description: skill.description,
+      icon: skillIcon(skill, currentClass.value?.id),
+      apCost: skill.apCost,
+      manaCost,
+      cooldown: skill.cooldown ?? 0,
+      remaining,
+      ready: skillReady(skill),
+      blocked: combatBlockReason(skill.apCost, manaCost, remaining),
+    }
+  })
+})
+
+const combatItemGroupsView = computed(() =>
+  combatConsumableGroups.value.map((group) => ({
+    id: group.id,
+    label: group.label,
+    icon: group.icon,
+    items: group.items.map((item) => ({
+      ...inventorySlotView(item),
+      effect: consumableDescription(item.effect, item),
+      usable: canUseConsumable(item),
+      reason: consumableDisableReason(item),
+    })),
+  })),
+)
+
+const combatDialogueView = computed(() => {
+  const previous = normalizeCombatLog(combatDialogueHistory.value[combatDialogueHistory.value.length - 1] ?? '')
+  const current = normalizeCombatLog(combatDialogueCurrent.value ?? '')
+  return {
+    previous: previous ? { text: previous, cls: combatLogClasses(previous) } : null,
+    current: current ? { text: current, cls: combatLogClasses(current) } : null,
+    typing: combatDialogueTyping.value,
+  }
+})
+
+const combatLogView = computed(() => combatLogEntries.value.map((text) => ({ text: normalizeCombatLog(text), cls: combatLogClasses(text) })))
+
+const combatWarning = computed(() => {
+  const charge = run.value?.combat?.enemyCharge
+  return charge ? `${charge.text} Attaque puissante au prochain tour !` : ''
+})
+
+/** Rappel affiché pendant le combat du tutoriel. */
+const combatHint = computed(() => {
+  const battle = run.value?.combat
+  if (!battle || !run.value?.metadata?.isTutorial) return ''
+  if (battle.actor !== 'player') return 'L’ennemi agit. Attends qu’il passe la main.'
+  return battle.playerAp <= 0 ? 'Plus de PA : termine ton tour.' : 'Dépense tes PA pour attaquer, puis termine ton tour.'
+})
+
 /* ───────── Inventaire en grille : objets « prêts à afficher » pour InventoryPanel ───────── */
 const STAT_ICONS = { atk: '/assets/Icons/sword.png', def: '/assets/Icons/armor.png' }
 const STAT_NAMES = { atk: 'Attaque', def: 'Défense' }
+const ITEM_KIND_LABELS = { spirit_stone: 'Pierre d’esprit', material: 'Matériau' }
 
 function inventorySlotView(item) {
   return {
@@ -4945,9 +5275,8 @@ const inventorySelectedItem = computed(() => {
   return run.value.player.inventory.find((entry) => entry.id === id) ?? inventoryWornItem(id)
 })
 
-const inventoryDetailView = computed(() => {
-  const item = inventorySelectedItem.value
-  if (!item) return null
+/** Fiche « prête à afficher » d'un objet (voir ItemSheet), comparée à l'équipement porté. */
+function itemSheetView(item) {
   const isEquipment = item.kind === 'equipment'
   const equipped = isEquipment && run.value.player.equipment?.[item.slot]?.id === item.id
   const worn = isEquipment && !equipped ? equippedItemForComparison(item) : null
@@ -4959,19 +5288,22 @@ const inventoryDetailView = computed(() => {
     equipped,
     rarityLabel: rarityLabel(item.rarity),
     quality: itemQuality(item),
-    typeLabel: item.kind === 'spirit_stone' ? 'Pierre d’esprit' : '',
+    typeLabel: ITEM_KIND_LABELS[item.kind] ?? '',
     // les équipements montrent leurs stats en tuiles : pas de doublon en texte
     description: isEquipment ? (item.description ?? '') : itemDescription(item),
     affixes: itemAffixes(item),
     stats: isEquipment
-      ? equipmentCompareRows(item).map((row) => ({
-          id: row.id,
-          label: row.label,
-          icon: STAT_ICONS[row.id],
-          tip: STAT_NAMES[row.id],
-          value: row.candidate,
-          delta: worn ? row.delta : 0,
-        }))
+      ? equipmentCompareRows(item)
+          .map((row) => ({
+            id: row.id,
+            label: row.label,
+            icon: STAT_ICONS[row.id],
+            tip: STAT_NAMES[row.id],
+            value: row.candidate,
+            delta: worn ? row.delta : 0,
+          }))
+          // une armure sans attaque n'affiche pas « ATK 0 », sauf si elle en fait perdre
+          .filter((stat) => stat.value !== 0 || stat.delta !== 0)
       : [],
     versus: worn
       ? {
@@ -4986,6 +5318,37 @@ const inventoryDetailView = computed(() => {
     canUse: item.kind === 'consumable' && canUseConsumable(item),
     useReason: item.kind === 'consumable' ? consumableDisableReason(item) : '',
   }
+}
+
+const inventoryDetailView = computed(() => (inventorySelectedItem.value ? itemSheetView(inventorySelectedItem.value) : null))
+
+const lootView = computed(() => {
+  const loot = lootModal.value
+  if (!loot || !run.value) return null
+  return {
+    source: loot.enemyName ?? '',
+    banner: loot.banner ?? '',
+    xp: loot.xp ?? 0,
+    gold: loot.gold ?? 0,
+    materials: (loot.materials ?? []).map((entry) => ({
+      key: entry.material,
+      label: MATERIAL_LABELS[entry.material] ?? entry.material,
+      quantity: entry.quantity,
+      style: materialIconStyle(entry.material),
+    })),
+    items: (loot.items ?? []).map((item) => ({ ...itemSheetView(item), isNew: false })),
+  }
+})
+
+const merchantStockView = computed(() => {
+  const gold = run.value?.player.gold ?? 0
+  return wanderingMerchantStock.value.map((item) => ({
+    ...itemSheetView(item),
+    isNew: false,
+    price: item.merchantPrice,
+    sold: Boolean(item.soldOut),
+    affordable: gold >= item.merchantPrice,
+  }))
 })
 
 function selectInventoryItem(itemId) {
@@ -5027,6 +5390,7 @@ const KEY_HINTS = [
 
 const INTERACTION_ICONS = {
   npc: '/assets/Icons/quest.png',
+  npc_done: GLYPHS.check,
   chest: '/assets/Icons/ui/key.png',
   resource: '/assets/Icons/backpack.png',
   lever: '/assets/Icons/levier-non-actionne.png',
@@ -5035,7 +5399,9 @@ const INTERACTION_ICONS = {
 /** Action contextuelle du bouton « E » : ce qui se trouve à portée du héros. */
 const primaryInteraction = computed(() => {
   const target = primaryInteractionTarget.value
-  return target ? { label: target.label, icon: INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg' } : null
+  return target
+    ? { label: target.label, done: Boolean(target.done), icon: INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg' }
+    : null
 })
 
 function openSystemMenu() {
@@ -5192,35 +5558,13 @@ function keyHandler(event) {
   }
 }
 
-function onDocumentTouchStart() {
-  if (inventoryTooltip.visible) {
-    hideInventoryItemTooltip()
-    hideMerchantItemTooltip()
-  }
-}
 
-function handleInventoryItemTouch(item, event) {
-  if (event.target.closest('button')) return
-  event.stopPropagation()
-  if (inventoryTooltip.visible && hoveredInventoryItemId.value === item.id) {
-    hideInventoryItemTooltip()
-  } else {
-    showInventoryItemTooltip(item, event)
-  }
-}
 
-function handleMerchantItemTouch(item, event) {
-  if (event.target.closest('button')) return
-  event.stopPropagation()
-  if (inventoryTooltip.visible && hoveredMerchantItem.value?.id === item.id) {
-    hideMerchantItemTooltip()
-  } else {
-    showMerchantItemTooltip(item, event)
-  }
-}
+
+let stopUiSfx = null
 
 onMounted(async () => {
-  document.addEventListener('touchstart', onDocumentTouchStart, { passive: true })
+  stopUiSfx = installUiSfx()
   window.addEventListener('pointerdown', primeUiSounds, { once: true, passive: true })
   window.addEventListener('keydown', primeUiSounds, { once: true })
   try {
@@ -5242,8 +5586,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  stopUiSfx?.()
   clearInterval(tutoCoachTimer)
-  document.removeEventListener('touchstart', onDocumentTouchStart)
   window.removeEventListener('pointerdown', primeUiSounds)
   window.removeEventListener('keydown', primeUiSounds)
   window.removeEventListener('keydown', keyHandler)
@@ -5313,561 +5657,125 @@ onBeforeUnmount(() => {
       @export="exportSqliteBase64"
     />
 
-    <section v-else-if="isInHub" class="hub-screen">
-      <!-- En-tête hub -->
-      <header class="hub-header card">
-        <div class="hub-header-left">
-          <h1 class="hub-title">Campement</h1>
-          <p class="hub-subtitle">Niveau {{ run.world.currentMapIndex }} terminé — prépare-toi pour la suite</p>
-        </div>
-        <button class="hub-depart-btn" @click="handleGoToNextLevel">
-          <template v-if="hubNextLevel">
-            {{ hubNextLevel.isReturn ? `Aller dans ${hubNextLevel.name}` : `Partir vers ${hubNextLevel.name}` }}
-          </template>
-          <template v-else>Fin de l'aventure</template>
-          <span>→</span>
-        </button>
-      </header>
-
-      <!-- Onglets principaux -->
-      <nav class="hub-tabs">
-        <button class="hub-tab-btn" :class="{ active: hubTab === 'character' }" @click="hubTab = 'character'">
-          <img src="/assets/Icons/armor.png" alt="" class="hub-tab-icon" /> Personnage
-        </button>
-        <button class="hub-tab-btn" :class="{ active: hubTab === 'inventory' }" @click="hubTab = 'inventory'">
-          <img src="/assets/Icons/backpack.png" alt="" class="hub-tab-icon" /> Inventaire
-        </button>
-        <button class="hub-tab-btn" :class="{ active: hubTab === 'forge' }" @click="hubTab = 'forge'">
-          <img src="/assets/Icons/dagger.png" alt="" class="hub-tab-icon" /> Forge
-        </button>
-        <button class="hub-tab-btn" :class="{ active: hubTab === 'transcendance' }" @click="hubTab = 'transcendance'">
-          <img src="/assets/Icons/anneau.png" alt="" class="hub-tab-icon icon-wide" /> Transcendance
-        </button>
-        <button class="hub-tab-btn" :class="{ active: hubTab === 'craft' }" @click="hubTab = 'craft'">
-          <img src="/assets/Icons/life_potion.png" alt="" class="hub-tab-icon" /> Provisions
-        </button>
-      </nav>
-
-      <div class="hub-tab-content">
-        <!-- ── Tab : Personnage ─────────────────────────────────── -->
-        <div v-if="hubTab === 'character'" class="hub-char-tab">
-          <div class="hub-char-top card">
-            <!-- Portrait animé -->
-            <div class="hub-portrait-clip">
-              <img class="animated-avatar-strip" :src="playerIdleSprite" alt="personnage"
+    <HubScreen
+      v-else-if="isInHub"
+      :sub="`Étape ${run.world.currentMapIndex} terminée — prépare la suite`"
+      :gold="run.player.gold"
+      :tabs="HUB_TABS"
+      :tab="hubTab"
+      :depart="hubDepartView"
+      @tab="hubTab = $event"
+      @depart="handleGoToNextLevel"
+    >
+      <div v-if="hubTab === 'character'" class="camp-home">
+        <CharacterSheet
+          embedded
+          :name="run.player.name"
+          :class-name="currentClass?.name"
+          :level="run.player.level"
+          :xp="run.player.xp"
+          :next-xp="run.player.nextXp"
+          :stats="characterStatView"
+          :equipped="inventoryEquippedView"
+        >
+          <template #avatar>
+            <div class="animated-avatar" :style="avatarFitStyle(playerIdleSprite)">
+              <img class="animated-avatar-strip" :src="playerIdleSprite" alt=""
                 :style="animatedSpriteStripStyle(playerIdleSprite, 4, 1)" />
             </div>
-            <div class="hub-char-identity">
-              <h2 class="hub-char-name">{{ run.player.name }}</h2>
-              <p class="hub-char-class">{{ currentClass?.name }} — Niveau {{ run.player.level }}</p>
-              <p class="hub-char-xp">XP {{ run.player.xp }} / {{ run.player.nextXp }}</p>
-            </div>
-            <div class="hub-char-vitals">
-              <div class="hub-vital-row">
-                <span class="hub-vital-label"><img src="/assets/Icons/heart.png" alt="PV" class="hub-vital-icon" /></span>
-                <div class="hub-vital-bar-wrap"><div class="hub-vital-bar hub-bar-hp"
-                  :style="{ width: Math.round(run.player.hp / stats.maxHp * 100) + '%' }"></div></div>
-                <span class="hub-vital-val">{{ run.player.hp }}/{{ stats.maxHp }}</span>
-              </div>
-              <div class="hub-vital-row">
-                <span class="hub-vital-label"><img src="/assets/Icons/mana_drop.svg" alt="Mana" class="hub-vital-icon" /></span>
-                <div class="hub-vital-bar-wrap"><div class="hub-vital-bar hub-bar-mp"
-                  :style="{ width: Math.round(run.player.mana / stats.maxMana * 100) + '%' }"></div></div>
-                <span class="hub-vital-val">{{ run.player.mana }}/{{ stats.maxMana }}</span>
-              </div>
-              <div class="hub-stat-pills">
-                <span class="hub-pill"><img src="/assets/Icons/sword.png" alt="Attaque" class="hub-pill-icon" /> {{ stats.attack }}</span>
-                <span class="hub-pill"><img src="/assets/Icons/armor.png" alt="Défense" class="hub-pill-icon" /> {{ stats.defense }}</span>
-                <span class="hub-pill hub-pill-gold"><img src="/assets/Icons/gold_coin.png" alt="Or" class="hub-pill-icon" /> {{ run.player.gold }} or</span>
-              </div>
-            </div>
-          </div>
-
-          <!-- Équipement actuel -->
-          <div class="hub-equip-row">
-            <div v-for="slot in ['weapon','armor','trinket']" :key="slot"
-              class="hub-equip-card card"
-              :class="{ 'hub-equip-selected': run.player.equipment[slot]?.id === forgeSelectedItemId, 'item-perfect': run.player.equipment[slot]?.quality === 'perfect' }"
-              @click="openItemDetail(run.player.equipment[slot])">
-              <img :data-rarity="(run.player.equipment[slot])?.rarity" v-if="run.player.equipment[slot]" :src="itemIcon(run.player.equipment[slot])"
-                class="hub-equip-icon" alt="" />
-              <div class="hub-equip-info">
-                <span v-if="run.player.equipment[slot]" class="hub-equip-name"
-                  :style="{ color: RARITIES[run.player.equipment[slot].rarity]?.color }">
-                  {{ itemDisplayName(run.player.equipment[slot]) }}
-                </span>
-                <span v-else class="hub-equip-empty">Aucun {{ slot === 'weapon' ? 'arme' : slot === 'armor' ? 'armure' : 'anneau' }}</span>
-                <span v-if="run.player.equipment[slot]" class="hub-equip-stats">
-                  <template v-if="run.player.equipment[slot].attack > 0">⚔️ {{ run.player.equipment[slot].attack }} </template>
-                  <template v-if="run.player.equipment[slot].defense > 0">🛡️ {{ run.player.equipment[slot].defense }}</template>
-                </span>
-                <ItemMeta v-if="run.player.equipment[slot]" :item="run.player.equipment[slot]" compact />
-                <div v-if="run.player.equipment[slot]" class="hub-equip-actions">
-                  <button type="button" class="hub-detail-btn"
-                    @click.stop="openItemDetail(run.player.equipment[slot])">Détails</button>
-                  <button type="button" class="hub-detail-btn hub-unequip-btn"
-                    @click.stop="unequipAction(slot)">Déséquiper</button>
-                </div>
-              </div>
-              <span v-if="run.player.equipment[slot]" class="hub-forge-hint"
-                @click.stop="forgeSelectedItemId = run.player.equipment[slot].id; hubTab = 'forge'">Forger →</span>
-            </div>
-          </div>
-
-          <!-- Se reposer -->
-          <div class="hub-rest-section card">
-            <div class="hub-rest-header">
-              <img src="/assets/Icons/firecamp.png" alt="" class="hub-rest-icon" />
-              <div>
-                <h3 class="hub-section-title">Se reposer</h3>
-                <p class="hub-rest-status">
-                  <template v-if="campfireCount > 0">
-                    <span class="hub-rest-available">{{ campfireCount }} feu de camp disponible{{ campfireCount > 1 ? 's' : '' }}</span>
-                  </template>
-                  <template v-else>
-                    <span class="hub-rest-unavailable">Aucun feu de camp — fabriquez-en dans l'onglet Craft</span>
-                  </template>
-                </p>
-              </div>
-            </div>
-            <button class="hub-craft-btn" :disabled="campfireCount === 0" @click="handleHubUseCampfire">
-              Se reposer (PV + Mana complets)
-            </button>
-          </div>
-
-          <!-- Matériaux -->
-          <div class="hub-mats-section card">
-            <h3 class="hub-section-title">Matériaux</h3>
-            <div class="hub-mats-grid">
-              <div v-for="(qty, mat) in run.player.materials" :key="mat" v-show="qty > 0" class="hub-mat-entry">
-                <span class="material-icon material-icon-sm" :style="materialIconStyle(mat)"></span>
-                <span class="hub-mat-name">{{ MATERIAL_LABELS[mat] }}</span>
-                <span class="hub-mat-qty">{{ qty }}</span>
-              </div>
-              <span v-if="Object.values(run.player.materials).every(q => q === 0)" class="hub-empty-inline">Aucun matériau.</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- ── Tab : Inventaire ────────────────────────────────── -->
-        <div v-else-if="hubTab === 'inventory'" class="hub-inv-tab">
-          <div class="hub-sub-tabs">
-            <button class="hub-sub-tab-btn" :class="{ active: invSubTab === 'equipment' }" @click="invSubTab = 'equipment'">Équipement</button>
-            <button class="hub-sub-tab-btn" :class="{ active: invSubTab === 'consumables' }" @click="invSubTab = 'consumables'">Consommables</button>
-            <button class="hub-sub-tab-btn" :class="{ active: invSubTab === 'stones' }" @click="invSubTab = 'stones'">Pierres d'esprit</button>
-          </div>
-
-          <!-- Sous-onglet : Équipement -->
-          <template v-if="invSubTab === 'equipment'">
-          <p v-if="hubInventoryEquipment.length === 0" class="hub-empty">Aucun équipement dans l'inventaire.</p>
-          <div class="hub-inv-grid">
-            <div v-for="item in hubInventoryEquipment" :key="item.id"
-              class="hub-inv-card card hub-card-clickable" :class="{ 'hub-inv-selected': item.id === forgeSelectedItemId, 'item-perfect': item.quality === 'perfect' }"
-              @click="openItemDetail(item)">
-              <img :src="itemIcon(item)" :data-rarity="item?.rarity" class="hub-inv-icon" :class="{ 'icon-wide': itemIcon(item).includes('anneau.png') }" alt="" />
-              <div class="hub-inv-info">
-                <span class="hub-inv-name" :style="{ color: RARITIES[item.rarity]?.color }">
-                  {{ itemDisplayName(item) }}
-                </span>
-                <span class="hub-inv-stats">
-                  <template v-if="item.attack > 0">⚔️ {{ item.attack }} </template>
-                  <template v-if="item.defense > 0">🛡️ {{ item.defense }}</template>
-                  <span v-if="(item.enhancementLevel ?? 0) > 0" class="hub-enhance-badge">+{{ item.enhancementLevel }}</span>
-                  <span v-if="(item.sockets?.length ?? 0) > 0" class="hub-socket-badge"
-                    v-tip="`${item.sockets.filter(Boolean).length}/${item.sockets.length} emplacements de pierre d'esprit`">
-                    ⛋ {{ item.sockets.filter(Boolean).length }}/{{ item.sockets.length }}
-                  </span>
-                </span>
-                <span class="hub-inv-rarity" :style="{ color: RARITIES[item.rarity]?.color }">
-                  {{ RARITIES[item.rarity]?.label }}
-                </span>
-                <ItemMeta :item="item" compact />
-              </div>
-              <div class="hub-inv-actions" @click.stop>
-                <button class="hub-action-btn hub-btn-equip"
-                  @click="equipAction(item.id)">Équiper</button>
-                <button class="hub-action-btn hub-btn-forge"
-                  @click="forgeSelectedItemId = item.id; hubTab = 'forge'">Forger</button>
-                <button class="hub-action-btn hub-btn-sell" @click="recycleAction(item.id)">
-                  <img src="/assets/Icons/recycle.png" alt="" class="recycle-btn-icon" /> Recycler
-                </button>
-                <button class="hub-action-btn hub-btn-sell"
-                  @click="sellAction(item.id)">
-                  Vendre <img src="/assets/Icons/gold_coin.png" alt="" class="hub-gold-icon" /> <strong class="hub-price">{{ sellValueForItem(item) }}</strong>
-                </button>
-              </div>
-            </div>
-          </div>
           </template>
+        </CharacterSheet>
 
-          <!-- Sous-onglet : Consommables -->
-          <template v-else-if="invSubTab === 'consumables'">
-          <p v-if="run.player.inventory.filter(i=>i.kind==='consumable').length === 0" class="hub-empty">
-            Aucun consommable en stock.
-          </p>
-          <div class="hub-inv-grid">
-            <div v-for="item in run.player.inventory.filter(i => i.kind === 'consumable')" :key="item.id"
-              class="hub-inv-card card">
-              <img :src="itemIcon(item)" :data-rarity="item?.rarity" class="hub-inv-icon" :class="{ 'icon-wide': itemIcon(item).includes('anneau.png') }" alt="" />
-              <div class="hub-inv-info">
-                <span class="hub-inv-name">{{ item.name }}</span>
-                <span class="hub-inv-stats">{{ item.description ?? '' }}</span>
-                <span class="hub-inv-qty">x{{ item.quantity ?? 1 }}</span>
-              </div>
-              <div class="hub-inv-actions">
-                <button class="hub-action-btn hub-btn-equip"
-                  @click="handleHubUseConsumable(item.id)"><img src="/assets/Icons/use_action.svg" alt="" class="use-btn-icon" />Utiliser</button>
-                <button class="hub-action-btn hub-btn-sell"
-                  @click="sellAction(item.id)">
-                  Vendre <img src="/assets/Icons/gold_coin.png" alt="" class="hub-gold-icon" /> <strong class="hub-price">{{ sellValueForItem(item) }}</strong>
-                </button>
-              </div>
-            </div>
+        <section class="camp-rest rpg-well-dark" aria-label="Repos">
+          <img class="camp-rest__icon" src="/assets/Icons/firecamp.png" alt="" />
+          <div class="camp-rest__bars">
+            <RpgBar kind="hp" :value="run.player.hp" :max="stats.maxHp" show-value label="Points de vie" />
+            <RpgBar kind="mana" :value="run.player.mana" :max="stats.maxMana" show-value label="Mana" />
           </div>
-          </template>
+          <span class="camp-rest__go" v-tip="campfireCount > 0 ? 'Rend tous les PV et tout le mana' : 'Aucun feu de camp : fabriques-en dans Provisions'">
+            <RpgButton variant="green" icon="/assets/Icons/firecamp.png" :disabled="campfireCount === 0" @click="handleHubUseCampfire">
+              Se reposer ×{{ campfireCount }}
+            </RpgButton>
+          </span>
+        </section>
 
-          <!-- Sous-onglet : Pierres d'esprit -->
-          <template v-else-if="invSubTab === 'stones'">
-          <p v-if="run.player.inventory.filter(i => i.kind === 'spirit_stone').length === 0" class="hub-empty">
-            Aucune pierre d'esprit en stock. Elles se trouvent sur les boss et dans les coffres.
-          </p>
-          <div class="hub-inv-grid">
-            <div v-for="item in run.player.inventory.filter(i => i.kind === 'spirit_stone')" :key="item.id"
-              class="hub-inv-card card">
-              <img :src="itemIcon(item)" :data-rarity="item?.rarity" class="hub-inv-icon" alt="" />
-              <div class="hub-inv-info">
-                <span class="hub-inv-name" :style="{ color: RARITIES[item.rarity]?.color }">{{ item.name }}</span>
-                <span class="hub-inv-stats" :class="{ 'stone-unidentified': !item.identified }">{{ stoneDisplayAffixes(item) }}</span>
-                <span class="hub-inv-rarity" :style="{ color: RARITIES[item.rarity]?.color }">
-                  {{ RARITIES[item.rarity]?.label }}
-                </span>
-                <span v-if="!item.identified" class="rate-locked">Non sertissable : à faire identifier d'abord</span>
-              </div>
-              <div class="hub-inv-actions">
-                <button class="hub-action-btn hub-btn-forge" :disabled="!item.identified" @click="hubTab = 'forge'">Sertir en forge</button>
-                <button class="hub-action-btn hub-btn-sell"
-                  @click="sellAction(item.id)">
-                  Vendre <img src="/assets/Icons/gold_coin.png" alt="" class="hub-gold-icon" /> <strong class="hub-price">{{ sellValueForItem(item) }}</strong>
-                </button>
-              </div>
-            </div>
-          </div>
-          </template>
-        </div>
-
-        <!-- ── Tab : Forge ────────────────────────────────────── -->
-        <div v-else-if="hubTab === 'forge'" class="hub-forge-tab">
-          <!-- Sélecteur d'objet -->
-          <div class="hub-forge-selector card">
-            <h3 class="hub-section-title">Choisir un équipement</h3>
-            <div class="hub-forge-item-list">
-              <button v-for="eq in [...hubEquipmentItems, ...hubInventoryEquipment]" :key="eq.id"
-                class="hub-forge-item-btn" :class="{ selected: eq.id === forgeSelectedItemId }"
-                @click="forgeSelectedItemId = eq.id; forgeResult = null">
-                <img :src="itemIcon(eq)" :data-rarity="eq?.rarity" class="hub-forge-item-icon" alt="" />
-                <span class="hub-forge-item-label" :style="{ color: RARITIES[eq.rarity]?.color }">
-                  {{ itemDisplayName(eq) }}
-                </span>
-                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" v-tip="itemQuality(eq).label" alt="" class="item-quality-icon" />
-                <span v-if="eq._isEquipped" class="hub-equipped-tag">équipé</span>
-              </button>
-              <p v-if="hubEquipmentItems.length === 0 && hubInventoryEquipment.length === 0" class="hub-empty">
-                Aucun équipement disponible.
-              </p>
-            </div>
-          </div>
-
-          <!-- Détail forge -->
-          <div v-if="forgeSelectedItem" class="hub-forge-detail card">
-            <div class="hub-forge-item-header">
-              <img :src="itemIcon(forgeSelectedItem)" :data-rarity="forgeSelectedItem?.rarity" class="hub-forge-detail-icon" alt="" />
-              <div>
-                <div class="hub-forge-item-name" :style="{ color: RARITIES[forgeSelectedItem.rarity]?.color }">
-                  {{ itemDisplayName(forgeSelectedItem) }}
-                </div>
-                <div class="hub-forge-item-rarity" :style="{ color: RARITIES[forgeSelectedItem.rarity]?.color }">
-                  {{ RARITIES[forgeSelectedItem.rarity]?.label }}
-                </div>
-                <ItemMeta :item="forgeSelectedItem" />
-              </div>
-            </div>
-
-            <div class="hub-forge-stats">
-              <span v-if="forgeSelectedItem.attack > 0" class="hub-pill">⚔️ {{ forgeSelectedItem.attack }}</span>
-              <span v-if="forgeSelectedItem.defense > 0" class="hub-pill">🛡️ {{ forgeSelectedItem.defense }}</span>
-            </div>
-
-            <!-- Indicateur niveau +0 à +5 -->
-            <div class="hub-forge-levels">
-              <span v-for="n in 5" :key="n"
-                class="hub-forge-level-pip"
-                :class="{ filled: n <= (forgeSelectedItem.enhancementLevel ?? 0) }">+{{ n }}</span>
-            </div>
-
-            <!-- Coût amélioration -->
-            <div v-if="forgeUpgradeCost" class="hub-forge-cost-block">
-              <h4 class="hub-forge-cost-title">→ +{{ (forgeSelectedItem.enhancementLevel ?? 0) + 1 }}</h4>
-              <div class="hub-forge-cost-lines">
-                <span class="hub-forge-cost-line"
-                  :class="run.player.gold >= forgeUpgradeCost.goldCost ? 'cost-ok' : 'cost-missing'">
-                  💰 {{ forgeUpgradeCost.goldCost }} or
-                  <span class="cost-owned">({{ run.player.gold }} possédé)</span>
-                </span>
-                <span v-for="(qty, mat) in forgeUpgradeCost.materials" :key="mat" class="hub-forge-cost-line"
-                  :class="(run.player.materials[mat] ?? 0) >= qty ? 'cost-ok' : 'cost-missing'">
-                  <span class="material-icon material-icon-sm" :style="materialIconStyle(mat)"></span>
-                  {{ qty }}× {{ MATERIAL_LABELS[mat] }}
-                  <span class="cost-owned">({{ run.player.materials[mat] ?? 0 }} possédé)</span>
-                </span>
-              </div>
-              <div class="hub-forge-success-rate"
-                :class="forgeUpgradeCost.successRate >= 1 ? 'rate-sure' : forgeUpgradeCost.successRate >= 0.6 ? 'rate-good' : 'rate-risky'">
-                {{ forgeUpgradeCost.successRate >= 1 ? 'Succès garanti' : `${Math.round(forgeUpgradeCost.successRate * 100)}% de réussite` }}
-              </div>
-              <p v-if="forgeUpgradeCost.successRate < 1" class="hub-forge-fail-warn">
-                Échec → rétrogradé d'un niveau (sauf protection)
-              </p>
-              <RpgCheckbox v-if="forgeUpgradeCost.successRate < 1" v-model="forgeUseStabilityShard" class="hub-forge-shard-toggle"
-                :class="{ disabled: (run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost }"
-                :disabled="(run.player.materials.stability_shard ?? 0) < forgeStabilityShardCost">
-                <span class="material-icon material-icon-sm" :style="materialIconStyle('stability_shard')"></span>
-                Protéger contre la rétrogradation ({{ forgeStabilityShardCost }}× Éclat de stabilité, x{{ run.player.materials.stability_shard ?? 0 }} en stock)
-              </RpgCheckbox>
-              <button class="hub-forge-btn" :disabled="!forgeUpgradeCost.canAfford" @click="handleForgeUpgrade">
-                Améliorer
-              </button>
-            </div>
-            <p v-else-if="(forgeSelectedItem.enhancementLevel ?? 0) >= 5" class="hub-forge-max">
-              ✦ Amélioration maximale (+5) atteinte
-            </p>
-
-            <!-- Transcendance -->
-            <div v-if="forgeRarityUpgradeCost" class="hub-forge-cost-block hub-rarity-upgrade">
-              <h4 class="hub-forge-cost-title"
-                :style="{ color: RARITIES[forgeRarityUpgradeCost.nextRarity]?.color }">
-                ✦ Transcendance → {{ RARITIES[forgeRarityUpgradeCost.nextRarity]?.label }}
-              </h4>
-              <div class="hub-forge-cost-lines">
-                <span v-if="forgeRarityUpgradeCost.goldCost > 0" class="hub-forge-cost-line"
-                  :class="run.player.gold >= forgeRarityUpgradeCost.goldCost ? 'cost-ok' : 'cost-missing'">
-                  💰 {{ forgeRarityUpgradeCost.goldCost }} or
-                  <span class="cost-owned">({{ run.player.gold }} possédé)</span>
-                </span>
-                <span v-for="(qty, mat) in forgeRarityUpgradeCost.materials" :key="mat" class="hub-forge-cost-line"
-                  :class="(run.player.materials[mat] ?? 0) >= qty ? 'cost-ok' : 'cost-missing'">
-                  <span class="material-icon material-icon-sm" :style="materialIconStyle(mat)"></span>
-                  {{ qty }}× {{ MATERIAL_LABELS[mat] }}
-                  <span class="cost-owned">({{ run.player.materials[mat] ?? 0 }} possédé)</span>
-                </span>
-                <span v-if="Object.keys(forgeRarityUpgradeCost.materials).length === 0 && forgeRarityUpgradeCost.goldCost === 0"
-                  class="hub-forge-cost-line cost-ok">Gratuit</span>
-              </div>
-              <div class="hub-forge-success-rate"
-                :class="forgeRarityUpgradeCost.successRate >= 1 ? 'rate-sure' : forgeRarityUpgradeCost.successRate >= 0.6 ? 'rate-good' : 'rate-risky'">
-                {{ forgeRarityUpgradeCost.successRate >= 1 ? 'Succès garanti' : `${Math.round(forgeRarityUpgradeCost.successRate * 100)}% de réussite` }}
-              </div>
-              <p v-if="forgeRarityUpgradeCost.successRate < 1" class="hub-forge-fail-warn">
-                Échec → rareté conservée, matériaux perdus
-              </p>
-              <button class="hub-forge-btn hub-rarity-btn" :disabled="!forgeRarityUpgradeCost.canAfford"
-                @click="handleForgeRarityUpgrade">
-                Transcender
-              </button>
-            </div>
-
-            <!-- Emplacements de pierres d'esprit -->
-            <div v-if="forgeSocketInfo" class="hub-forge-cost-block hub-socket-block">
-              <h4 class="hub-forge-cost-title">✧ Pierres d'esprit</h4>
-              <p class="hub-forge-fail-warn">
-                Glisse une pierre sur un emplacement (ou tape la pierre puis l'emplacement sur mobile). Une pierre peut se briser à la pose — plus elle est rare, plus le risque est élevé.
-              </p>
-              <p v-if="forgeSocketInfo.sockets.length === 0" class="hub-empty-inline">
-                Aucun emplacement sur cet objet.
-              </p>
-              <div v-else class="hub-socket-list">
-                <div v-for="(socket, idx) in forgeSocketInfo.sockets" :key="idx" class="hub-socket-slot"
-                  :class="{ 'drop-armed': !socket && armedStoneId }"
-                  @dragover.prevent
-                  @drop="handleSocketDrop(idx, $event, Boolean(socket))"
-                  @click="!socket && handleSocketTap(idx)">
-                  <template v-if="socket">
-                    <span class="hub-socket-icon-wrap" :style="{ borderColor: RARITIES[socket.rarity]?.color }">
-                      <img src="/assets/Icons/spirit_stone.svg" :data-rarity="socket.rarity" class="hub-socket-icon" alt="" />
-                    </span>
-                    <span class="hub-socket-label" :style="{ color: RARITIES[socket.rarity]?.color }">{{ socket.name }}</span>
-                    <span class="hub-socket-desc">{{ (socket.affixes ?? []).join(', ') }}</span>
-                    <button class="hub-action-btn hub-btn-sell" @click.stop="handleRemoveSpiritStone(idx)">Retirer</button>
-                  </template>
-                  <template v-else>
-                    <span class="hub-socket-empty">Emplacement vide — glisser/taper une pierre ici</span>
-                  </template>
-                </div>
-              </div>
-              <button class="hub-forge-btn hub-forge-btn-icon" :disabled="!forgeSocketInfo.canAddSocket" @click="handleAddSocket">
-                Créer une châsse vide (1
-                <img src="/assets/Icons/spirit_chisel.svg" alt="Ciseau des esprits" class="hub-forge-btn-inline-icon" />
-                x{{ forgeSocketInfo.chiselStock }} en stock, plafond {{ forgeSocketInfo.cap }})
-              </button>
-
-              <div class="hub-stone-tray">
-                <h5 class="hub-stone-tray-title">Tes pierres d'esprit</h5>
-                <p v-if="forgeSocketInfo.availableStones.length === 0" class="hub-empty-inline">
-                  Aucune pierre en stock.
-                </p>
-                <div v-else class="hub-stone-tray-list">
-                  <div v-for="stone in forgeSocketInfo.availableStones" :key="stone.id" class="hub-stone-card"
-                    :class="{ armed: armedStoneId === stone.id, 'stone-locked': !stone.identified }"
-                    :draggable="stone.identified ? 'true' : 'false'"
-                    @dragstart="handleStoneDragStart(stone.id, $event)"
-                    @dragend="armedStoneId = null"
-                    @click="handleStoneTap(stone.id)">
-                    <img src="/assets/Icons/spirit_stone.svg" :data-rarity="stone.rarity" class="hub-stone-card-icon" alt="" />
-                    <div class="hub-stone-card-info">
-                      <span class="hub-stone-card-name" :style="{ color: RARITIES[stone.rarity]?.color }">{{ stone.name }}</span>
-                      <span class="hub-stone-card-affixes" :class="{ 'stone-unidentified': !stone.identified }">{{ stoneDisplayAffixes(stone) }}</span>
-                      <span v-if="!stone.identified" class="hub-stone-card-rate rate-locked">Non sertissable : à faire identifier d'abord</span>
-                      <span v-else class="hub-stone-card-rate"
-                        :class="stone.successRate >= 0.8 ? 'rate-good' : stone.successRate >= 0.5 ? 'rate-mid' : 'rate-risky'">
-                        {{ Math.round(stone.successRate * 100) }}% de réussite au sertissage
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Résultat -->
-            <Transition name="forge-result">
-              <div v-if="forgeResult" class="hub-forge-result"
-                :class="forgeResult.success ? 'forge-success' : (forgeResult.ok ? 'forge-fail' : 'forge-error')">
-                <span v-if="!forgeResult.ok">{{ forgeResult.reason }}</span>
-                <template v-else-if="forgeResult.success">
-                  <span>✓ Succès !</span>
-                  <span v-if="forgeResult.newRarity" class="forge-result-sub">
-                    → +0 · {{ RARITIES[forgeResult.newRarity]?.label }}
-                    <template v-if="forgeResult.affixes?.length">
-                      <br/><span v-for="a in forgeResult.affixes" :key="a" class="forge-result-affix">{{ a }}</span>
-                    </template>
-                  </span>
-                </template>
-                <span v-else-if="forgeResult.protectedByShard">✗ Échec — protégé par un Éclat de stabilité (pas de rétrogradation)</span>
-                <span v-else-if="forgeResult.newRarity !== undefined">✗ Transcendance échouée — rareté conservée</span>
-                <span v-else>✗ Échec — rétrogradé</span>
-              </div>
-            </Transition>
-          </div>
-          <div v-else class="hub-forge-placeholder card">
-            Sélectionne un équipement dans la liste pour le forger.
-          </div>
-        </div>
-
-        <!-- ── Tab : Transcendance ───────────────────────────── -->
-        <div v-else-if="hubTab === 'transcendance'" class="hub-transcendance-tab">
-          <p class="hub-craft-intro">Élevez la rareté d'un équipement +5. Gratuit — sauf vers le rang Mythique (requiert un Cœur brumeux).</p>
-
-          <p v-if="transcendableItems.length === 0" class="hub-empty">
-            Aucun équipement au niveau +5. Améliorez vos objets à la Forge d'abord.
-          </p>
-
-          <div v-else class="hub-transcendance-list">
-            <div v-for="item in transcendableItems" :key="item.id" class="hub-transcendance-card card">
-              <div class="hub-transcendance-header">
-                <img :src="itemIcon(item)" :data-rarity="item?.rarity" alt="" class="hub-transcendance-icon" />
-                <div class="hub-transcendance-info">
-                  <span class="hub-transcendance-name" :style="{ color: RARITIES[item.rarity]?.color }">
-                    {{ itemDisplayName(item) }}
-                  </span>
-                  <span class="hub-transcendance-rarity">
-                    <span :style="{ color: RARITIES[item.rarity]?.color }">{{ RARITIES[item.rarity]?.label }}</span>
-                    →
-                    <span :style="{ color: RARITIES[nextRarityFor(item)]?.color }">{{ RARITIES[nextRarityFor(item)]?.label }}</span>
-                  </span>
-                  <span v-if="item._isEquipped" class="hub-equipped-tag">équipé</span>
-                </div>
-              </div>
-
-              <!-- Coût -->
-              <div class="hub-transcendance-cost">
-                <template v-if="nextRarityFor(item) === 'mythic'">
-                  <span class="hub-craft-cost-pill"
-                    :class="(run.player.materials.misty_heart ?? 0) >= 1 ? 'cost-ok' : 'cost-missing'">
-                    <span class="material-icon material-icon-sm" :style="materialIconStyle('misty_heart')"></span>
-                    1× Cœur brumeux
-                    <small>({{ run.player.materials.misty_heart ?? 0 }} possédé)</small>
-                  </span>
-                </template>
-              </div>
-
-              <button class="hub-craft-btn"
-                :disabled="!canTranscendItem(item)"
-                @click="handleTranscendItem(item.id)">
-                ✦ Transcender
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <!-- ── Tab : Craft (camp) ────────────────────────────── -->
-        <div v-else-if="hubTab === 'craft'" class="hub-craft-tab">
-          <p class="hub-craft-intro">Fabriquez des consommables et objets utilitaires au camp.</p>
-          <div class="hub-craft-list">
-            <div v-for="recipe in RECIPES.filter(r => r.category === 'camp')" :key="recipe.id"
-              class="hub-craft-card card">
-              <div class="hub-craft-header">
-                <img :src="recipe.result.icon || '/assets/Icons/potion.png'" alt="" class="hub-craft-icon" :class="{ 'icon-wide': (recipe.result.icon || '').includes('anneau.png') }" />
-                <div>
-                  <span class="hub-craft-name">{{ recipe.name }}</span>
-                  <span class="hub-craft-desc">{{ recipe.description }}</span>
-                </div>
-              </div>
-              <div class="hub-craft-costs">
-                <span v-for="(qty, mat) in recipe.materials" :key="mat"
-                  class="hub-craft-cost-pill"
-                  :class="(run.player.materials[mat] ?? 0) >= qty ? 'cost-ok' : 'cost-missing'">
-                  <span class="material-icon material-icon-sm" :style="materialIconStyle(mat)"></span>
-                  {{ qty }}× {{ MATERIAL_LABELS[mat] }}
-                  <small>({{ run.player.materials[mat] ?? 0 }})</small>
-                </span>
-              </div>
-              <button class="hub-craft-btn"
-                :disabled="!canCraftRecipe(recipe)"
-                @click="handleHubCraft(recipe.id)">
-                Fabriquer <template v-if="recipe.result.quantity > 1">×{{ recipe.result.quantity }}</template>
-              </button>
-            </div>
-          </div>
-        </div>
+        <section class="camp-mats rpg-well-dark" aria-label="Matériaux">
+          <span v-for="entry in hubMaterialsView" :key="entry.material" class="rpg-cost camp-mat" v-tip="entry.label">
+            <i class="rpg-mat" :style="entry.style"></i><b>{{ entry.quantity }}</b>
+          </span>
+          <p v-if="!hubMaterialsView.length" class="camp-empty">Aucun matériau.</p>
+        </section>
       </div>
-    </section>
+
+      <InventoryPanel
+        v-else-if="hubTab === 'inventory'"
+        embedded
+        :groups="inventoryGroupViews"
+        :active-group-id="inventoryActiveGroup?.id ?? ''"
+        :equipped="inventoryEquippedView"
+        :selected-id="inventorySelectedId"
+        :detail="inventoryDetailView"
+        :total="run.player.inventory.length"
+        @tab="selectInventoryTab"
+        @select="selectInventoryItem"
+        @seen="markInventoryItemSeen"
+        @equip="equipAction"
+        @unequip="unequipAction"
+        @use="consumeItem"
+        @recycle="recycleAction"
+        @sell="sellAction"
+        @sell-all="sellAllFromActiveCategory"
+      />
+
+      <div v-else-if="hubTab === 'forge'" class="camp-forge">
+        <div class="camp-modes" role="group" aria-label="Travail de forge">
+          <button type="button" class="rpg-tab" :class="{ 'is-active': forgeMode === 'upgrade' }" :aria-pressed="forgeMode === 'upgrade'"
+            aria-label="Améliorer" v-tip="'Améliorer et transcender'" @click="forgeMode = 'upgrade'">
+            <img :src="GLYPHS.hammer" alt="" />
+          </button>
+          <button type="button" class="rpg-tab" :class="{ 'is-active': forgeMode === 'socket' }" :aria-pressed="forgeMode === 'socket'"
+            aria-label="Sertir" v-tip="'Sertir des pierres d’esprit'" @click="forgeMode = 'socket'">
+            <img src="/assets/Icons/spirit_stone.svg" alt="" />
+          </button>
+          <strong class="camp-modes__title">{{ forgeMode === 'upgrade' ? 'Enclume' : 'Sertissage' }}</strong>
+        </div>
+        <ForgeBench
+          v-if="forgeMode === 'upgrade'"
+          v-model:use-shard="forgeUseStabilityShard"
+          :items="benchItemsView"
+          :selected-id="forgeSelectedItemId"
+          :detail="forgeDetailView"
+          :level="forgeSelectedItem?.enhancementLevel ?? 0"
+          :upgrade="forgeUpgradeView"
+          :ascend="forgeAscendView"
+          :result="forgeResultView"
+          @select="forgeSelectedItemId = $event; forgeResult = null"
+          @upgrade="handleForgeUpgrade"
+          @ascend="handleForgeRarityUpgrade"
+        />
+        <SocketBench
+          v-else
+          :items="benchItemsView"
+          :selected-id="forgeSelectedItemId"
+          :sockets="benchSocketsView"
+          :stones="benchStonesView"
+          :armed-id="armedStoneId"
+          :add-socket="benchAddSocketView"
+          @select="forgeSelectedItemId = $event"
+          @arm="handleStoneTap"
+          @insert="handleSocketTap"
+          @remove="handleRemoveSpiritStone"
+          @add-socket="handleAddSocket"
+        />
+      </div>
+
+      <RecipePicker v-else :recipes="campRecipesView" :min-slots="8" @craft="handleHubCraft" />
+    </HubScreen>
 
     <section v-else class="game-screen gs" :class="{ 'gs--side-open': sideSheetOpen }">
       <div v-if="questPanelOpen || sideSheetOpen" class="gs-veil" @click="questPanelOpen = false; sideSheetOpen = false"></div>
       <aside class="quest-panel" :class="{ open: questPanelOpen }">
-        <button type="button" class="rpg-modal__close quest-panel-close" aria-label="Fermer" @click="questPanelOpen = false"></button>
-        <h2 class="quest-panel-title">Quêtes</h2>
-        <div class="quest-panel-section">
-          <h3>En cours</h3>
-          <p v-if="activeQuestsList.length === 0" class="quest-panel-empty">Aucune quête active.</p>
-          <div v-for="quest in activeQuestsList" :key="quest.id" class="quest-panel-entry"
-            :class="{ 'quest-panel-ready': quest.isComplete }">
-            <h4>{{ quest.name }}</h4>
-            <p>{{ quest.description }}</p>
-            <p class="quest-panel-progress">
-              {{ quest.progress.current }} / {{ quest.progress.target }}
-              <span v-if="quest.isComplete"> — Prête à rendre !</span>
-            </p>
-            <button v-if="quest.isComplete" type="button" class="quest-panel-claim" @click="turnInQuestAction(quest.id)">
-              Terminer la quête et récupérer la récompense
-            </button>
-          </div>
-        </div>
-        <div class="quest-panel-section">
-          <h3>Terminées</h3>
-          <p v-if="completedQuestsList.length === 0" class="quest-panel-empty">Aucune quête terminée.</p>
-          <div v-for="quest in completedQuestsList" :key="quest.id" class="quest-panel-entry quest-panel-done">
-            <h4>{{ quest.name }}</h4>
-          </div>
-        </div>
+        <QuestJournal :active="journalActiveView" :done="journalDoneView" @turn-in="turnInQuestAction" @close="questPanelOpen = false" />
       </aside>
 
       <GameHud
@@ -5899,7 +5807,7 @@ onBeforeUnmount(() => {
       </GameHud>
 
       <Transition name="location-toast">
-        <div v-if="locationToast" class="location-toast" aria-live="polite">
+        <div v-if="locationToast && !activeCombatView" class="location-toast" aria-live="polite">
           <span class="location-toast-label">Vous êtes en</span>
           <strong class="location-toast-name">{{ locationToast }}</strong>
         </div>
@@ -5943,11 +5851,11 @@ onBeforeUnmount(() => {
                 v-tip="primaryInteraction ? `${primaryInteraction.label} (E)` : 'Rien à portée'"
                 type="button"
                 class="rpg-ibtn rpg-ibtn--lg gs-action"
-                :class="{ 'is-ready': primaryInteraction }"
+                :class="{ 'is-ready': primaryInteraction && !primaryInteraction.done, 'is-spent': primaryInteraction?.done }"
                 :disabled="!primaryInteraction"
                 @click="triggerPrimaryInteraction"
               >
-                <img class="rpg-ibtn__icon" :src="primaryInteraction?.icon ?? '/assets/Icons/use_action.svg'" alt="" />
+                <img class="rpg-ibtn__icon" :src="trimmedIcon(primaryInteraction?.icon ?? '/assets/Icons/use_action.svg')" alt="" />
               </button>
             </div>
           </div>
@@ -6024,6 +5932,11 @@ onBeforeUnmount(() => {
             </ul>
           </section>
 
+          <section class="gs-menu__audio" aria-label="Son">
+            <RpgCheckbox v-model="audioPrefs.sfx">Bruitages</RpgCheckbox>
+            <RpgCheckbox v-model="audioPrefs.music">Musique</RpgCheckbox>
+          </section>
+
           <ul class="gs-legend" aria-label="Portails">
             <li><i class="gs-portal gs-portal--exit"></i>Nouvelle zone</li>
             <li><i class="gs-portal gs-portal--secret"></i>Salle secrète</li>
@@ -6060,314 +5973,86 @@ onBeforeUnmount(() => {
 
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
         <div v-if="combatIntroActive && run.combat" class="combat-intro-overlay" @click="closeCombatIntro">
-          <article class="combat-intro-modal">
-            <p class="combat-intro-text">Un <strong>{{ run.combat.enemyName }}</strong> apparaît !</p>
+          <article class="combat-intro-modal" :class="{ 'is-boss': run.combat.enemyIsBoss }">
+            <p class="combat-intro-kicker">{{ run.combat.enemyIsBoss ? 'Un boss approche' : 'Un ennemi approche' }}</p>
             <div class="combat-intro-sprite-box">
               <img class="combat-intro-sprite-img" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')"
                 alt="" :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
             </div>
-            <p class="combat-intro-skip">Cliquer ou attendre pour continuer</p>
+            <h2 class="combat-intro-name">{{ run.combat.enemyName }}</h2>
           </article>
         </div>
-        <article v-show="!combatIntroActive" class="combat-modal"
-          :class="{ 'combat-modal-outro': Boolean(combatOutro), 'turn-player': run.combat?.actor === 'player', 'turn-enemy': run.combat?.actor === 'enemy' }">
-          <header class="combat-modal-head">
-            <div class="combat-head-main">
-              <h2>
-                {{ activeCombatView.enemyName }}
-                <span v-if="activeCombatView.enemyIsBoss">(BOSS)</span>
-              </h2>
-              <p class="combat-subline">
-                <span class="turn-pill" :class="{ enemy: run.combat?.actor === 'enemy' }">{{ combatTurnLabel }}</span>
-              </p>
-              <p v-if="run.combat?.enemyCharge" class="boss-charge-warning">
-                ⚠ {{ run.combat.enemyCharge.text }} Attaque puissante au prochain tour !
-              </p>
-              <div v-if="run.metadata?.isTutorial && run.combat" class="tuto-tip-bubble tuto-tip-turn">
-                <strong>{{ run.combat.actor === 'player' ? '🔵 Ton tour' : '🔴 Tour ennemi' }}</strong>
-                {{ run.combat.actor === 'player'
-                  ? (activeCombatView.playerAp <= 0 ? ' — Plus de PA ! Clique sur Fin du tour.' : ' — Utilise tes PA pour attaquer ou lancer une compétence, puis clique Fin du tour.')
-                  : ' — L\'ennemi agit automatiquement. Attends qu\'il passe la main.' }}
+        <CombatScreen
+          v-show="!combatIntroActive"
+          :actor="activeCombatView.actor ?? 'player'"
+          :turn-label="combatTurnLabel"
+          :outro="run.combat ? '' : (combatOutro?.result ?? '')"
+          :warning="combatWarning"
+          :hint="combatHint"
+          :live="Boolean(run.combat)"
+          :can-act="run.combat?.actor === 'player'"
+          :player="combatPlayerView"
+          :enemy="combatEnemyView"
+          :attack="combatAttackView"
+          :skills="combatSkillsView"
+          :flee="{ rate: fleeRate, apCost: 2 }"
+          :emphasize-end="shouldEmphasizeEndTurn"
+          :item-groups="combatItemGroupsView"
+          :dialogue="combatDialogueView"
+          :log="combatLogView"
+          :highlight="tutorialHighlight ?? ''"
+          :scene-style="combatSceneStyle"
+          @attack="useNormalAttack"
+          @skill="useSkillAction"
+          @end-turn="endTurnAction"
+          @flee="attemptFleeAction"
+          @use-item="consumeItem"
+          @item-seen="markInventoryItemSeen"
+          @skip-dialogue="skipCombatDialogue"
+        >
+          <template #fx>
+            <div v-if="combatProjectile.active" :key="`projectile-${combatProjectile.tick}`" class="battle-projectile" :class="`from-${combatProjectile.from}`"></div>
+            <div v-if="combatImpact.active" :key="`impact-${combatImpact.tick}`" class="battle-impact" :class="`on-${combatImpact.side}`"></div>
+          </template>
+          <template #player>
+            <div class="battle-actor player" :data-state="combatPlayerState">
+              <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('player'), battleSpriteTransformStyle('player')]">
+                <img class="battle-sprite-strip" :src="combatSpriteMeta.player.src || playerPortrait" alt="" :style="battleSpriteStripStyle('player')" />
+              </div>
+              <div class="battle-popups">
+                <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
               </div>
             </div>
-          </header>
-
-          <div class="combat-modal-body">
-            <section class="combat-actions-panel" :data-mobile-panel="combatMobilePanel ?? 'menu'">
-              <template v-if="run.combat">
-
-                <!-- MENU PRINCIPAL MOBILE -->
-                <div class="combat-mobile-menu">
-                  <button class="mobile-menu-btn mobile-menu-skills" data-tuto="actions" :class="{ 'tuto-highlight': tutorialHighlight === 'actions' }" @click="combatMobilePanel = 'skills'">
-                    <img src="/assets/Icons/skills.png" alt="" />
-                    <span>Compétences</span>
-                  </button>
-                  <button class="mobile-menu-btn mobile-menu-inventory" @click="combatMobilePanel = 'inventory'">
-                    <img src="/assets/Icons/potion.png" alt="" />
-                    <span>Inventaire</span>
-                  </button>
-                  <button class="mobile-menu-btn mobile-menu-endturn" data-tuto="endturn" :class="{ 'end-turn-btn': shouldEmphasizeEndTurn, 'tuto-highlight': tutorialHighlight === 'endturn' }" :disabled="run.combat.actor !== 'player'" @click.prevent="endTurnAction">
-                    <span>Fin du tour</span>
-                  </button>
-                  <button class="mobile-menu-btn mobile-menu-flee" :disabled="run.combat.actor !== 'player'" @click="attemptFleeAction">
-                    <span>Fuir <span class="ic-ap" v-tip="'Points d’action'"></span>2 ({{ fleeRate }}%)</span>
-                  </button>
-                </div>
-
-                <!-- BOUTON RETOUR MOBILE -->
-                <button class="combat-mobile-back" @click="combatMobilePanel = null">←</button>
-
-                <!-- COMPÉTENCES -->
-                <div class="combat-skills-block" data-tuto="actions" :class="{ 'tuto-highlight': tutorialHighlight === 'actions' }">
-                  <h3 class="panel-title">
-                    <img src="/assets/Icons/skills.png" alt="" />
-                    Competences
-                  </h3>
-                  <div class="skills-grid">
-                    <button v-for="(skill, index) in unlockedPlayerSkills" :key="skill.id"
-                      :disabled="!skillReady(skill)" v-tip="skill.description" @click="useSkillAction(skill.id)">
-                      <span class="skill-btn-name">{{ index + 1 }}. {{ skill.name }}</span>
-                      <span class="skill-btn-cost">
-                        <span class="skill-cost-pill"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
-                        <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                        <span v-if="skill.cooldown > 0" class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }}</span>
-                      </span>
-                      <span v-if="(run.combat.playerCooldowns[skill.id] ?? 0) > 0" class="skill-btn-cd">
-                        <img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ run.combat.playerCooldowns[skill.id] }}
-                      </span>
-                      <span v-else-if="skill.cooldown > 0" class="skill-btn-cd skill-btn-cd-ready">Prêt</span>
-                      <small>
-                        {{ skill.description }}
-                        <span class="skill-cost-inline">
-                          <span class="skill-cost-pill"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
-                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                          <span class="skill-cost-pill"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }}</span>
-                        </span>
-                      </small>
-                    </button>
-                  </div>
-                  <button class="skills-panel-end-turn" data-tuto="endturn" :class="{ 'end-turn-btn': shouldEmphasizeEndTurn, 'tuto-highlight': tutorialHighlight === 'endturn' }"
-                    :disabled="run.combat.actor !== 'player'" @click.prevent="endTurnAction">
-                    Fin du tour
-                  </button>
-                </div>
-
-                <!-- ACTIONS + INVENTAIRE -->
-                <div class="combat-command-block">
-                  <div class="combat-actions-sub">
-                    <h3 class="panel-title">
-                      <img src="/assets/Icons/sword.png" alt="" />
-                      Actions
-                    </h3>
-                    <div class="combat-actions-row">
-                      <button :disabled="!normalAttackReady()" @click="useNormalAttack">
-                        Attaque <span class="ic-ap" v-tip="'Points d’action'"></span>2<kbd></kbd>
-                      </button>
-                      <div class="combat-endturn-flee-row">
-                        <button data-tuto="endturn" :class="{ 'end-turn-btn': shouldEmphasizeEndTurn, 'tuto-highlight': tutorialHighlight === 'endturn' }"
-                          :disabled="run.combat.actor !== 'player'" type="button" @click.prevent="endTurnAction">
-                          Fin du tour
-                        </button>
-                        <button class="combat-flee-desktop" :disabled="run.combat.actor !== 'player'" @click="attemptFleeAction">Fuir <span class="ic-ap" v-tip="'Points d’action'"></span>2 ({{ fleeRate }}%)</button>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div class="combat-inventory-sub">
-                    <h3 class="panel-title">
-                      <img src="/assets/Icons/potion.png" alt="" />
-                      Inventaire combat
-                    </h3>
-                    <div class="consumable-tabs">
-                      <button v-for="group in combatConsumableGroups" :key="`combat-consumable-tab-${group.id}`"
-                        class="consumable-tab" :class="{ active: combatActiveConsumableGroup?.id === group.id }"
-                        @click="selectCombatConsumableTab(group.id)">
-                        <img :src="group.icon" alt="" />
-                        <span>{{ group.label }}</span>
-                        <small>{{ group.items.length }}</small>
-                      </button>
-                    </div>
-                    <div class="potions-grid">
-                      <button v-for="item in combatActiveConsumableGroup?.items ?? []" :key="item.id"
-                        class="potions-grid-btn" :disabled="!canUseConsumable(item)"
-                        v-tip="consumableDisableReason(item)" @click="consumeItem(item.id)"
-                        @mouseenter="markInventoryItemSeen(item.id)">
-                        <img :data-rarity="(item)?.rarity" class="potions-grid-icon" :src="itemIcon(item)" alt="" />
-                        <span class="potions-grid-body">
-                          <span class="potions-grid-name" :style="{ color: rarityColor(item.rarity) }">{{ item.name }} x{{
-                            item.quantity }}</span>
-                          <span class="consumable-effect">{{ consumableDescription(item.effect, item) }}</span>
-                        </span>
-                        <span class="potions-grid-cost"><span class="ic-ap" v-tip="'Points d’action'"></span>2</span>
-                      </button>
-                      <p v-if="!(combatActiveConsumableGroup?.items.length ?? 0)">Aucun objet dans cet onglet.</p>
-                    </div>
-                  </div>
-                </div>
-
-              </template>
-              <template v-else>
-                <h3>Resolution</h3>
-                <p v-if="combatOutro?.result === 'victory'">Victoire: recompenses en cours de distribution.</p>
-                <p v-else>Defaite: repli en cours.</p>
-              </template>
-            </section>
-
-            <button v-if="run.combat" class="combat-attack-standalone"
-              :disabled="!normalAttackReady()" @click="useNormalAttack">
-              <img src="/assets/Icons/sword.png" alt="" />
-              <span>Attaque <span class="ic-ap" v-tip="'Points d’action'"></span>2</span>
-            </button>
-
-            <section class="combat-scene-panel">
-              <div class="battle-stage" :style="combatSceneStyle">
-                <div class="battle-scene-topline">
-                  <span>{{ combatTurnLabel }}</span>
-                </div>
-
-                <!-- <div v-if="combatOutro" class="battle-outro-tag" :class="combatOutro.result">
-                  {{ combatOutro.result === 'victory' ? 'Victoire' : 'Defaite' }}
-                </div> -->
-
-                <div v-if="combatProjectile.active" :key="`projectile-${combatProjectile.tick}`"
-                  class="battle-projectile"
-                  :class="`from-${combatProjectile.from}`"></div>
-                <div v-if="combatImpact.active" :key="`impact-${combatImpact.tick}`" class="battle-impact"
-                  :class="`on-${combatImpact.side}`"></div>
-
-                <div class="battle-unit player" :class="{ active: run.combat?.actor === 'player' }">
-                  <div class="battle-unit-hud">
-                    <strong>{{ run.player.name }}</strong>
-                    <p class="battle-hud-meta">
-                      <span class="battle-meta-stat"><img src="/assets/Icons/heart.png" alt="PV" />{{ run.player.hp }}/{{ stats.maxHp }}</span>
-                      <span class="battle-meta-stat"><img src="/assets/Icons/mana_drop.svg" alt="Mana" />{{ run.player.mana }}/{{ stats.maxMana }}</span>
-                    </p>
-                    <div class="battle-bars">
-                      <div class="battle-bar hp">
-                        <span :style="{ width: `${combatPlayerHpPercent}%` }"></span>
-                      </div>
-                      <div class="battle-bar mana">
-                        <span :style="{ width: `${combatPlayerManaPercent}%` }"></span>
-                      </div>
-                    </div>
-                    <div class="ap-panel" data-tuto="player-ap" :class="{ 'tuto-highlight': tutorialHighlight === 'player-ap' }">
-                      <div class="ap-pips">
-                        <span v-for="n in stats.ap" :key="n" class="ap-pip" :class="{ on: n <= activeCombatView.playerAp }"></span>
-                      </div>
-                    </div>
-                    <div class="battle-effect-pills">
-                      <span v-for="pill in playerEffectPills" :key="pill.id" class="battle-effect-pill" :class="pill.cls">
-                        {{ pill.label }}<small v-if="pill.turns > 0"> {{ pill.turns }}</small>
-                      </span>
-                    </div>
-                  </div>
-
-                  <div class="battle-actor player" :data-state="combatPlayerState">
-                    <div class="battle-sprite-frame"
-                      :style="[battleSpriteViewportStyle('player'), battleSpriteTransformStyle('player')]">
-                      <img class="battle-sprite-strip" :src="combatSpriteMeta.player.src || playerPortrait"
-                        alt="sprite joueur" :style="battleSpriteStripStyle('player')" />
-                    </div>
-                    <div class="battle-popups">
-                      <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup"
-                        :class="popup.kind">
-                        {{ popup.label }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="battle-unit enemy" :class="{ active: run.combat?.actor === 'enemy' }">
-                  <div class="battle-unit-hud">
-                    <strong>
-                      {{ activeCombatView.enemyName }}
-                      <span v-if="activeCombatView.enemyIsBoss">(BOSS)</span>
-                    </strong>
-                    <p class="battle-hud-meta">
-                      <span class="battle-meta-stat"><img src="/assets/Icons/heart.png" alt="PV" />{{ activeCombatView.enemyHp }}/{{ activeCombatView.enemyStats.maxHp }}</span>
-                      <span v-if="combatEnemyHasMana" class="battle-meta-stat"><img src="/assets/Icons/mana_drop.svg" alt="Mana" />{{ activeCombatView.enemyMana }}/{{ activeCombatView.enemyStats.maxMana }}</span>
-                    </p>
-                    <div class="battle-bars">
-                      <div class="battle-bar hp">
-                        <span :style="{ width: `${combatEnemyHpPercent}%` }"></span>
-                      </div>
-                      <div v-if="combatEnemyHasMana" class="battle-bar mana">
-                        <span :style="{ width: `${combatEnemyManaPercent}%` }"></span>
-                      </div>
-                    </div>
-                    <div class="ap-panel enemy" data-tuto="enemy-ap" :class="{ 'tuto-highlight': tutorialHighlight === 'enemy-ap' }">
-                      <div class="ap-pips">
-                        <span v-for="n in activeCombatView.enemyStats.ap" :key="n" class="ap-pip" :class="{ on: n <= activeCombatView.enemyAp }"></span>
-                      </div>
-                    </div>
-                    <div class="battle-effect-pills">
-                      <span v-for="pill in enemyEffectPills" :key="pill.id" class="battle-effect-pill" :class="pill.cls">
-                        {{ pill.label }}<small v-if="pill.turns > 0"> {{ pill.turns }}</small>
-                      </span>
-                    </div>
-                  </div>
-
-                  <div class="battle-actor enemy" :data-state="combatEnemyState">
-                    <div class="battle-sprite-frame"
-                      :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
-                      <img class="battle-sprite-strip"
-                        :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt="sprite ennemi"
-                        :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
-                    </div>
-                    <div class="battle-popups">
-                      <span v-for="popup in combatPopups.enemy" :key="popup.id" class="battle-popup"
-                        :class="popup.kind">
-                        {{ popup.label }}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+          </template>
+          <template #enemy>
+            <div class="battle-actor enemy" :data-state="combatEnemyState">
+              <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
+                <img class="battle-sprite-strip" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt=""
+                  :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
               </div>
-            </section>
-
-            <section class="combat-dialogue-panel" @click="skipCombatDialogue">
-              <div class="combat-dialogue-inner">
-                <div v-if="combatDialogueHistory.length" class="dialogue-history">
-                  <p v-for="(entry, i) in combatDialogueHistory" :key="i"
-                    class="dialogue-line dialogue-old" :class="combatLogClasses(entry)">
-                    {{ entry }}
-                  </p>
-                </div>
-                <p v-if="combatDialogueCurrent" class="dialogue-line dialogue-live"
-                  :class="combatLogClasses(combatDialogueCurrent)">
-                  {{ combatDialogueCurrent }}<span v-if="combatDialogueTyping" class="dialogue-cursor">▋</span>
-                </p>
-                <p v-else class="dialogue-waiting">...</p>
+              <div class="battle-popups">
+                <span v-for="popup in combatPopups.enemy" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
               </div>
-            </section>
-
-            <section class="combat-log-panel">
-              <div class="combat-log-inner">
-                <h3>Journal du combat</h3>
-                <ul>
-                  <li v-for="(entry, index) in combatLogEntries" :key="`combat-${index}-${entry}`"
-                    :class="combatLogClasses(entry)">
-                    {{ entry }}
-                  </li>
-                </ul>
-              </div>
-            </section>
-          </div>
-        </article>
+            </div>
+          </template>
+        </CombatScreen>
       </div>
 
       <div v-if="harvestResultModal" class="overlay-meta" @click="harvestResultModal = null">
-        <article class="harvest-result-modal" @click.stop>
-          <h3>Récolte : {{ harvestResultModal.resourceName }}</h3>
-          <ul v-if="harvestResultModal.gained.length" class="harvest-material-list">
-            <li v-for="entry in harvestResultModal.gained" :key="entry.material" class="material-row">
-              <span class="material-icon" :style="materialIconStyle(entry.material)"></span>
-              <span class="material-label">{{ MATERIAL_LABELS[entry.material] ?? entry.material }}</span>
-              <span class="material-qty">+{{ entry.quantity }}</span>
-            </li>
-          </ul>
-          <p v-else class="harvest-result-empty">Rien de notable.</p>
-          <button type="button" class="harvest-result-close" @click="harvestResultModal = null">OK</button>
+        <article class="meta-modal rpg-win harvest-modal" @click.stop>
+          <WinFrame title="Récolte" :sub="harvestResultModal.resourceName" icon="/assets/Icons/use_action.svg" center @close="harvestResultModal = null">
+            <div v-if="harvestResultModal.gained.length" class="rpg-gains">
+              <span v-for="entry in harvestResultModal.gained" :key="entry.material" class="rpg-gain">
+                <i class="rpg-mat" :style="materialIconStyle(entry.material)"></i>
+                {{ MATERIAL_LABELS[entry.material] ?? entry.material }}
+                <strong>+{{ entry.quantity }}</strong>
+              </span>
+            </div>
+            <p v-else>Rien de notable.</p>
+            <template #actions>
+              <RpgButton variant="gold" @click="harvestResultModal = null">Continuer</RpgButton>
+            </template>
+          </WinFrame>
         </article>
       </div>
 
@@ -6395,117 +6080,36 @@ onBeforeUnmount(() => {
       </div>
 
       <div v-if="characteristicsModalOpen && run" class="overlay-meta" @click="characteristicsModalOpen = false">
-        <article class="meta-modal characteristics-modal" @click.stop>
-          <header class="inventory-modal-head">
-            <h2>
-              <img src="/assets/Icons/armor.png" alt="" />
-              Caracteristiques
-            </h2>
-          </header>
-          <div class="characteristics-hero">
-            <div class="animated-avatar characteristics-avatar">
-              <img class="animated-avatar-strip" :src="playerIdleSprite" alt="joueur"
-                :style="animatedSpriteStripStyle(playerIdleSprite, 4, 1)" />
-            </div>
-            <div>
-              <strong>{{ run.player.name }}</strong>
-              <p>{{ currentClass?.name }} - Niveau {{ run.player.level }}</p>
-            </div>
-          </div>
-          <div class="characteristics-grid">
-            <div v-for="entry in characterStatRows" :key="`characteristics-${entry.id}`" class="char-item">
-              <span>{{ entry.label }}</span>
-              <strong>{{ entry.value }}</strong>
-            </div>
-          </div>
-          <button class="secondary modal-close-btn" @click="characteristicsModalOpen = false">Fermer</button>
+        <article class="meta-modal rpg-win characteristics-modal" @click.stop>
+          <CharacterSheet
+            :name="run.player.name"
+            :class-name="currentClass?.name"
+            :level="run.player.level"
+            :xp="run.player.xp"
+            :next-xp="run.player.nextXp"
+            :stats="characterStatView"
+            :equipped="inventoryEquippedView"
+            @close="characteristicsModalOpen = false"
+          >
+            <template #avatar>
+              <div class="animated-avatar" :style="avatarFitStyle(playerIdleSprite)">
+                <img class="animated-avatar-strip" :src="playerIdleSprite" alt=""
+                  :style="animatedSpriteStripStyle(playerIdleSprite, 4, 1)" />
+              </div>
+            </template>
+          </CharacterSheet>
         </article>
       </div>
 
-      <div v-if="lootModal" class="overlay-meta" @click="closeLootModal">
+      <div v-if="lootView" class="overlay-meta" @click="closeLootModal">
         <article class="meta-modal loot-modal" @click.stop>
-          <header class="loot-modal-header">
-            <h2 class="loot-modal-title">
-              <img src="/assets/Icons/backpack.png" alt="" class="loot-modal-title-icon" />
-              Butin récupéré
-            </h2>
-            <p class="loot-modal-source">{{ lootModal.enemyName }}</p>
-          </header>
-          <Transition name="forge-result">
-            <p v-if="lootModal.banner" class="loot-modal-banner">{{ lootModal.banner }}</p>
-          </Transition>
-          <div class="loot-summary">
-            <span v-if="lootModal.xp > 0" class="loot-badge">+{{ lootModal.xp }} XP</span>
-            <span v-if="lootModal.gold > 0" class="loot-badge loot-badge-gold">
-              +{{ lootModal.gold }}<img src="/assets/Icons/gold_coin.png" alt="or" class="loot-gold-icon" />
-            </span>
-          </div>
-          <section v-if="lootModal.materials?.length" class="loot-section">
-            <h3 class="loot-section-title">Materiaux</h3>
-            <ul class="loot-materials-list">
-              <li v-for="entry in lootModal.materials" :key="`loot-material-${entry.material}`" class="material-row">
-                <span class="material-icon" :style="materialIconStyle(entry.material)"></span>
-                <span class="material-label">{{ MATERIAL_LABELS[entry.material] ?? entry.material }}</span>
-                <span class="material-qty">x{{ entry.quantity }}</span>
-              </li>
-            </ul>
-          </section>
-          <section v-if="lootModal.items?.length" class="loot-section">
-            <h3 class="loot-section-title">Objets</h3>
-            <ul class="loot-items">
-              <li v-for="item in lootModal.items" :key="`loot-item-${item.id}`"
-                :class="{ 'item-perfect': item.quality === 'perfect' }"
-                @mouseenter="showInventoryItemTooltip(item, $event)" @mouseleave="hideInventoryItemTooltip()"
-                @mousemove="moveInventoryItemTooltip($event)"
-                @touchstart="handleInventoryItemTouch(item, $event)">
-                <img :data-rarity="(item)?.rarity" class="item-icon" :src="itemIcon(item)" alt="loot" />
-                <div class="item-main">
-                  <strong :style="{ color: rarityColor(item.rarity) }">{{ itemDisplayName(item) }}</strong>
-                  <p class="loot-item-rarity" :style="{ color: rarityColor(item.rarity) }">{{ rarityLabel(item.rarity)
-                  }}</p>
-                  <p v-if="itemQuality(item)" class="item-quality-row">
-                    <img :src="itemQuality(item).icon" alt="" class="item-quality-icon" />
-                    {{ itemQuality(item).label }}
-                  </p>
-                  <p>{{ inventoryTypeLabel(item) }}</p>
-                  <p v-if="itemDescription(item)">{{ itemDescription(item) }}</p>
-                  <p v-for="bonus in itemAffixes(item)" :key="bonus" class="item-affix">{{ bonus }}</p>
-                  <div class="row-actions">
-                    <button v-if="item.kind === 'equipment'" @click="equipLootItem(item.id)">Equiper</button>
-                    <button v-if="item.kind === 'equipment'" class="secondary" @click="recycleLootItem(item.id)">
-                      <img src="/assets/Icons/recycle.png" alt="" class="recycle-btn-icon" />
-                      Recycler
-                    </button>
-                    <button class="secondary" @click="sellLootItem(item.id)">
-                      Vendre pour {{ itemSellPrice(item) }}<img src="/assets/Icons/gold_coin.png" alt=""
-                        class="gold-btn-icon" />
-                    </button>
-                  </div>
-                </div>
-              </li>
-            </ul>
-            <div v-if="lootModal && inventoryTooltip.visible && hoveredInventoryItem?.kind === 'equipment'"
-              class="item-compare-tooltip floating" :style="inventoryTooltipStyle">
-              <p class="compare-title">Comparaison equipement</p>
-              <p class="compare-equipped-name">{{ equippedComparisonLabel(hoveredInventoryItem) }}</p>
-              <div class="compare-head">
-                <span>Stat</span>
-                <span>Objet</span>
-                <span>Equipe</span>
-                <span>Delta</span>
-              </div>
-              <div v-for="row in equipmentCompareRows(hoveredInventoryItem)"
-                :key="`loot-cmp-${hoveredInventoryItem.id}-${row.id}`" class="compare-row">
-                <span>{{ row.label }}</span>
-                <span>{{ row.candidate }}</span>
-                <span>{{ row.equipped }}</span>
-                <strong :class="statDeltaClass(row.delta)">{{ statDeltaLabel(row.delta) }}</strong>
-              </div>
-            </div>
-          </section>
-          <div class="loot-modal-actions">
-            <button class="primary loot-continue-btn" @click="closeLootModal">Continuer</button>
-          </div>
+          <LootPanel
+            :loot="lootView"
+            @equip="equipLootItem"
+            @recycle="recycleLootItem"
+            @sell="sellLootItem"
+            @close="closeLootModal"
+          />
         </article>
       </div>
 
@@ -6520,225 +6124,86 @@ onBeforeUnmount(() => {
 
 
       <div v-if="challengeModal" class="overlay-meta" @click="closeChallengeModal">
-        <article class="meta-modal challenge-modal" @click.stop>
-          <button type="button" class="modal-x-btn" @click="closeChallengeModal">✕</button>
-          <header class="challenge-modal-header">
-            <div class="challenge-icon">⚔</div>
-            <h2>{{ challengeModal.npcName }}</h2>
-            <p class="challenge-subtitle">Défi : Lancer de dés (2d6). Le plus haut total l'emporte.</p>
-          </header>
-          <div v-if="!challengeModal.result && !challengeRolling" class="challenge-pending">
-            <p class="challenge-rules">Enjeux : Victoire → or + XP · Défaite → perte d'or</p>
-            <button class="primary challenge-roll-btn" @click="rollChallengeGame">Lancer les dés</button>
-            <button class="secondary" @click="closeChallengeModal">Refuser le défi</button>
-          </div>
-          <div v-else-if="challengeRolling" class="challenge-result challenge-rolling-state">
-            <div class="dice-results">
-              <div class="dice-block">
-                <div class="dice-label">Vous</div>
-                <div class="dice-value dice-spinning">{{ challengeAnimPlayer }}</div>
-              </div>
-              <div class="dice-vs">VS</div>
-              <div class="dice-block">
-                <div class="dice-label">{{ challengeModal.npcName }}</div>
-                <div class="dice-value dice-spinning">{{ challengeAnimNpc }}</div>
-              </div>
-            </div>
-            <p class="challenge-rolling-label">Les dés roulent…</p>
-          </div>
-          <div v-else class="challenge-result" :class="challengeModal.result.won ? 'won' : 'lost'">
-            <div class="dice-results">
-              <div class="dice-block">
-                <div class="dice-label">Vous</div>
-                <div class="dice-value">{{ challengeModal.result.playerRoll }}</div>
-              </div>
-              <div class="dice-vs">VS</div>
-              <div class="dice-block">
-                <div class="dice-label">{{ challengeModal.npcName }}</div>
-                <div class="dice-value">{{ challengeModal.result.npcRoll }}</div>
-              </div>
-            </div>
-            <div class="challenge-outcome">
-              <strong>{{ challengeModal.result.won ? 'Victoire !' : 'Défaite.' }}</strong>
-              <span v-if="challengeModal.result.won && challengeModal.result.claimed"> +{{ challengeModal.result.gold }} or · +{{ challengeModal.result.xp }} XP récupérés</span>
-              <span v-else-if="!challengeModal.result.won"> −{{ challengeModal.result.penalty }} or</span>
-            </div>
-            <button v-if="challengeModal.result.won && !challengeModal.result.claimed" class="primary challenge-roll-btn"
-              @click="claimChallengeRewardAction">
-              Récupérer la récompense (+{{ challengeModal.result.gold }} or, +{{ challengeModal.result.xp }} XP)
-            </button>
-            <button v-if="!(challengeModal.result.won && !challengeModal.result.claimed)" class="secondary"
-              @click="closeChallengeModal">Fermer</button>
-          </div>
+        <article class="meta-modal rpg-win challenge-modal" @click.stop>
+          <DiceDuel
+            :npc-name="challengeModal.npcName"
+            :player-name="run.player.name"
+            :rolling="challengeRolling"
+            :pending="challengeModal.pending"
+            :result="challengeModal.result"
+            @roll="rollChallengeGame"
+            @settled="settleChallengeGame"
+            @claim="claimChallengeRewardAction"
+            @close="closeChallengeModal"
+          />
         </article>
       </div>
 
       <div v-if="spiritSocketerModal" class="overlay-meta" @click="spiritSocketerModal = null">
-        <article class="meta-modal socketer-modal" @click.stop>
-          <button type="button" class="modal-x-btn" @click="spiritSocketerModal = null">✕</button>
-          <header class="challenge-modal-header">
-            <div class="challenge-icon">✧</div>
-            <h2>{{ spiritSocketerModal.npcName }}</h2>
-            <p class="challenge-subtitle">Sertit tes pierres d'esprit sur le terrain. Sa main experte donne <strong>+15% de chances de réussite</strong> par rapport au camp.</p>
-          </header>
-          <div class="hub-forge-selector card">
-            <h3 class="hub-section-title">Choisir un équipement</h3>
-            <div class="hub-forge-item-list">
-              <button v-for="eq in [...hubEquipmentItems, ...hubInventoryEquipment]" :key="eq.id"
-                class="hub-forge-item-btn" :class="{ selected: eq.id === forgeSelectedItemId }"
-                @click="forgeSelectedItemId = eq.id">
-                <img :src="itemIcon(eq)" :data-rarity="eq?.rarity" class="hub-forge-item-icon" alt="" />
-                <span class="hub-forge-item-label" :style="{ color: RARITIES[eq.rarity]?.color }">
-                  {{ itemDisplayName(eq) }}
-                </span>
-                <img v-if="itemQuality(eq)" :src="itemQuality(eq).icon" v-tip="itemQuality(eq).label" alt="" class="item-quality-icon" />
-                <span v-if="eq._isEquipped" class="hub-equipped-tag">équipé</span>
-              </button>
-              <p v-if="hubEquipmentItems.length === 0 && hubInventoryEquipment.length === 0" class="hub-empty">
-                Aucun équipement disponible.
-              </p>
-            </div>
-          </div>
-
-          <div v-if="forgeSocketInfo" class="hub-forge-cost-block hub-socket-block">
-            <h4 class="hub-forge-cost-title">✧ Pierres d'esprit</h4>
-            <p v-if="forgeSocketInfo.sockets.length === 0" class="hub-empty-inline">
-              Aucun emplacement sur cet objet.
-            </p>
-            <div v-else class="hub-socket-list">
-              <div v-for="(socket, idx) in forgeSocketInfo.sockets" :key="idx" class="hub-socket-slot"
-                :class="{ 'drop-armed': !socket && armedStoneId }"
-                @dragover.prevent
-                @drop="handleSocketDrop(idx, $event, Boolean(socket))"
-                @click="!socket && handleSocketTap(idx)">
-                <template v-if="socket">
-                  <span class="hub-socket-icon-wrap" :style="{ borderColor: RARITIES[socket.rarity]?.color }">
-                    <img src="/assets/Icons/spirit_stone.svg" :data-rarity="socket.rarity" class="hub-socket-icon" alt="" />
-                  </span>
-                  <span class="hub-socket-label" :style="{ color: RARITIES[socket.rarity]?.color }">{{ socket.name }}</span>
-                  <span class="hub-socket-desc">{{ (socket.affixes ?? []).join(', ') }}</span>
-                  <button class="hub-action-btn hub-btn-sell" @click.stop="handleRemoveSpiritStone(idx)">Retirer</button>
-                </template>
-                <template v-else>
-                  <span class="hub-socket-empty">Emplacement vide — glisser/taper une pierre ici</span>
-                </template>
-              </div>
-            </div>
-          </div>
-          <p v-else class="hub-empty">Sélectionne un équipement pour voir ses emplacements.</p>
-
-          <div v-if="forgeSocketInfo" class="hub-stone-tray">
-            <h5 class="hub-stone-tray-title">Tes pierres d'esprit</h5>
-            <p v-if="forgeSocketInfo.availableStones.length === 0" class="hub-empty-inline">
-              Aucune pierre en stock.
-            </p>
-            <div v-else class="hub-stone-tray-list">
-              <div v-for="stone in forgeSocketInfo.availableStones" :key="stone.id" class="hub-stone-card"
-                :class="{ armed: armedStoneId === stone.id, 'stone-locked': !stone.identified }"
-                :draggable="stone.identified ? 'true' : 'false'"
-                @dragstart="handleStoneDragStart(stone.id, $event)"
-                @dragend="armedStoneId = null"
-                @click="handleStoneTap(stone.id)">
-                <img src="/assets/Icons/spirit_stone.svg" :data-rarity="stone.rarity" class="hub-stone-card-icon" alt="" />
-                <div class="hub-stone-card-info">
-                  <span class="hub-stone-card-name" :style="{ color: RARITIES[stone.rarity]?.color }">{{ stone.name }}</span>
-                  <span class="hub-stone-card-affixes" :class="{ 'stone-unidentified': !stone.identified }">{{ stoneDisplayAffixes(stone) }}</span>
-                  <span v-if="!stone.identified" class="hub-stone-card-rate rate-locked">Non sertissable : à faire identifier d'abord</span>
-                  <span v-else class="hub-stone-card-rate"
-                    :class="stone.successRate >= 0.8 ? 'rate-good' : stone.successRate >= 0.5 ? 'rate-mid' : 'rate-risky'">
-                    {{ Math.round(stone.successRate * 100) }}% de réussite au sertissage
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
+        <article class="meta-modal rpg-win socketer-modal" @click.stop>
+          <WinFrame
+            :title="spiritSocketerModal.npcName"
+            icon="/assets/Icons/spirit_stone.svg"
+            sub="Sertissage sur le terrain : +15 % de réussite par rapport au camp."
+            @close="spiritSocketerModal = null"
+          >
+            <SocketBench
+              :items="benchItemsView"
+              :selected-id="forgeSelectedItemId"
+              :sockets="benchSocketsView"
+              :stones="benchStonesView"
+              :armed-id="armedStoneId"
+              @select="forgeSelectedItemId = $event"
+              @arm="handleStoneTap"
+              @insert="handleSocketTap"
+              @remove="handleRemoveSpiritStone"
+            />
+          </WinFrame>
         </article>
       </div>
 
       <div v-if="spiritIdentifierModal" class="overlay-meta" @click="spiritIdentifierModal = null">
-        <article class="meta-modal socketer-modal" @click.stop>
-          <button type="button" class="modal-x-btn" @click="spiritIdentifierModal = null">✕</button>
-          <header class="challenge-modal-header">
-            <div class="challenge-icon">?</div>
-            <h2>{{ spiritIdentifierModal.npcName }}</h2>
-            <p class="challenge-subtitle">Révèle la nature d'une pierre d'esprit non identifiée, contre de l'expérience.</p>
-          </header>
-          <p v-if="unidentifiedStones.length === 0" class="hub-empty">
-            Tu n'as aucune pierre d'esprit non identifiée.
-          </p>
-          <div v-else class="hub-stone-tray-list">
-            <div v-for="stone in unidentifiedStones" :key="stone.id" class="hub-stone-card">
-              <img src="/assets/Icons/spirit_stone.svg" :data-rarity="stone.rarity" class="hub-stone-card-icon" alt="" />
-              <div class="hub-stone-card-info">
-                <span class="hub-stone-card-name" :style="{ color: RARITIES[stone.rarity]?.color }">{{ stone.name }}</span>
-                <span class="hub-stone-card-affixes stone-unidentified">Non identifiée</span>
-              </div>
-              <button class="hub-action-btn hub-btn-equip" :disabled="(run?.player?.xp ?? 0) < stone.xpCost"
-                @click="handleIdentifyStone(stone.id)">
-                Identifier ({{ stone.xpCost }} XP)
-              </button>
-            </div>
-          </div>
+        <article class="meta-modal rpg-win identifier-modal" @click.stop>
+          <WinFrame
+            :title="spiritIdentifierModal.npcName"
+            icon="/assets/Icons/spirit_stone.svg"
+            sub="Révèle la nature d’une pierre d’esprit, contre de l’expérience."
+            @close="spiritIdentifierModal = null"
+          >
+            <template #aside>
+              <span class="rpg-purse rpg-purse--xp" v-tip="'Ton expérience'"><img :src="GLYPHS.up" alt="" />{{ run.player.xp }}</span>
+            </template>
+            <ItemPicker :items="identifierStonesView" layout="side" :min-slots="8" label="Pierres non identifiées" autofocus>
+              <template #actions="{ item }">
+                <span class="win-fill" v-tip="item.affordable ? '' : `Il te manque ${item.xpCost - run.player.xp} XP`">
+                  <RpgButton variant="gold" size="sm" :icon="GLYPHS.eye" :disabled="!item.affordable" @click="handleIdentifyStone(item.id)">
+                    Identifier · {{ item.xpCost }} XP
+                  </RpgButton>
+                </span>
+              </template>
+              <template #empty>Aucune pierre à identifier</template>
+            </ItemPicker>
+          </WinFrame>
         </article>
       </div>
 
       <div v-if="wanderingMerchantModal" class="overlay-meta" @click="wanderingMerchantModal = null">
         <article class="meta-modal wandering-merchant-modal" @click.stop>
-          <button type="button" class="modal-x-btn" @click="wanderingMerchantModal = null">✕</button>
-          <header class="wandering-merchant-header">
-            <div class="animated-avatar merchant-header-avatar">
-              <img class="animated-avatar-strip" :src="merchantIdleSprite" alt="marchand"
-                :style="animatedSpriteStripStyle(merchantIdleSprite, 4, 1)" />
-            </div>
-            <div class="merchant-header-text">
-              <h2>{{ wanderingMerchantModal.npcName }}</h2>
-              <p class="merchant-subtitle">Reliques uniques — pas de remboursement.</p>
-            </div>
-          </header>
-          <div class="merchant-stock">
-            <div v-for="item in wanderingMerchantStock" :key="item.id" class="merchant-item"
-              :class="{ 'merchant-item-sold': item.soldOut }"
-              @mouseenter="showMerchantItemTooltip(item, $event)"
-              @mousemove="moveInventoryItemTooltip($event)"
-              @mouseleave="hideMerchantItemTooltip()"
-              @touchstart="handleMerchantItemTouch(item, $event)">
-              <img :src="itemIcon(item)" :data-rarity="item?.rarity" class="merchant-item-icon" alt="" />
-              <div class="merchant-item-info">
-                <span class="merchant-item-name" :style="{ color: RARITIES[item.rarity]?.color }">{{ item.name }}</span>
-                <span class="merchant-item-rarity">{{ RARITIES[item.rarity]?.label }}</span>
-                <small v-if="item.attack" class="merchant-item-stat">ATK +{{ item.attack }}</small>
-                <small v-if="item.defense" class="merchant-item-stat">DEF +{{ item.defense }}</small>
-                <small v-for="affix in (item.affixes ?? [])" :key="affix" class="merchant-item-affix">{{ affix }}</small>
+          <MerchantPanel
+            :name="wanderingMerchantModal.npcName"
+            tagline="Reliques uniques — pas de remboursement"
+            :gold="run.player.gold"
+            :stock="merchantStockView"
+            @buy="buyFromWanderingMerchant"
+            @close="wanderingMerchantModal = null"
+          >
+            <template #avatar>
+              <div class="animated-avatar merchant-header-avatar">
+                <img class="animated-avatar-strip" :src="merchantIdleSprite" alt=""
+                  :style="animatedSpriteStripStyle(merchantIdleSprite, 4, 1)" />
               </div>
-              <button class="merchant-buy-btn"
-                :disabled="item.soldOut || run.player.gold < item.merchantPrice"
-                @click="buyFromWanderingMerchant(item.id)">
-                <span v-if="item.soldOut">Vendu</span>
-                <span v-else class="no-wrap-line">
-                  {{ item.merchantPrice }} <img src="/assets/Icons/gold_coin.png" alt="" class="gold-btn-icon" />
-                </span>
-              </button>
-            </div>
-          </div>
-          <button class="secondary modal-close-btn" @click="wanderingMerchantModal = null">Fermer</button>
-          <div v-if="inventoryTooltip.visible && hoveredMerchantItem?.kind === 'equipment'"
-            class="item-compare-tooltip floating" :style="inventoryTooltipStyle">
-            <p class="compare-title">Comparaison equipement</p>
-            <p class="compare-equipped-name">{{ equippedComparisonLabel(hoveredMerchantItem) }}</p>
-            <div class="compare-head">
-              <span>Stat</span>
-              <span>Objet</span>
-              <span>Equipe</span>
-              <span>Delta</span>
-            </div>
-            <div v-for="row in equipmentCompareRows(hoveredMerchantItem)"
-              :key="`cmp-merch-${hoveredMerchantItem.id}-${row.id}`" class="compare-row">
-              <span>{{ row.label }}</span>
-              <span>{{ row.candidate }}</span>
-              <span>{{ row.equipped }}</span>
-              <strong :class="statDeltaClass(row.delta)">{{ statDeltaLabel(row.delta) }}</strong>
-            </div>
-          </div>
+            </template>
+          </MerchantPanel>
         </article>
       </div>
 
@@ -6762,392 +6227,220 @@ onBeforeUnmount(() => {
       </Transition>
 
       <div v-if="portalConfirmModal" class="overlay-meta" @click="cancelPortalMove">
-        <article class="meta-modal portal-confirm-modal" @click.stop>
-          <header>
-            <h2 :style="{ color: portalConfirmModal.color }">{{ portalConfirmModal.title }}</h2>
-          </header>
-          <p>{{ portalConfirmModal.text }}</p>
-          <div class="row-actions">
-            <button class="primary" @click="confirmPortalMove">Prendre le portail</button>
-            <button class="secondary" @click="run?.metadata?.isTutorial ? returnToMenuFromTutorial() : cancelPortalMove()">
-              {{ run?.metadata?.isTutorial ? 'Retour au menu' : 'Rester ici' }}
-            </button>
-          </div>
+        <article class="meta-modal rpg-win portal-confirm-modal" @click.stop>
+          <WinFrame :title="portalConfirmModal.title" :sub="portalConfirmModal.text" :style="{ '--win-title': portalConfirmModal.color }" class="win--tinted" @close="cancelPortalMove">
+            <template #actions>
+              <RpgButton variant="slate" @click="run?.metadata?.isTutorial ? returnToMenuFromTutorial() : cancelPortalMove()">
+                {{ run?.metadata?.isTutorial ? 'Retour au menu' : 'Rester ici' }}
+              </RpgButton>
+              <RpgButton variant="gold" :icon="GLYPHS.boot" @click="confirmPortalMove">Prendre le portail</RpgButton>
+            </template>
+          </WinFrame>
         </article>
       </div>
 
       <div v-if="exitChoiceModal" class="overlay-meta" @click="exitChoiceModal = null">
-        <article class="meta-modal exit-choice-modal" @click.stop>
-          <header>
-            <h2 class="exit-choice-title">
-              {{ exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée' }}
-            </h2>
-            <p class="exit-choice-sub">
-              {{ exitChoiceModal.portalType === 'secret'
-                ? 'Un passage caché s\'ouvre. Que fais-tu ?'
-                : 'Le boss est vaincu. Que fais-tu ?' }}
-            </p>
-          </header>
-          <div class="exit-choice-btns">
-            <button class="exit-choice-btn exit-btn-camp" @click="chooseExitCampement">
-              <span class="exit-choice-icon">🏕️</span>
-              <span class="exit-choice-label">Campement</span>
-              <span class="exit-choice-desc">
-                {{ exitChoiceModal.portalType === 'secret'
-                  ? 'Se préparer avant d\'entrer (retour sur la zone ensuite)'
-                  : 'Gérer l\'inventaire, forger, se préparer' }}
-              </span>
-            </button>
-            <button class="exit-choice-btn exit-btn-next" @click="chooseExitNextLevel">
-              <span class="exit-choice-icon">⚔️</span>
-              <span class="exit-choice-label">
-                {{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}
-              </span>
-              <span class="exit-choice-desc" v-if="exitChoiceModal.portalType !== 'secret' && hubNextLevel">
-                Partir vers {{ hubNextLevel.name }}
-              </span>
-              <span class="exit-choice-desc" v-else-if="exitChoiceModal.portalType === 'secret'">
-                Plonger dans la zone secrète maintenant
-              </span>
-            </button>
-            <button class="exit-choice-btn exit-btn-stay" @click="exitChoiceModal = null">
-              <span class="exit-choice-icon">↩️</span>
-              <span class="exit-choice-label">Rester ici</span>
-              <span class="exit-choice-desc">Continuer à explorer la zone</span>
-            </button>
-          </div>
+        <article class="meta-modal rpg-win exit-choice-modal" @click.stop>
+          <WinFrame
+            :title="exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
+            :sub="exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
+            :icon="GLYPHS.star"
+            @close="exitChoiceModal = null"
+          >
+            <div class="rpg-choices">
+              <button type="button" class="rpg-choice rpg-choice--gold" @click="chooseExitCampement">
+                <img :src="trimmedIcon('/assets/Icons/firecamp.png')" alt="" />
+                <strong>Aller au campement</strong>
+                <small>{{ exitChoiceModal.portalType === 'secret' ? 'Se préparer avant d’entrer, puis revenir ici' : 'Gérer l’inventaire, forger, se préparer' }}</small>
+              </button>
+              <button type="button" class="rpg-choice" @click="chooseExitNextLevel">
+                <img src="/assets/Icons/sword.png" alt="" />
+                <strong>{{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}</strong>
+                <small v-if="exitChoiceModal.portalType === 'secret'">Plonger dans la zone secrète maintenant</small>
+                <small v-else-if="hubNextLevel">Partir vers {{ hubNextLevel.name }}</small>
+              </button>
+              <button type="button" class="rpg-choice" @click="exitChoiceModal = null">
+                <img :src="GLYPHS.boot" alt="" />
+                <strong>Rester ici</strong>
+                <small>Continuer à explorer la zone</small>
+              </button>
+            </div>
+          </WinFrame>
         </article>
       </div>
 
       <div v-if="npcOpen && currentNpc" class="overlay-meta" @click="npcOpen = false">
-        <article class="meta-modal npc-modal" @click.stop>
-          <button type="button" class="modal-x-btn npc-modal-close" @click="npcOpen = false">✕</button>
-          <header class="npc-head" :class="{ 'npc-head-scene': npcDialogueSceneEnabled }">
-            <template v-if="npcDialogueSceneEnabled">
-              <div class="npc-scene-sprites">
-                <div class="npc-scene-unit">
-                  <small>{{ run.player.name }}</small>
-                  <div class="animated-avatar npc-scene-avatar">
-                    <img class="animated-avatar-strip" :src="playerIdleSprite" alt="joueur"
-                      :style="animatedSpriteStripStyle(playerIdleSprite, 4, 1)" />
-                  </div>
-                </div>
-                <div class="npc-scene-unit">
-                  <small>{{ currentNpc.name }}</small>
-                  <div class="animated-avatar npc-scene-avatar npc-scene-avatar-right">
-                    <img class="animated-avatar-strip" :src="npcIdleSprite" alt="npc"
-                      :style="animatedSpriteStripStyle(npcIdleSprite, 4, 1)" />
-                  </div>
-                </div>
-              </div>
-              <div class="npc-scene-dialogue">
-                <h2>{{ currentNpc.name }}</h2>
-                <p class="npc-dialogue-flow">{{ npcDialogueText }}</p>
+        <article class="meta-modal rpg-win npc-modal" :class="{ 'npc-modal--wide': npcShopView || npcRecipesView }" @click.stop>
+          <NpcPanel
+            :name="currentNpc.name"
+            :speech="npcDialogueText || npcGreeting || currentNpc.dialogue"
+            :gold="run.player.gold"
+            :services="npcServicesView"
+            :shop="npcShopView"
+            :recipes="npcRecipesView"
+            :craft-tabs="CRAFT_FILTER_OPTIONS"
+            :craft-filter="craftFilter"
+            :quests="npcQuestsView"
+            @service="npcAction"
+            @buy="npcAction('buy', $event)"
+            @craft="npcAction('craft', $event)"
+            @filter="craftFilter = $event"
+            @quest-accept="npcAction('quest_accept', $event)"
+            @quest-turn-in="npcAction('quest_turn_in', $event)"
+            @close="npcOpen = false"
+          >
+            <template v-if="npcDialogueSceneEnabled" #player>
+              <div class="animated-avatar" :style="avatarFitStyle(playerIdleSprite)">
+                <img class="animated-avatar-strip" :src="playerIdleSprite" alt=""
+                  :style="animatedSpriteStripStyle(playerIdleSprite, 4, 1)" />
               </div>
             </template>
-            <template v-else>
-              <div class="animated-avatar npc-head-avatar">
-                <img class="animated-avatar-strip" :src="npcIdleSprite" alt="portrait npc"
+            <template #avatar>
+              <div class="animated-avatar" :style="avatarFitStyle(npcIdleSprite, { flip: true })">
+                <img class="animated-avatar-strip" :src="npcIdleSprite" alt=""
                   :style="animatedSpriteStripStyle(npcIdleSprite, 4, 1)" />
               </div>
-              <div>
-                <h2>{{ currentNpc.name }}</h2>
-                <p>{{ npcDialogueText || currentNpc.dialogue }}</p>
-              </div>
             </template>
-          </header>
-          <div class="npc-actions">
-            <button v-if="currentNpc.role === 'lore' && !run.metadata?.isTutorial" @click="npcAction('lore')">Donne moi un indice</button>
-            <button v-if="currentNpc.role === 'healer'" @click="npcAction('heal')">
-              <span class="no-wrap-line">
-                Soin complet 55 <img src="/assets/Icons/gold_coin.png" alt="" class="gold-btn-icon" />
-              </span>
-            </button>
-            <button v-if="currentNpc.role === 'shrine'" :disabled="run.player.lunarBlessingReceived"
-              @click="npcAction('shrine')">
-              {{ run.player.lunarBlessingReceived ? 'Autel apaisé' : 'Se recueillir devant l\'autel' }}
-            </button>
-            <template v-if="currentNpc.role === 'merchant'">
-              <button v-for="shop in merchantShopEntries" :key="shop.id" :disabled="shopItemDisabled(shop)"
-                @click="npcAction('buy', shop.id)" class="shop-item-btn">
-                <img :src="itemIcon(shop)" :data-rarity="shop?.rarity" alt="" class="shop-item-icon" />
-                <span class="shop-item-content">
-                  <span class="no-wrap-line">
-                    Acheter {{ shop.name }} ({{ shop.price }} <img src="/assets/Icons/gold_coin.png" alt=""
-                      class="gold-btn-icon" />)
-                  </span>
-                  <small>{{ shop.description }}</small>
-                  <small>{{ shopStockLabel(shop) }}</small>
-                </span>
-              </button>
-            </template>
-            <template v-if="currentNpc.role === 'craft'">
-              <div class="craft-filter-row">
-                <RpgSelect v-model="craftFilter" class="craft-filter-select" label="Filtrer les recettes" :options="CRAFT_FILTER_OPTIONS" />
-              </div>
-              <div class="craft-recipes-wrap">
-                <div class="craft-recipes-list">
-                  <button
-                    v-for="recipe in RECIPES.filter(r => !r.category && (craftFilter === 'all' || r.result.kind === craftFilter || r.result.slot === craftFilter))"
-                    :key="recipe.id" :disabled="!canCraftRecipe(recipe)" @click="npcAction('craft', recipe.id)">
-                    <span class="craft-recipe-header">
-                      <img :src="itemIcon(recipe.result)" :data-rarity="recipe.result?.rarity" alt="" class="craft-recipe-icon" :class="{ 'icon-wide': itemIcon(recipe.result).includes('anneau.png') }" />
-                      <span class="craft-recipe-name" :style="{ color: rarityColor(recipe.rarity) }">
-                        {{ recipe.name }}
-                        <span class="craft-recipe-rarity">({{ RARITIES[recipe.rarity].label }})</span>
-                      </span>
-                    </span>
-                    <small>{{ recipe.description }}</small>
-                    <small v-for="cost in recipeRequirementEntries(recipe)" :key="`cost-${recipe.id}-${cost.material}`"
-                      :class="{ warning: !cost.enough }" class="craft-cost-row">
-                      <span class="material-icon material-icon-sm" :style="materialIconStyle(cost.material)"></span>
-                      {{ cost.label }}: {{ cost.owned }}/{{ cost.needed }}
-                    </small>
-                  </button>
-                </div>
-              </div>
-            </template>
-            <template v-if="currentNpc.role === 'respec'">
-              <button :disabled="passiveResetRemaining <= 0 || run.player.gold < PASSIVE_RESET_RULES.cost"
-                @click="npcAction('respec')">
-                <span class="no-wrap-line">
-                  Reinitialiser les talents ({{ PASSIVE_RESET_RULES.cost }} <img src="/assets/Icons/gold_coin.png"
-                    alt="" class="gold-btn-icon" />)
-                </span>
-                <small>Limite: {{ PASSIVE_RESET_RULES.limit }} fois par partie</small>
-                <small>Restant: {{ passiveResetRemaining }}</small>
-              </button>
-            </template>
-            <template v-if="currentNpc.role === 'quest'">
-              <div v-for="quest in npcQuests" :key="quest.id" class="quest-offer">
-                <h3 class="quest-offer-name">{{ quest.name }}</h3>
-                <p class="quest-offer-desc">{{ quest.description }}</p>
-                <p v-if="quest.isActive" class="quest-offer-progress">
-                  Progression : {{ quest.progress.current }} / {{ quest.progress.target }}
-                </p>
-                <button v-if="!quest.isActive" @click="npcAction('quest_accept', quest.id)">
-                  Accepter la quête
-                </button>
-                <button v-else-if="quest.isComplete" @click="npcAction('quest_turn_in', quest.id)">
-                  Rendre la quête
-                </button>
-                <p v-else class="quest-offer-progress quest-offer-pending">Objectif en cours...</p>
-              </div>
-              <p v-if="npcQuests.length === 0" class="quest-offer-desc">Rien à signaler pour le moment.</p>
-            </template>
-            <button class="secondary modal-close-btn" @click="npcOpen = false">Fermer</button>
-          </div>
+          </NpcPanel>
         </article>
       </div>
 
       <div v-if="skillsModalOpen" class="overlay-meta" @click="skillsModalOpen = false">
-        <article class="meta-modal skills-modal" @click.stop>
-          <header class="skills-modal-header">
-            <div>
-              <h2>Compétences – {{ currentClass?.name }}</h2>
-              <p class="skills-modal-subtitle">Compétences de classe disponibles au combat</p>
-            </div>
-            <button type="button" class="modal-x-btn" @click="skillsModalOpen = false">✕</button>
-          </header>
-          <div class="skills-catalog">
-            <article v-for="skill in skillCatalog" :key="skill.id" class="skill-card"
-              :class="{ 'skill-card-unlocked': unlockedPlayerSkills.some((s) => s.id === skill.id) }">
-              <div class="skill-card-head">
-                <strong class="skill-card-name">{{ skill.name }}</strong>
-                <span v-if="unlockedPlayerSkills.some((s) => s.id === skill.id)"
-                  class="skill-badge skill-badge-unlocked">Débloquée</span>
-                <span v-else class="skill-badge skill-badge-locked">Niv. {{ skill.unlockLevel }}</span>
-              </div>
-              <p class="skill-card-desc">{{ skill.description }}</p>
-              <div class="skill-card-stats">
-                <span class="skill-stat"><span class="ic-ap" v-tip="'Points d’action'"></span>{{ skill.apCost }}</span>
-                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/mana_drop.svg" v-tip="'Mana'" alt="Mana" />{{ effectiveSkillManaCost(skill) }}</span>
-                <span class="skill-stat"><img class="ic-img" src="/assets/Icons/cooldown.svg" v-tip="'Temps de recharge'" alt="Recharge" />{{ skill.cooldown }} tour{{ skill.cooldown > 1 ? 's' : '' }}</span>
-                <span class="skill-stat">Déblocage niv. {{ skill.unlockLevel }}</span>
-              </div>
-            </article>
-          </div>
-          <button class="secondary modal-close-btn" @click="skillsModalOpen = false">Fermer</button>
+        <article class="meta-modal rpg-win skills-modal" @click.stop>
+          <SkillsPanel
+            :class-name="currentClass?.name"
+            :level="run.player.level"
+            :skills="skillsView"
+            @close="skillsModalOpen = false"
+          />
         </article>
       </div>
 
       <div v-if="passivesModalOpen" class="overlay-meta" @click="passivesModalOpen = false">
-        <article class="meta-modal passive-tree-modal" @click.stop>
-          <header class="passive-tree-header">
-            <button type="button" class="passive-close-btn" aria-label="Fermer" @click="passivesModalOpen = false">
-              ×
-            </button>
-            <h2>Arbre passif – {{ currentClass?.name }}</h2>
-            <div class="passive-tree-info">
-              <span>Points disponibles: <strong>{{ run.player.passivePoints }}</strong></span>
-              <span>Réinit. possible: <strong>{{ passiveResetRemaining }}</strong> / {{ PASSIVE_RESET_RULES.limit
-                }}</span>
-            </div>
-            <p v-if="currentClass?.innatePassive" class="passive-innate-line">
-              Passif de base: <strong>{{ currentClass.innatePassive.name }}</strong> – {{
-                currentClass.innatePassive.description }}
-            </p>
-          </header>
-          <template v-if="passiveBranches.length">
-            <div class="passive-branch-picker">
-              <span>Arbre</span>
-              <RpgSelect v-model="selectedPassiveBranchId" label="Arbre de passifs" :options="passiveBranchOptions" />
-            </div>
-            <div v-if="selectedPassiveBranch" class="passive-branches passive-branches-single">
-              <section class="passive-branch">
-                <h3 class="passive-branch-title">{{ selectedPassiveBranch.name }}</h3>
-                <p class="passive-branch-desc">{{ selectedPassiveBranch.description }}</p>
-                <div class="passive-chain">
-                  <article v-for="passive in selectedPassiveBranch.passives" :key="passive.id" class="passive-node"
-                    :class="{
-                      unlocked: run.player.unlockedPassives.includes(passive.id),
-                      major: passive.isMajor,
-                    }">
-                    <strong class="passive-node-name">{{ passive.name }}</strong>
-                    <ul v-if="passive.effectLines?.length" class="passive-list passive-list-effects">
-                      <li v-for="(line, lineIndex) in passive.effectLines" :key="`${passive.id}-effect-${lineIndex}`">
-                        {{ line }}
-                      </li>
-                    </ul>
-                    <p v-else class="passive-node-summary">{{ passive.description }}</p>
-                    <small v-if="passive.requires" class="passive-node-req">Préreq.: {{ passive.requiresName ??
-                      passive.requires
-                      }}</small>
-                    <button type="button" class="passive-unlock-btn" :class="{
-                      'passive-btn-available': passiveCanUnlock(passive) && !run.player.unlockedPassives.includes(passive.id),
-                      'passive-btn-unlocked': run.player.unlockedPassives.includes(passive.id),
-                    }" :disabled="!passiveCanUnlock(passive)" @click="unlockPassiveAction(passive.id)">
-                      {{ run.player.unlockedPassives.includes(passive.id) ? 'Débloqué' : 'Débloquer' }}
-                    </button>
-                  </article>
-                </div>
-              </section>
-            </div>
-          </template>
-          <ul v-else class="passive-fallback-list">
-            <li v-for="passive in passiveCatalog" :key="passive.id">
-              <strong>{{ passive.name }}</strong>
-              <p>{{ passive.description }}</p>
-              <button type="button" class="passive-unlock-btn" :class="{
-                'passive-btn-available': passiveCanUnlock(passive) && !run.player.unlockedPassives.includes(passive.id),
-                'passive-btn-unlocked': run.player.unlockedPassives.includes(passive.id),
-              }" :disabled="!passiveCanUnlock(passive)" @click="unlockPassiveAction(passive.id)">
-                {{ run.player.unlockedPassives.includes(passive.id) ? 'Débloqué' : 'Débloquer' }}
-              </button>
-            </li>
-          </ul>
-          <button class="secondary modal-close-btn" @click="passivesModalOpen = false">Fermer</button>
+        <article class="meta-modal rpg-win rpg-win--fill passive-tree-modal" @click.stop>
+          <PassiveTree
+            :class-name="currentClass?.name"
+            :points="run.player.passivePoints"
+            :reset-remaining="passiveResetRemaining"
+            :reset-limit="PASSIVE_RESET_RULES.limit"
+            :innate="currentClass?.innatePassive ?? null"
+            :branches="passiveTreeView"
+            @unlock="unlockPassiveAction"
+            @close="passivesModalOpen = false"
+          />
         </article>
       </div>
 
       <div v-if="riddleModal" class="overlay-meta">
-        <article class="meta-modal riddle-modal">
-          <header>
-            <h2>Enigme de {{ riddleModal.npcName }}</h2>
-          </header>
-          <p>{{ riddleModal.question }}</p>
-          <div class="riddle-options">
-            <button v-for="option in riddleModal.options" :key="option.id" @click="answerRiddle(option.id)">
-              {{ option.text }}
-            </button>
-          </div>
-          <button class="secondary modal-close-btn" @click="riddleModal = null">Fermer</button>
+        <article class="meta-modal rpg-win riddle-modal">
+          <WinFrame title="Énigme" :sub="riddleModal.npcName" :icon="GLYPHS.scroll" @close="riddleModal = null">
+            <div class="rpg-parchment">{{ riddleModal.question }}</div>
+            <div class="rpg-choices">
+              <button v-for="option in riddleModal.options" :key="option.id" type="button" class="rpg-choice" data-sfx="none" @click="answerRiddle(option.id)">
+                <img :src="GLYPHS.orb" alt="" />
+                <strong>{{ option.text }}</strong>
+              </button>
+            </div>
+          </WinFrame>
         </article>
       </div>
 
       <div v-if="riddleFeedbackModal" class="overlay-meta">
-        <article class="meta-modal riddle-modal">
-          <header>
-            <h2>{{ riddleFeedbackModal.title }}</h2>
-          </header>
-          <p>{{ riddleFeedbackModal.text }}</p>
-          <p v-if="riddleFeedbackModal.portalOpened" class="riddle-feedback-success">Un portail s'ouvre.</p>
-          <p v-else>Aucun portail ne réagit.</p>
-          <button class="primary" @click="riddleFeedbackModal = null">Continuer</button>
+        <article class="meta-modal rpg-win riddle-modal">
+          <WinFrame
+            :title="riddleFeedbackModal.title"
+            :icon="riddleFeedbackModal.correct ? GLYPHS.check : GLYPHS.cross"
+            :tone="riddleFeedbackModal.correct ? 'good' : 'bad'"
+            :closable="false"
+            center
+          >
+            <p>{{ riddleFeedbackModal.text }}</p>
+            <div class="rpg-gains">
+              <span v-if="riddleFeedbackModal.portalOpened" class="rpg-gain"><i class="gs-portal gs-portal--secret"></i>Un portail s’ouvre</span>
+              <span v-else class="rpg-chip">Aucun portail ne réagit</span>
+            </div>
+            <template #actions>
+              <RpgButton variant="gold" @click="riddleFeedbackModal = null">Continuer</RpgButton>
+            </template>
+          </WinFrame>
         </article>
       </div>
 
-      <div v-if="run.levelUpModal" class="overlay-meta">
-        <article class="meta-modal levelup-modal">
-          <h2>Niveau atteint</h2>
-          <p>+{{ run.levelUpModal.gained }} niveau(x) - niveau actuel {{ run.levelUpModal.level }}</p>
-          <p>Points passifs actuels: {{ run.player.passivePoints }}</p>
-          <div v-if="run.levelUpModal.newSkills.length">
-            <h3>Nouvelles competences</h3>
-            <ul>
-              <li v-for="entry in run.levelUpModal.newSkills" :key="entry">{{ entry }}</li>
-            </ul>
-          </div>
-          <button class="primary" @click="closeLevelUp">Continuer</button>
+      <div v-if="levelUpView" class="overlay-meta">
+        <article class="meta-modal rpg-win levelup-modal">
+          <LevelUpPanel v-bind="levelUpView" @continue="closeLevelUp" />
         </article>
       </div>
 
       <div v-if="run.gameOver" class="overlay-end">
-        <div class="end-card">
-          <h2 v-if="run.victory">Victoire</h2>
-          <h2 v-else-if="run.hardcoreDeath">Defaite Hardcore</h2>
-          <h2 v-else>Run terminee</h2>
-          <p>Niveau {{ run.player.level }} / classe {{ classDisplayName(run.player.classId) }} / morts {{ run.player.deaths }}</p>
-          <button class="primary" @click="run = null; npcOpen = false; closeMetaModals()">Retour au menu</button>
-        </div>
+        <article class="meta-modal rpg-win end-modal">
+          <WinFrame
+            :title="run.victory ? 'Victoire' : run.hardcoreDeath ? 'Défaite hardcore' : 'Partie terminée'"
+            :icon="run.victory ? GLYPHS.star : GLYPHS.skull"
+            :tone="run.victory ? 'good' : 'bad'"
+            :closable="false"
+            center
+          >
+            <div class="rpg-gains">
+              <span class="rpg-gain" v-tip="'Niveau atteint'"><img class="rpg-gain__icon" :src="GLYPHS.up" alt="" />Niveau <strong>{{ run.player.level }}</strong></span>
+              <span class="rpg-gain" v-tip="'Classe'"><img class="rpg-gain__icon" src="/assets/Icons/sword.png" alt="" />{{ classDisplayName(run.player.classId) }}</span>
+              <span class="rpg-gain" v-tip="'Morts'"><img class="rpg-gain__icon" :src="GLYPHS.skull" alt="" /><strong>{{ run.player.deaths }}</strong></span>
+            </div>
+            <template #actions>
+              <RpgButton variant="gold" icon="/assets/Icons/ui/scroll.png" @click="run = null; npcOpen = false; closeMetaModals()">Retour au menu</RpgButton>
+            </template>
+          </WinFrame>
+        </article>
       </div>
     </section>
 
     <!-- Confirmation vente/recyclage : rendue hors hub/exploration pour rester visible dans les deux -->
-    <div v-if="sellConfirmModal" class="overlay-meta sell-confirm-overlay" @click="cancelSell">
-      <article class="meta-modal sell-confirm-modal" @click.stop>
-        <p v-if="sellConfirmModal.type === 'sell-all'">
-          Vendre tous les objets de la catégorie <strong>{{ sellConfirmModal.label }}</strong> ?
-        </p>
-        <div v-else class="sell-confirm-item">
-          <img :src="sellConfirmModal.icon" :data-rarity="sellConfirmModal.rarity" alt="" class="sell-confirm-icon" />
-          <p>
-            {{ sellConfirmModal.type?.startsWith('recycle') ? 'Recycler' : 'Vendre' }}
-            <strong :style="{ color: rarityColor(sellConfirmModal.rarity) }">{{ sellConfirmModal.label }}</strong> ?
-            <em :style="{ color: rarityColor(sellConfirmModal.rarity) }" class="sell-confirm-rarity">Rareté : {{ rarityLabel(sellConfirmModal.rarity) }}</em>
-            <span class="sell-confirm-warning">
-              {{ sellConfirmModal.type?.startsWith('recycle')
-                ? 'Cet objet sera détruit pour récupérer des matériaux. Cette action est irréversible.'
-                : 'Cet objet est de grande valeur, cette action est irréversible.' }}
-            </span>
-          </p>
-        </div>
-        <div class="sell-confirm-actions">
-          <button class="sell-cancel" @click="cancelSell">Annuler</button>
-          <button class="sell-ok" @click="confirmSell">Confirmer</button>
-        </div>
+    <div v-if="sellConfirmView" class="overlay-meta sell-confirm-overlay" @click="cancelSell">
+      <article class="meta-modal rpg-win sell-confirm-modal" @click.stop>
+        <WinFrame :title="sellConfirmView.title" :icon="sellConfirmView.recycle ? '/assets/Icons/recycle.png' : '/assets/Icons/gold_coin.png'" :closable="false">
+          <div class="sell-confirm">
+            <ItemSlot v-if="sellConfirmView.slot" as="div" class="sell-confirm__slot" :item="sellConfirmView.slot" />
+            <div class="sell-confirm__text">
+              <strong :style="{ color: sellConfirmView.color || undefined }">{{ sellConfirmView.label }}</strong>
+              <span v-if="sellConfirmView.rarityLabel" class="rpg-chip" :style="{ color: sellConfirmView.color }">{{ sellConfirmView.rarityLabel }}</span>
+              <small>{{ sellConfirmView.warning }}</small>
+            </div>
+          </div>
+          <template #actions>
+            <RpgButton class="sell-cancel" variant="slate" @click="cancelSell">Annuler</RpgButton>
+            <RpgButton class="sell-ok" variant="red" @click="confirmSell">Confirmer</RpgButton>
+          </template>
+        </WinFrame>
       </article>
     </div>
 
     <!-- Tutorial NPC welcome dialogue (typewriter) -->
     <div v-if="tutorialIntroModal" class="overlay-meta tuto-welcome-overlay">
-      <article class="meta-modal tuto-welcome-modal" @click.stop>
-        <div class="tuto-welcome-npc">
-          <div class="animated-avatar tuto-welcome-avatar">
-            <img class="animated-avatar-strip"
-              :src="TUTO_GUIDE_SPRITE"
-              alt="guide"
-              :style="animatedSpriteStripStyle(TUTO_GUIDE_SPRITE, 4, 2)" />
-          </div>
-          <div class="tuto-welcome-content">
-            <strong class="tuto-welcome-name">Guide Mystique</strong>
-            <div class="tuto-welcome-text" @click="handleTutorialWelcomeBtn">
-              <p>{{ tutorialWelcomeText }}<span v-if="tutorialTyping" class="tuto-cursor">|</span></p>
+      <article class="meta-modal rpg-win tuto-welcome-modal" @click.stop>
+        <NpcPanel
+          name="Guide Mystique"
+          :speech="tutorialWelcomeText"
+          :typing="tutorialTyping"
+          :purse="false"
+          :closable="false"
+          @speech="handleTutorialWelcomeBtn"
+        >
+          <template #avatar>
+            <div class="animated-avatar">
+              <img class="animated-avatar-strip" :src="TUTO_GUIDE_SPRITE" alt=""
+                :style="animatedSpriteStripStyle(TUTO_GUIDE_SPRITE, 4, 2)" />
             </div>
-          </div>
-        </div>
-        <div class="tuto-welcome-footer">
-          <span class="tuto-welcome-dots">
-            <span v-for="(_, i) in TUTORIAL_WELCOME_PAGES" :key="i"
-              class="tuto-dot" :class="{ active: i === tutorialWelcomePage }"></span>
-          </span>
-          <div class="tuto-welcome-actions">
-            <button class="tuto-skip-btn" @click="skipAllTutorialWelcome">Passer</button>
-            <button class="primary" @click="handleTutorialWelcomeBtn">
-              {{ tutorialTyping ? 'Suite ▶' : tutorialWelcomePage < TUTORIAL_WELCOME_PAGES.length - 1 ? 'Suivant ▶' : 'Commencer l\'exploration' }}
-            </button>
-          </div>
-        </div>
+          </template>
+          <footer class="tuto-welcome-footer">
+            <span class="tuto-welcome-dots" aria-hidden="true">
+              <i v-for="(_, i) in TUTORIAL_WELCOME_PAGES" :key="i" :class="{ active: i === tutorialWelcomePage }"></i>
+            </span>
+            <RpgButton variant="slate" size="sm" @click="skipAllTutorialWelcome">Passer</RpgButton>
+            <RpgButton variant="gold" @click="handleTutorialWelcomeBtn">
+              {{ tutorialTyping ? 'Suite' : tutorialWelcomePage < TUTORIAL_WELCOME_PAGES.length - 1 ? 'Suivant' : 'Commencer' }}
+            </RpgButton>
+          </footer>
+        </NpcPanel>
       </article>
     </div>
 
@@ -7185,153 +6478,50 @@ onBeforeUnmount(() => {
 
     <!-- Tutorial end modal (shows when completing the tutorial) -->
     <div v-if="tutorialEndModal" class="overlay-meta" @click.self="tutorialEndModal = false">
-      <article class="meta-modal portal-confirm-modal" @click.stop>
-        <header>
-          <h2 style="color: #6dff9b">Tutoriel terminé !</h2>
-        </header>
-        <p>Bravo ! Tu as terminé la Chambre d'initiation et maîtrises les bases.<br>Que veux-tu faire maintenant ?</p>
-        <div class="row-actions">
-          <button class="primary" @click="startGameFromTutorial">Lancer la partie</button>
-          <button class="secondary" @click="returnToMenuFromTutorial">Menu principal</button>
-        </div>
+      <article class="meta-modal rpg-win portal-confirm-modal" @click.stop>
+        <WinFrame title="Tutoriel terminé !" :icon="GLYPHS.check" tone="good" sub="Bravo ! Tu maîtrises les bases. Que veux-tu faire maintenant ?" :closable="false" center>
+          <template #actions>
+            <RpgButton variant="slate" @click="returnToMenuFromTutorial">Menu principal</RpgButton>
+            <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="startGameFromTutorial">Lancer la partie</RpgButton>
+          </template>
+        </WinFrame>
       </article>
     </div>
 
-    <div v-if="forgeGame" class="idm-overlay">
-      <article class="idm forge-game">
-        <header class="forge-game-head">
-          <h2>Forge — {{ RECIPES.find((r) => r.id === forgeGame.recipeId)?.name }}</h2>
-          <p>Arrête le curseur dans la zone dorée, 3 fois d'affilée, pour obtenir la qualité « Forgé par les dieux ».</p>
-        </header>
-
-        <div class="forge-game-rounds">
-          <span v-for="n in 3" :key="n" class="forge-game-round"
-            :class="{ done: n <= forgeGame.hits, current: n === forgeGame.round + 1 && forgeGame.status !== 'done' }"></span>
-        </div>
-
-        <template v-if="forgeGame.status !== 'done'">
-          <div class="forge-game-bar" :class="forgeGame.status" @pointerdown.prevent="forgeGameStrike">
-            <div class="forge-game-zone" :style="{ left: `${forgeGame.zoneStart}%`, width: `${forgeGame.zoneWidth}%` }"></div>
-            <div class="forge-game-cursor" :style="{ left: `${forgeGame.pos}%` }"></div>
-          </div>
-          <p class="forge-game-feedback" :class="forgeGame.status">
-            <template v-if="forgeGame.status === 'hit'">Frappe parfaite !</template>
-            <template v-else-if="forgeGame.status === 'miss'">Raté… la pièce sera de bonne facture.</template>
-            <template v-else>&nbsp;</template>
-          </p>
-          <button type="button" class="forge-game-strike" :disabled="forgeGame.status !== 'playing'"
-            @pointerdown.prevent="forgeGameStrike">Frapper</button>
-          <small class="forge-game-hint">Clic, tap sur la jauge, Espace ou Entrée</small>
-        </template>
-
-        <template v-else>
-          <p class="forge-game-result" :class="{ perfect: forgeGame.success }">
-            {{ forgeGame.success ? "Chef-d'œuvre ! Forgé par les dieux." : 'Forge terminée : de bonne facture.' }}
-          </p>
-          <div v-if="forgeGame.item" class="forge-game-item" :class="{ 'item-perfect': forgeGame.item.quality === 'perfect' }">
-            <img :src="itemIcon(forgeGame.item)" :data-rarity="forgeGame.item.rarity" alt="" />
-            <div>
-              <strong :style="{ color: rarityColor(forgeGame.item.rarity) }">{{ itemDisplayName(forgeGame.item) }}</strong>
-              <ItemMeta :item="forgeGame.item" />
-              <small>{{ itemDescription(forgeGame.item) }}</small>
-            </div>
-          </div>
-          <button type="button" class="forge-game-strike" @click="closeForgeGame">Continuer</button>
-        </template>
+    <div v-if="forgeGameView" class="overlay-meta forge-overlay">
+      <article class="meta-modal rpg-win forge-modal">
+        <ForgeGame v-bind="forgeGameView" @strike="forgeGameStrike" @close="closeForgeGame" />
       </article>
     </div>
 
     <div v-if="shrineBlessingModal" class="overlay-meta" @click.self="shrineBlessingModal = null">
-      <article class="meta-modal portal-confirm-modal shrine-modal" @click.stop>
-        <header>
-          <h2 style="color: #c7d9f5">Bénédiction de l'autel lunaire</h2>
-        </header>
-        <p>Une lumière argentée vous traverse. Vous gagnez de façon permanente :</p>
-        <ul class="shrine-gains">
-          <li v-for="line in shrineBlessingModal.lines" :key="line">{{ line }}</li>
-        </ul>
-        <div class="row-actions">
-          <button class="primary" @click="shrineBlessingModal = null">Continuer</button>
-        </div>
+      <article class="meta-modal rpg-win shrine-modal" @click.stop>
+        <WinFrame
+          title="Bénédiction lunaire"
+          icon="/assets/Icons/lunar_altar.svg"
+          tone="moon"
+          sub="Une lumière argentée te traverse. Tu gagnes, pour toujours :"
+          :closable="false"
+          center
+        >
+          <div class="rpg-gains">
+            <span v-for="line in shrineBlessingModal.lines" :key="line" class="rpg-gain"><img class="rpg-gain__icon" :src="GLYPHS.moon" alt="" />{{ line }}</span>
+          </div>
+          <template #actions>
+            <RpgButton variant="gold" @click="shrineBlessingModal = null">Continuer</RpgButton>
+          </template>
+        </WinFrame>
       </article>
     </div>
 
-    <div v-if="itemDetailItem" class="idm-overlay" @click.self="itemDetailModal = null">
-      <article class="idm" :class="{ 'idm-perfect': itemDetailItem.quality === 'perfect' }" @click.stop>
-        <div v-if="itemDetailItem.quality === 'perfect'" class="idm-shine" aria-hidden="true"></div>
-        <button type="button" class="idm-close" aria-label="Fermer" @click="itemDetailModal = null">✕</button>
-
-        <header class="idm-head">
-          <div class="idm-icon" :style="{ borderColor: rarityColor(itemDetailItem.rarity) }">
-            <img :src="itemIcon(itemDetailItem)" :data-rarity="itemDetailItem.rarity" alt="" />
-          </div>
-          <div class="idm-title">
-            <h2 :style="{ color: rarityColor(itemDetailItem.rarity) }">{{ itemDisplayName(itemDetailItem) }}</h2>
-            <div class="idm-chips">
-              <span class="idm-chip" :style="{ color: rarityColor(itemDetailItem.rarity), borderColor: rarityColor(itemDetailItem.rarity) }">
-                {{ rarityLabel(itemDetailItem.rarity) }}
-              </span>
-              <span v-if="itemQuality(itemDetailItem)" class="idm-chip">
-                <img :src="itemQuality(itemDetailItem).icon" alt="" />
-                {{ itemQuality(itemDetailItem).label }}
-              </span>
-              <span v-if="itemDetailIsEquipped" class="idm-chip idm-chip-equipped">Équipé</span>
-            </div>
-          </div>
-        </header>
-
-        <section v-if="!itemDetailIsEquipped" class="idm-section idm-compare-section">
-          <h3>Comparaison avec l'équipement actuel</h3>
-          <p class="idm-sub">{{ equippedComparisonLabel(itemDetailItem) }}</p>
-          <div class="idm-compare">
-            <div v-for="row in equipmentCompareRows(itemDetailItem)" :key="`detail-${row.id}`"
-              class="idm-compare-row" :class="statDeltaClass(row.delta)">
-              <span class="idm-compare-label">{{ row.label }}</span>
-              <span class="idm-compare-values">{{ row.equipped }} <span class="idm-arrow">→</span> <b>{{ row.candidate }}</b></span>
-              <strong class="idm-delta">{{ statDeltaLabel(row.delta) }}</strong>
-            </div>
-          </div>
-          <template v-if="bonusCompareRows(itemDetailItem).length">
-            <h4 class="idm-bonus-title">Bonus</h4>
-            <div class="idm-bonus-compare">
-              <div v-for="row in bonusCompareRows(itemDetailItem)" :key="`bonus-${row.id}`"
-                class="idm-bonus-row" :class="statDeltaClass(row.delta)">
-                <span class="idm-bonus-label">{{ row.label }}</span>
-                <span class="idm-bonus-values">{{ row.equipped }} <span class="idm-arrow">→</span> <b>{{ row.candidate }}</b></span>
-                <strong class="idm-bonus-delta">{{ row.deltaText }}</strong>
-              </div>
-            </div>
+    <div v-if="itemDetailView" class="overlay-meta" @click="itemDetailModal = null">
+      <article class="meta-modal rpg-win item-detail-modal" @click.stop>
+        <WinFrame :title="itemDetailView.typeLabel || 'Équipement'" :icon="itemDetailView.slotIcon" @close="itemDetailModal = null">
+          <ItemSheet :detail="itemDetailView" />
+          <template v-if="itemDetailIsEquipped" #actions>
+            <RpgButton variant="slate" @click="unequipAction(itemDetailItem.slot); itemDetailModal = null">Déséquiper</RpgButton>
           </template>
-        </section>
-
-        <div class="idm-stats">
-          <div class="idm-stat">
-            <span class="idm-stat-label">Attaque</span>
-            <strong>{{ itemDetailItem.attack ?? 0 }}</strong>
-          </div>
-          <div class="idm-stat">
-            <span class="idm-stat-label">Défense</span>
-            <strong>{{ itemDetailItem.defense ?? 0 }}</strong>
-          </div>
-        </div>
-
-        <section class="idm-section">
-          <h3>Bonus</h3>
-          <ul v-if="itemAffixes(itemDetailItem).length" class="idm-list">
-            <li v-for="bonus in itemAffixes(itemDetailItem)" :key="bonus">{{ bonus }}</li>
-          </ul>
-          <p v-else class="idm-empty">Aucun bonus.</p>
-        </section>
-
-        <section v-if="!itemDetailIsEquipped && equippedItemForComparison(itemDetailItem) && itemAffixes(equippedItemForComparison(itemDetailItem)).length" class="idm-section">
-          <h3>Bonus de l'objet équipé</h3>
-          <ul class="idm-list idm-list-muted">
-            <li v-for="bonus in itemAffixes(equippedItemForComparison(itemDetailItem))" :key="`eq-${bonus}`">{{ bonus }}</li>
-          </ul>
-        </section>
-
-        <button v-if="itemDetailIsEquipped" type="button" class="idm-unequip"
-          @click="unequipAction(itemDetailItem.slot); itemDetailModal = null">Déséquiper</button>
+        </WinFrame>
       </article>
     </div>
   </main>
@@ -7439,29 +6629,12 @@ button.secondary {
 }
 
 
-.modal-close-btn {
-  display: block;
-  margin: 14px auto 0;
-  min-width: 180px;
-  padding: 10px 18px;
-  font-size: 0.98rem;
-  text-align: center;
-}
-
 .gold-btn-icon {
   width: 14px;
   height: 14px;
   object-fit: contain;
   vertical-align: -2px;
   margin-left: 2px;
-}
-
-.recycle-btn-icon {
-  width: 15px;
-  height: 15px;
-  object-fit: contain;
-  vertical-align: -3px;
-  margin-right: 4px;
 }
 
 .no-wrap-line {
@@ -7485,8 +6658,7 @@ button.danger {
 }
 
 .inventory ul,
-.meta-modal ul,
-.combat-log-panel ul {
+.meta-modal ul {
   margin: 0;
   padding-left: 0;
   list-style: none;
@@ -7503,13 +6675,6 @@ button.danger {
   gap: 4px;
 }
 
-.material-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  list-style: none;
-}
-
 .material-icon {
   width: 28px;
   height: 28px;
@@ -7518,52 +6683,6 @@ button.danger {
   image-rendering: pixelated;
   border-radius: 0;
 }
-
-.material-icon-sm {
-  width: 22px;
-  height: 22px;
-}
-
-.material-label {
-  flex: 1;
-  font-size: 0.85rem;
-  color: #ccc;
-}
-
-.material-qty {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #e8d48b;
-  min-width: 24px;
-  text-align: right;
-}
-
-
-.characteristics-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
-}
-
-.char-item {
-  border: 1px solid rgba(244, 203, 135, 0.25);
-  border-radius: 0;
-  padding: 6px;
-  background: rgba(29, 19, 12, 0.72);
-  display: grid;
-  gap: 2px;
-}
-
-.char-item span {
-  font-size: 0.74rem;
-  color: #d6c69f;
-}
-
-.char-item strong {
-  font-size: 0.95rem;
-  color: #f8efdb;
-}
-
 
 
 .quest-panel {
@@ -7587,94 +6706,6 @@ button.danger {
   transform: translateX(0);
 }
 
-.quest-panel-title {
-  margin: 0 0 12px;
-  color: #ffd99c;
-}
-
-.quest-panel-section {
-  margin-bottom: 18px;
-}
-
-.quest-panel-section h3 {
-  margin: 0 0 8px;
-  font-size: 0.95rem;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: rgba(255, 217, 156, 0.8);
-}
-
-.quest-panel-empty {
-  font-size: 0.85rem;
-  opacity: 0.6;
-}
-
-.quest-panel-claim { margin-top: 6px; width: 100%; padding: 8px; font-weight: 700; border-radius: 0; border: 1px solid #ffe2a0; background: radial-gradient(circle at 35% 28%, #ffe3a3 0%, #e0a640 55%, #a86a16 100%); color: #2a1706; }
-.quest-panel-entry {
-  border: 1px solid rgba(255, 217, 156, 0.18);
-  border-radius: 0;
-  padding: 8px 10px;
-  margin-bottom: 8px;
-  background: rgba(0, 0, 0, 0.2);
-}
-
-.quest-panel-entry h4 {
-  margin: 0 0 4px;
-  font-size: 0.92rem;
-}
-
-.quest-panel-entry p {
-  margin: 0;
-  font-size: 0.8rem;
-  opacity: 0.85;
-}
-
-.quest-panel-progress {
-  margin-top: 4px;
-  font-weight: 600;
-}
-
-.quest-panel-ready {
-  border-color: rgba(124, 230, 150, 0.6);
-}
-
-.quest-panel-ready .quest-panel-progress {
-  color: #8af0a5;
-}
-
-.quest-panel-done {
-  opacity: 0.6;
-}
-
-
-.quest-offer {
-  border: 1px solid rgba(255, 217, 156, 0.18);
-  border-radius: 0;
-  padding: 8px 10px;
-  margin-bottom: 8px;
-  background: rgba(0, 0, 0, 0.2);
-}
-
-.quest-offer-name {
-  margin: 0 0 4px;
-}
-
-.quest-offer-desc {
-  margin: 0 0 6px;
-  font-size: 0.85rem;
-  opacity: 0.85;
-}
-
-.quest-offer-progress {
-  margin: 0 0 6px;
-  font-weight: 600;
-  font-size: 0.85rem;
-}
-
-.quest-offer-pending {
-  opacity: 0.7;
-  font-weight: 400;
-}
 
 
 .damage-flash {
@@ -7762,195 +6793,6 @@ button.danger {
   background: rgba(27, 18, 12, 0.74);
 }
 
-.npc-modal {
-  position: relative;
-  max-height: min(460px, calc(100vh - 80px));
-}
-
-.npc-modal-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-}
-
-.craft-filter-row {
-  margin-bottom: 6px;
-}
-
-.craft-filter-select {
-  width: 100%;
-}
-
-.npc-head {
-  display: flex;
-  gap: 9px;
-}
-
-.npc-head-avatar {
-  width: 52px;
-  height: 52px;
-  flex-shrink: 0;
-  border-radius: 0;
-}
-
-.npc-head-avatar .animated-avatar-strip {
-  width: 400%;
-}
-
-.characteristics-modal {
-  width: min(90vw, 560px);
-}
-
-.characteristics-hero {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin: 8px 0 12px;
-}
-
-.characteristics-avatar {
-  width: 72px;
-  height: 72px;
-}
-
-.characteristics-avatar .animated-avatar-strip {
-  width: 400%;
-}
-
-.npc-head-scene {
-  display: grid;
-  gap: 8px;
-}
-
-.npc-scene-sprites {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.npc-scene-unit {
-  display: grid;
-  gap: 4px;
-  justify-items: center;
-  border: 1px solid rgba(244, 207, 142, 0.22);
-  border-radius: 0;
-  padding: 6px;
-  background: rgba(21, 13, 8, 0.7);
-}
-
-.npc-scene-unit small {
-  color: #d5c39f;
-}
-
-.npc-scene-avatar {
-  width: 74px;
-  height: 74px;
-}
-
-.npc-scene-avatar .animated-avatar-strip {
-  width: 400%;
-}
-
-.npc-scene-avatar-right {
-  transform: scaleX(-1);
-}
-
-.npc-scene-dialogue {
-  border: 1px solid rgba(245, 208, 142, 0.24);
-  border-radius: 0;
-  padding: 8px;
-  background: rgba(24, 16, 10, 0.72);
-}
-
-.npc-scene-dialogue h2 {
-  margin: 0 0 6px;
-}
-
-.npc-dialogue-flow {
-  margin: 0;
-  min-height: 1.6em;
-  animation: npc-flow 280ms ease-out;
-}
-
-.npc-actions {
-  margin-top: 7px;
-  display: grid;
-  gap: 5px;
-}
-
-.craft-recipes-wrap {
-  position: relative;
-  overflow: hidden;
-}
-
-.craft-recipes-wrap:has(button)::after {
-  content: '';
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  right: 0;
-  height: 32px;
-  background: linear-gradient(to bottom, transparent, rgba(25, 16, 10, 0.92));
-  pointer-events: none;
-  z-index: 1;
-}
-
-.craft-cost-row {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.craft-recipe-header {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-}
-
-.craft-recipe-icon {
-  width: 30px;
-  height: 30px;
-  object-fit: contain;
-  image-rendering: pixelated;
-  flex-shrink: 0;
-  opacity: 0.9;
-}
-
-.craft-recipe-name {
-  font-weight: 700;
-  font-size: 0.9rem;
-  flex: 1;
-}
-
-.craft-recipe-rarity {
-  font-weight: 400;
-  font-size: 0.78rem;
-  opacity: 0.8;
-}
-
-.craft-recipes-list {
-  display: grid;
-  gap: 5px;
-  max-height: min(260px, calc(100vh - 300px));
-  overflow-y: auto;
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.craft-recipes-list::-webkit-scrollbar {
-  display: none;
-}
-
-
-.item-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 0;
-  object-fit: cover;
-  image-rendering: pixelated;
-  border: 1px solid rgba(255, 203, 131, 0.35);
-}
 
 .inventory li {
   display: flex;
@@ -7961,20 +6803,7 @@ button.danger {
   background: rgba(23, 15, 10, 0.5);
 }
 
-.item-main p {
-  margin: 2px 0;
-}
-
-.item-affix {
-  font-size: 0.76rem;
-  color: #bde7ff;
-}
-
 .shrine-gains { list-style: none; padding: 0; margin: 8px 0 14px; display: flex; flex-direction: column; gap: 4px; color: #bde7ff; font-weight: 600; }
-.hub-equip-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
-.hub-detail-btn { font-size: 0.85rem; font-weight: 600; padding: 8px 14px; min-height: 38px; border-radius: 0; border: 1px solid rgba(255, 217, 156, 0.35); background: rgba(255, 217, 156, 0.08); color: #ffd99c; cursor: pointer; }
-.hub-detail-btn:hover { background: rgba(255, 217, 156, 0.16); }
-.hub-unequip-btn { border-color: rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.08); color: #ffb4a3; }
 img[data-rarity="legendary"] {
   filter: drop-shadow(0 0 4px rgba(255, 200, 70, 0.95)) drop-shadow(0 0 9px rgba(255, 176, 30, 0.55));
   animation: aura-legendary 2.4s ease-in-out infinite;
@@ -7991,7 +6820,6 @@ img[data-rarity="mythic"] {
   0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 110, 200, 0.12)) drop-shadow(0 0 3px rgba(255, 60, 170, 0.08)); }
   50% { filter: drop-shadow(0 0 4px rgba(255, 150, 220, 1)) drop-shadow(0 0 11px rgba(255, 60, 170, 0.95)); }
 }
-.hub-card-clickable { cursor: pointer; }
 .tuto-coach { position: fixed; z-index: 9500; width: min(360px, calc(100vw - 16px)); box-sizing: border-box; display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; border-radius: 0; background: linear-gradient(165deg, #241409, #150c06); border: 1px solid rgba(224, 166, 64, 0.7); box-shadow: 0 10px 34px rgba(0, 0, 0, 0.7); color: #f3e6d6; }
 .tuto-coach-arrow { position: absolute; left: var(--arrow-x); width: 16px; height: 16px; background: #241409; border: 1px solid rgba(224, 166, 64, 0.7); transform: translateX(-50%) rotate(45deg); }
 .tuto-coach.placement-below .tuto-coach-arrow { top: -9px; border-right: none; border-bottom: none; }
@@ -8013,40 +6841,10 @@ img[data-rarity="mythic"] {
 @media (max-width: 640px) {
   .ap-panel { gap: 7px; padding: 5px 9px; }
   .ap-pip { width: 12px; height: 12px; }
-  .hub-inv-card { flex-wrap: wrap; }
-  .hub-inv-info { flex: 1 1 calc(100% - 70px); }
-  .hub-inv-actions { flex: 1 1 100%; }
-  .hub-inv-actions .hub-action-btn { flex: 1 1 auto; padding: 9px 12px; }
 }
 .boss-charge-warning { margin: 4px 0 0; padding: 4px 8px; border-radius: 0; background: rgba(255, 90, 60, 0.16); border: 1px solid rgba(255, 110, 80, 0.5); color: #ffb4a3; font-size: 0.78rem; animation: boss-charge-pulse 1s ease-in-out infinite; }
 @keyframes boss-charge-pulse { 0%, 100% { opacity: 0.75; } 50% { opacity: 1; } }
 
-.idm-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 10000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  background: rgba(14, 8, 4, 0.82);
-  backdrop-filter: blur(3px);
-}
-.idm {
-  position: relative;
-  width: min(420px, 100%);
-  max-height: calc(100vh - 32px);
-  overflow-y: auto;
-  padding: 20px 18px 18px;
-  border-radius: 0;
-  background: linear-gradient(165deg, #241409 0%, #150c06 100%);
-  border: 1px solid rgba(214, 140, 60, 0.55);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 200, 140, 0.12);
-  color: #f3e6d6;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
 .item-perfect { position: relative; overflow: hidden; }
 .item-perfect::after { content: ''; position: absolute; top: -20%; bottom: -20%; left: 0; width: 40%; pointer-events: none; background: linear-gradient(105deg, transparent 0%, rgba(255, 236, 190, 0) 30%, rgba(255, 236, 190, 0.22) 50%, rgba(255, 236, 190, 0) 70%, transparent 100%); transform: translateX(-130%) skewX(-18deg); animation: idm-shine-sweep 3.6s ease-in-out infinite; z-index: 3; }
 .forge-game { text-align: center; }
@@ -8077,56 +6875,14 @@ img[data-rarity="mythic"] {
 @keyframes idm-shine-sweep { 0% { transform: translateX(-130%) skewX(-18deg); } 55%, 100% { transform: translateX(330%) skewX(-18deg); } }
 .idm > *:not(.idm-shine) { position: relative; z-index: 1; }
 .idm > .idm-close { position: absolute; }
-.idm-close {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border-radius: 50%;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.05);
-  color: #cfd6e4;
-  cursor: pointer;
-}
 .idm-head { display: flex; gap: 14px; align-items: center; padding-right: 30px; }
-.idm-icon {
-  flex: none;
-  width: 60px;
-  height: 60px;
-  display: grid;
-  place-items: center;
-  border-radius: 0;
-  border: 2px solid;
-  background: rgba(255, 255, 255, 0.04);
-}
 .idm-icon img { width: 40px; height: 40px; object-fit: contain; image-rendering: pixelated; }
 .idm-title { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .idm-title h2 { margin: 0; font-size: 1.15rem; line-height: 1.2; overflow-wrap: anywhere; }
 .idm-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.idm-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  font-size: 0.72rem;
-  color: #cfd6e4;
-}
 .idm-chip img { width: 13px; height: 13px; }
 .idm-chip-equipped { color: #7fe3a1; border-color: rgba(127, 227, 161, 0.5); }
 .idm-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.idm-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  padding: 8px;
-  border-radius: 0;
-  background: rgba(255, 190, 120, 0.07);
-}
 .idm-stat strong { font-size: 1.3rem; }
 .idm-stat-label { font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; color: #c9a37c; }
 .idm-section { display: flex; flex-direction: column; gap: 6px; }
@@ -8162,73 +6918,7 @@ img[data-rarity="mythic"] {
 .idm-bonus-row.delta-down .idm-bonus-delta { color: #ff8a7a; }
 .idm-bonus-row.delta-flat .idm-bonus-delta { color: #c9b49a; }
 .idm-unequip { padding: 10px; border-radius: 0; border: 1px solid rgba(255, 130, 110, 0.45); background: rgba(255, 110, 90, 0.1); color: #ffb4a3; font-size: 0.9rem; font-weight: 600; cursor: pointer; }
-.item-quality-row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 0.72rem;
-  color: #d8cdb8;
-}
 
-.item-quality-icon {
-  width: 13px;
-  height: 13px;
-  object-fit: contain;
-}
-
-.row-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.item-compare-tooltip {
-  width: min(304px, 84vw);
-  border: 1px solid rgba(241, 199, 132, 0.5);
-  border-radius: 0;
-  padding: 8px;
-  background: linear-gradient(145deg, rgba(23, 15, 9, 0.96), rgba(49, 35, 26, 0.96));
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
-}
-
-.item-compare-tooltip.floating {
-  position: fixed;
-  z-index: 120;
-  pointer-events: none;
-}
-
-
-.compare-title {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-}
-
-.compare-equipped-name {
-  margin: 3px 0 7px;
-  font-size: 0.73rem;
-  color: #d7c7a2;
-}
-
-.compare-head,
-.compare-row {
-  display: grid;
-  grid-template-columns: 1fr 0.8fr 0.8fr 0.8fr;
-  gap: 5px;
-  align-items: center;
-  font-size: 0.72rem;
-}
-
-.compare-head {
-  margin-bottom: 3px;
-  color: #b9ced8;
-}
-
-.compare-row {
-  border-top: 1px solid rgba(241, 199, 132, 0.2);
-  padding-top: 3px;
-}
 
 .delta-up {
   color: #86f0af;
@@ -8264,112 +6954,10 @@ img[data-rarity="mythic"] {
   background: rgba(30, 4, 4, 0.88);
 }
 
-.tuto-tip-bubble {
-  background: rgba(255, 220, 100, 0.1);
-  border: 1px solid rgba(255, 220, 100, 0.35);
-  border-radius: 0;
-  padding: 6px 10px;
-  font-size: 0.78rem;
-  color: #ffd166;
-  margin-top: 6px;
-  line-height: 1.45;
-}
-.tuto-tip-turn {
-  margin-bottom: 4px;
-}
-
 .tuto-welcome-overlay {
   z-index: 200;
 }
-.tuto-welcome-modal {
-  max-width: 480px;
-  padding: 16px;
-}
-.tuto-welcome-npc {
-  display: flex;
-  gap: 14px;
-  align-items: flex-start;
-  margin-bottom: 14px;
-}
-.tuto-welcome-avatar {
-  flex-shrink: 0;
-  width: 72px;
-  height: 72px;
-  border: 1px solid rgba(247, 204, 133, 0.3);
-  border-radius: 0;
-  background: rgba(0, 0, 0, 0.3);
-}
-.tuto-welcome-content {
-  flex: 1;
-}
-.tuto-welcome-name {
-  display: block;
-  color: #ffd166;
-  font-size: 0.88rem;
-  margin-bottom: 8px;
-}
-.tuto-welcome-text {
-  min-height: 90px;
-  cursor: pointer;
-}
 
-.tuto-welcome-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-.tuto-welcome-dots {
-  display: flex;
-  gap: 6px;
-  align-items: center;
-}
-
-.tuto-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
-  transition: background 0.2s;
-}
-
-.tuto-dot.active {
-  background: #ffd166;
-}
-
-.tuto-welcome-actions {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.tuto-skip-btn {
-  background: none;
-  border: none;
-  color: rgba(180, 160, 120, 0.7);
-  font-size: 0.78rem;
-  cursor: pointer;
-  padding: 4px 8px;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.tuto-skip-btn:hover {
-  color: rgba(220, 200, 160, 0.9);
-}
-.tuto-welcome-text p {
-  white-space: pre-line;
-  font-size: 0.85rem;
-  color: rgba(220, 207, 175, 0.9);
-  line-height: 1.55;
-  margin: 0;
-}
-.tuto-cursor {
-  display: inline-block;
-  animation: tuto-blink 0.65s step-end infinite;
-}
 @keyframes tuto-blink {
   50% { opacity: 0; }
 }
@@ -8490,17 +7078,6 @@ img[data-rarity="mythic"] {
   }
 }
 
-.combat-intro-text {
-  margin: 0;
-  font-size: 1.35rem;
-  color: #e8dcc8;
-  text-align: center;
-}
-
-.combat-intro-text strong {
-  color: #f5c987;
-}
-
 .combat-intro-sprite-box {
   width: 160px;
   height: 160px;
@@ -8528,546 +7105,6 @@ img[data-rarity="mythic"] {
   image-rendering: pixelated;
   image-rendering: crisp-edges;
   filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.5));
-}
-
-.combat-intro-skip {
-  margin: 0;
-  font-size: 0.8rem;
-  color: rgba(220, 207, 175, 0.7);
-}
-
-.combat-modal {
-  width: min(96vw, 1520px);
-  min-height: 92vh;
-  max-height: 92vh;
-  overflow: auto;
-  border-radius: 0;
-  border: 1px solid rgba(252, 208, 135, 0.4);
-  background: linear-gradient(152deg, rgba(19, 12, 8, 0.98), rgba(48, 16, 10, 0.95));
-  padding: 14px;
-  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.55);
-  transition: background 0.6s ease, border-color 0.6s ease;
-}
-.combat-modal.turn-player {
-  background: linear-gradient(152deg, rgba(16, 10, 6, 0.98), rgba(24, 15, 10, 0.97));
-  border-color: rgba(40, 70, 130, 0.35);
-}
-.combat-modal.turn-enemy {
-  background: linear-gradient(152deg, rgba(28, 5, 5, 0.98), rgba(42, 8, 8, 0.96));
-  border-color: rgba(180, 60, 60, 0.38);
-}
-
-.combat-modal-outro {
-  border-color: rgba(255, 224, 150, 0.5);
-}
-
-.combat-modal-head {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
-  padding: 10px;
-  border-radius: 0;
-  border: 1px solid rgba(240, 196, 122, 0.25);
-  background: rgba(21, 13, 8, 0.65);
-}
-
-.combat-head-main {
-  display: grid;
-  gap: 5px;
-}
-
-.combat-head-main h2 {
-  margin: 0;
-  letter-spacing: 0.03em;
-}
-
-.combat-subline {
-  margin: 0;
-  display: flex;
-  gap: 8px;
-  align-items: center;
-  flex-wrap: wrap;
-  font-size: 0.84rem;
-  color: #dccfaf;
-}
-
-.turn-pill {
-  display: inline-block;
-  border-radius: 999px;
-  padding: 2px 10px;
-  border: 1px solid rgba(143, 219, 255, 0.7);
-  background: rgba(22, 102, 133, 0.8);
-  color: #e5f7ff;
-  font-weight: 700;
-}
-
-.turn-pill.enemy {
-  border-color: rgba(255, 193, 137, 0.72);
-  background: rgba(151, 63, 40, 0.82);
-  color: #ffe5cd;
-}
-
-.combat-modal-body {
-  margin-top: 10px;
-  display: grid;
-  grid-template-columns: minmax(280px, 1fr) minmax(460px, 1.35fr) minmax(280px, 1fr);
-  gap: 10px;
-  align-items: start;
-}
-
-.combat-actions-panel,
-.combat-scene-panel,
-.combat-dialogue-panel,
-.combat-log-panel {
-  border: 1px solid rgba(240, 198, 123, 0.24);
-  border-radius: 0;
-  padding: 10px;
-  background: rgba(21, 13, 8, 0.65);
-}
-
-.combat-scene-panel {
-  min-height: 400px;
-}
-
-.combat-dialogue-panel {
-  border-color: rgba(240, 198, 123, 0.45);
-  position: relative;
-  height: 110px;
-  overflow: hidden;
-  padding: 0;
-  cursor: pointer;
-  user-select: none;
-}
-
-.combat-dialogue-inner {
-  position: absolute;
-  inset: 0;
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: 5px;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.combat-log-panel {
-  display: none;
-}
-
-.dialogue-history {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.dialogue-line {
-  margin: 0;
-  font-size: 0.83rem;
-  line-height: 1.45;
-  word-break: break-word;
-}
-
-.dialogue-old {
-  opacity: 0.62;
-  font-size: 0.75rem;
-}
-
-.dialogue-live {
-  color: #e8d4a8;
-}
-
-.dialogue-line.log-player { color: #9fe0ff; }
-.dialogue-line.log-enemy { color: #ffc48f; }
-.dialogue-line.log-received { color: #ff8f8f; }
-.dialogue-line.log-crit { color: #ffe27e; font-weight: 700; }
-.dialogue-line.log-heal { color: #9df5b8; }
-.dialogue-line.log-status { color: #d3b2ff; }
-
-.dialogue-waiting {
-  margin: 0;
-  color: rgba(232, 212, 168, 0.3);
-  font-size: 0.85rem;
-  letter-spacing: 0.15em;
-}
-
-.dialogue-cursor {
-  display: inline-block;
-  animation: blink-cursor 0.65s step-end infinite;
-  margin-left: 1px;
-}
-
-@keyframes blink-cursor {
-  50% { opacity: 0; }
-}
-
-.panel-title {
-  margin: 0 0 7px;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.panel-title img {
-  width: 18px;
-  height: 18px;
-  image-rendering: pixelated;
-}
-
-.combat-actions-panel {
-  display: grid;
-  gap: 8px;
-}
-
-.combat-command-block,
-.combat-skills-block {
-  display: grid;
-  gap: 7px;
-  min-width: 0;
-}
-
-.skills-panel-end-turn {
-  display: none;
-}
-
-.combat-actions-sub,
-.combat-inventory-sub {
-  display: contents;
-}
-
-.combat-mobile-menu,
-.combat-mobile-back {
-  display: none;
-}
-
-.skill-btn-name {
-  display: block;
-}
-
-.skill-btn-cost {
-  display: none;
-}
-
-.ic-ap { display: inline-block; flex-shrink: 0; width: 11px; height: 11px; margin-right: 3px; vertical-align: -1px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #d8f4ff, #4fb4ff 55%, #1f74c8); box-shadow: 0 0 4px rgba(110, 200, 255, 0.8); }
-.ic-img { display: inline-block; flex-shrink: 0; width: 13px; height: 13px; margin-right: 3px; vertical-align: -2px; object-fit: contain; }
-.skill-stat, .potions-grid-cost, .skill-btn-cd { display: inline-flex; align-items: center; }
-.skill-cost-inline { display: inline-flex; gap: 6px; vertical-align: middle; margin: 0 2px; }
-.skill-cost-pill { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; color: #e6eefa; }
-
-.skill-btn-cd {
-  display: inline-block;
-  margin-top: 0;
-  vertical-align: middle;
-  padding: 1px 5px;
-  border-radius: 0;
-  font-size: 0.65rem;
-  font-weight: 700;
-  background: rgba(180, 60, 40, 0.55);
-  color: #ffb8a0;
-  border: 1px solid rgba(255, 120, 80, 0.4);
-  line-height: 1.3;
-}
-
-.skill-btn-cd-ready {
-  background: rgba(40, 140, 60, 0.45);
-  color: #a0ffb0;
-  border-color: rgba(60, 200, 80, 0.35);
-}
-
-.skills-grid,
-.potions-grid {
-  display: grid;
-  gap: 4px;
-}
-
-.combat-actions-row {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.combat-endturn-flee-row {
-  display: flex;
-  gap: 4px;
-}
-
-.combat-endturn-flee-row button:first-child {
-  flex: 1;
-}
-
-.combat-attack-standalone {
-  display: none;
-}
-
-.combat-flee-desktop {
-  flex: 0 0 38%;
-}
-
-.potions-grid-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 8px;
-  min-height: 48px;
-  text-align: left;
-}
-
-.potions-grid-icon {
-  width: 20px;
-  height: 20px;
-  flex-shrink: 0;
-  image-rendering: pixelated;
-  object-fit: contain;
-}
-
-.potions-grid-body {
-  display: grid;
-  gap: 0;
-  min-width: 0;
-  flex: 1;
-}
-
-.potions-grid-name {
-  font-size: 0.78rem;
-  line-height: 1.2;
-}
-
-.potions-grid .consumable-effect {
-  font-size: 0.82rem;
-  opacity: 0.92;
-  line-height: 1.2;
-}
-
-.potions-grid-cost {
-  flex-shrink: 0;
-  margin-left: auto;
-  font-size: 0.8rem;
-  opacity: 0.9;
-}
-
-.skills-grid button {
-  text-align: left;
-}
-
-.consumable-tabs {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.consumable-tab {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 7px;
-}
-
-.consumable-tab img {
-  width: 14px;
-  height: 14px;
-  image-rendering: pixelated;
-}
-
-.consumable-tab small {
-  font-size: 0.72rem;
-  opacity: 0.8;
-}
-
-.consumable-tab.active {
-  border-color: rgba(250, 216, 138, 0.82);
-  background: linear-gradient(136deg, rgba(26, 106, 128, 0.92), rgba(79, 51, 32, 0.92));
-}
-
-
-.battle-stage {
-  position: relative;
-  min-height: 380px;
-  border-radius: 0;
-  overflow: hidden;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  justify-items: center;
-  align-items: end;
-  gap: 18px;
-  padding: 12px;
-  background-size: cover;
-  background-position: center;
-  isolation: isolate;
-}
-
-.battle-stage::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(circle at 50% 115%, rgba(255, 213, 139, 0.2), transparent 52%),
-    linear-gradient(180deg, rgba(18, 12, 8, 0.24), rgba(14, 9, 6, 0.74));
-  z-index: 0;
-}
-
-.battle-stage>* {
-  position: relative;
-  z-index: 1;
-}
-
-.battle-scene-topline {
-  grid-column: 1 / -1;
-  align-self: start;
-  justify-self: center;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 4px 11px;
-  border-radius: 999px;
-  border: 1px solid rgba(248, 211, 140, 0.34);
-  background: rgba(15, 10, 6, 0.66);
-  font-size: 0.8rem;
-  color: #f1deba;
-}
-
-.battle-outro-tag {
-  position: absolute;
-  top: 44px;
-  left: 50%;
-  transform: translateX(-50%);
-  border: 1px solid rgba(255, 232, 164, 0.45);
-  border-radius: 999px;
-  padding: 4px 12px;
-  background: rgba(15, 36, 18, 0.66);
-  font-weight: 700;
-  letter-spacing: 0.05em;
-}
-
-.battle-outro-tag.defeat {
-  background: rgba(53, 15, 15, 0.72);
-}
-
-.battle-unit {
-  display: grid;
-  gap: 8px;
-  align-content: end;
-  justify-items: center;
-  text-align: center;
-  min-height: 300px;
-  width: 100%;
-}
-
-.battle-unit.player {
-  padding-right: 0;
-}
-
-.battle-unit.enemy {
-  justify-items: center;
-  text-align: center;
-  padding-left: 0;
-}
-
-.battle-unit-hud {
-  min-width: 0;
-  box-sizing: border-box;
-  overflow: hidden;
-  width: min(100%, 246px);
-  border: 1px solid rgba(241, 199, 123, 0.32);
-  border-radius: 0;
-  padding: 8px;
-  background: rgba(16, 11, 7, 0.76);
-}
-
-.battle-unit.active .battle-unit-hud {
-  border-color: rgba(255, 226, 160, 0.8);
-  box-shadow: 0 0 0 1px rgba(255, 226, 160, 0.32);
-}
-
-.battle-hud-meta {
-  margin: 4px 0 0;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  font-size: 0.78rem;
-  color: #d7d7d7;
-}
-
-.battle-bars {
-  display: grid;
-  gap: 6px;
-  margin-top: 6px;
-}
-
-.battle-bar {
-  height: 10px;
-  border-radius: 999px;
-  overflow: hidden;
-  border: 1px solid rgba(223, 194, 144, 0.34);
-  background: rgba(15, 11, 8, 0.85);
-}
-
-.battle-bar span {
-  display: block;
-  height: 100%;
-  transition: width 240ms ease;
-}
-
-.battle-bar.hp span {
-  background: linear-gradient(90deg, #a53732, #dc7f58);
-}
-
-.battle-bar.mana span {
-  background: linear-gradient(90deg, #1f6f86, #4eb7e0);
-}
-
-.battle-effect-pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  margin-top: 5px;
-  min-height: 28px;
-  align-content: flex-start;
-}
-
-.battle-effect-pill {
-  font-size: 0.68rem;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 0;
-  letter-spacing: 0.02em;
-}
-
-.battle-effect-pill small {
-  font-weight: 400;
-  opacity: 0.85;
-}
-
-.eff-buff {
-  background: rgba(80, 200, 120, 0.25);
-  border: 1px solid rgba(80, 200, 120, 0.6);
-  color: #7fffb0;
-}
-
-.eff-debuff {
-  background: rgba(220, 80, 80, 0.22);
-  border: 1px solid rgba(220, 80, 80, 0.55);
-  color: #ff9090;
-}
-
-.eff-status {
-  background: rgba(180, 100, 220, 0.22);
-  border: 1px solid rgba(180, 100, 220, 0.55);
-  color: #d8a0ff;
-}
-
-.eff-guard {
-  background: rgba(80, 160, 220, 0.22);
-  border: 1px solid rgba(80, 160, 220, 0.55);
-  color: #90d0ff;
-}
-
-.eff-dot {
-  background: rgba(220, 140, 60, 0.22);
-  border: 1px solid rgba(220, 140, 60, 0.55);
-  color: #ffbb70;
 }
 
 .battle-actor {
@@ -9200,40 +7237,6 @@ img[data-rarity="mythic"] {
 
 .battle-popup.heal {
   color: #abf3be;
-}
-
-.end-turn-btn {
-  border-color: rgba(255, 236, 141, 0.9);
-  background: linear-gradient(130deg, #b4691a, #e59b2f);
-  color: #231106;
-  font-weight: 700;
-  animation: pulse-turn 1.3s ease-in-out infinite;
-}
-
-.combat-flee-desktop {
-  background: rgba(140, 40, 40, 0.28);
-  border: 1px solid rgba(210, 80, 80, 0.5);
-  color: #f0a8a8;
-  font-weight: 600;
-}
-.combat-flee-desktop:not(:disabled):hover {
-  background: rgba(170, 50, 50, 0.44);
-  border-color: rgba(230, 100, 100, 0.7);
-}
-.combat-flee-desktop:disabled {
-  opacity: 0.45;
-}
-
-@keyframes pulse-turn {
-
-  0%,
-  100% {
-    transform: scale(1);
-  }
-
-  50% {
-    transform: scale(1.03);
-  }
 }
 
 @keyframes battler-idle {
@@ -9420,68 +7423,6 @@ img[data-rarity="mythic"] {
   }
 }
 
-.skills-grid small {
-  display: block;
-  margin-top: 3px;
-  font-size: 0.72rem;
-  opacity: 0.9;
-}
-
-.combat-log-panel {
-  display: block;
-  position: relative;
-  height: 220px;
-  overflow: hidden;
-  flex-shrink: 0;
-  padding: 0;
-}
-
-.combat-log-inner {
-  position: absolute;
-  inset: 0;
-  padding: 10px;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.combat-log-panel li {
-  border-left: 3px solid transparent;
-  padding-left: 6px;
-}
-
-.combat-log-panel li.log-player {
-  color: #9fe0ff;
-}
-
-.combat-log-panel li.log-enemy {
-  color: #ffc48f;
-}
-
-.combat-log-panel li.log-damage {
-  border-left-color: rgba(255, 121, 90, 0.8);
-}
-
-.combat-log-panel li.log-received {
-  color: #ff8f8f;
-}
-
-.combat-log-panel li.log-crit {
-  color: #ffe27e;
-  font-weight: 700;
-}
-
-.combat-log-panel li.log-heal {
-  color: #9df5b8;
-}
-
-.combat-log-panel li.log-status {
-  color: #d3b2ff;
-}
-
-.combat-log-panel li.log-buff {
-  color: #7fffb0;
-}
-
 .dialogue-line.log-buff { color: #7fffb0; }
 
 .overlay-meta {
@@ -9509,60 +7450,125 @@ img[data-rarity="mythic"] {
   display: none;
 }
 
-.harvest-result-modal {
-  width: min(90vw, 340px);
-  border-radius: 0;
-  border: 1px solid rgba(247, 204, 133, 0.38);
-  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
-  padding: 16px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.5);
-}
-
-.harvest-result-modal h3 {
-  margin: 0 0 12px;
-  font-size: 1rem;
-  color: #e8d4a8;
-}
-
-.harvest-result-modal ul {
-  margin: 0 0 14px;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.harvest-result-modal ul li {
-  padding: 2px 0;
-  color: #c4b896;
-  font-size: 0.9rem;
-}
-
-.harvest-result-empty {
-  margin: 0 0 14px;
-  color: #9a8f72;
-  font-size: 0.9rem;
-}
-
-.harvest-result-close {
-  display: block;
-  margin: 0 auto;
-  padding: 6px 20px;
-  border-radius: 0;
-  border: 1px solid rgba(247, 204, 133, 0.5);
-  background: rgba(60, 35, 20, 0.9);
-  color: #e8d4a8;
-  cursor: pointer;
-  font-size: 0.9rem;
-}
-
-.harvest-result-close:hover {
-  background: rgba(80, 50, 28, 0.95);
-}
-
 .npc-modal {
-  width: min(90vw, 620px);
+  --win-w: 40rem;
+}
+
+.npc-modal--wide {
+  --win-w: 56.25rem;
+}
+
+.harvest-modal,
+.portal-confirm-modal,
+.riddle-modal,
+.shrine-modal,
+.end-modal {
+  --win-w: 32.5rem;
+}
+
+.sell-confirm-modal {
+  --win-w: 27.5rem;
+}
+
+.challenge-modal,
+.exit-choice-modal,
+.forge-modal,
+.item-detail-modal {
+  --win-w: 30rem;
+}
+
+.socketer-modal {
+  --win-w: 45rem;
+}
+
+.identifier-modal {
+  --win-w: 53.75rem;
+}
+
+.tuto-welcome-modal {
+  --win-w: 40rem;
+}
+
+.win-fill {
+  display: inline-flex;
+  flex: 1 1 auto;
+}
+
+.win-fill > :deep(.rpg-btn) {
+  flex: 1 1 auto;
+}
+
+.sell-confirm {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 6);
+}
+
+.sell-confirm__slot {
+  width: 64px;
+  flex: none;
+}
+
+.sell-confirm__text {
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--px-ui) * 3);
+  min-width: 0;
+}
+
+.sell-confirm__text strong {
+  font-size: 1.1rem;
+  overflow-wrap: anywhere;
+}
+
+.sell-confirm__text small {
+  color: var(--text-dim);
+  font-size: 0.9rem;
+  line-height: 1.3;
+}
+
+.tuto-welcome-footer {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 5);
+}
+
+.tuto-welcome-dots {
+  display: flex;
+  flex: 1 1 auto;
+  gap: calc(var(--px-ui) * 3);
+}
+
+.tuto-welcome-dots i {
+  width: calc(var(--px-ui) * 5);
+  height: calc(var(--px-ui) * 5);
+  background: var(--wood-500);
+  box-shadow: 0 0 0 var(--px-ui) var(--wood-900);
+  rotate: 45deg;
+}
+
+.tuto-welcome-dots i.active {
+  background: var(--gold);
+}
+
+.overlay-end > .meta-modal {
+  margin: auto;
+}
+
+.passive-tree-modal {
+  --win-w: 61.25rem;
+}
+
+.skills-modal {
+  --win-w: 38.75rem;
+}
+
+.characteristics-modal {
+  --win-w: 45rem;
+}
+
+.levelup-modal {
+  --win-w: 30rem;
 }
 
 .meta-modal.inventory-modal {
@@ -9571,7 +7577,9 @@ img[data-rarity="mythic"] {
   max-height: calc(100dvh - 16px);
 }
 
-.overlay-meta:has(> .inventory-modal) {
+.overlay-meta:has(> .inventory-modal),
+.overlay-meta:has(> .loot-modal),
+.overlay-meta:has(> .wandering-merchant-modal) {
   padding: 8px;
 }
 
@@ -9596,402 +7604,18 @@ img[data-rarity="mythic"] {
 }
 
 /* ----- Butin récupéré: refonte ----- */
-.loot-modal {
-  width: min(88vw, 520px);
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.loot-modal-header {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid rgba(247, 204, 133, 0.28);
-}
-
-.loot-modal-title {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 1.15rem;
-  color: rgba(247, 204, 133, 1);
-}
-
-.loot-modal-title-icon {
-  width: 22px;
-  height: 22px;
-  image-rendering: pixelated;
-}
-
-.loot-modal-banner {
-  margin: 4px 0 0;
-  padding: 6px 10px;
-  background: rgba(112,216,240,0.14);
-  border: 1px solid rgba(112,216,240,0.4);
-  border-radius: 0;
-  font-size: 0.82rem;
-  color: #70d8f0;
-  text-align: center;
-}
-.loot-modal-source {
-  margin: 0;
-  font-size: 0.9rem;
-  opacity: 0.9;
-  color: rgba(220, 210, 195, 0.95);
-}
-
-.loot-summary {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-
-.loot-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border: 1px solid rgba(245, 206, 144, 0.35);
-  border-radius: 999px;
-  padding: 0.35rem 0.75rem;
-  font-size: 0.9rem;
-  background: rgba(39, 25, 17, 0.6);
-  color: rgba(255, 248, 235, 0.95);
-}
-
-.loot-gold-icon {
-  width: 16px;
-  height: 16px;
-  object-fit: contain;
-  image-rendering: pixelated;
-}
-
-.loot-section {
-  margin: 0;
-}
-
-.loot-section-title {
-  margin: 0 0 0.4rem;
-  font-size: 0.88rem;
-  font-weight: 600;
-  color: rgba(247, 204, 133, 0.9);
-}
-
-.loot-materials-list {
-  margin: 0;
-  padding: 0.5rem 0.75rem;
-  list-style: none;
-  border-radius: 0;
-  background: rgba(31, 20, 13, 0.5);
-  border: 1px solid rgba(247, 204, 133, 0.2);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.loot-materials-list li {
-  padding: 0.1rem 0;
-  font-size: 0.88rem;
-}
-
-.loot-items {
-  margin: 0.5rem 0 0;
-}
-
-.loot-item-rarity {
-  margin: 0.15rem 0 0;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  opacity: 0.95;
-}
-
-.loot-modal-actions {
-  display: flex;
-  justify-content: center;
-  margin-top: 0.5rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid rgba(247, 204, 133, 0.2);
-}
-
-.loot-continue-btn {
-  min-width: 200px;
-  padding: 0.65rem 1.5rem;
-  font-size: 1.05rem;
-  font-weight: 600;
-}
-
-.portal-confirm-modal {
-  width: min(90vw, 460px);
-}
-
-.npc-actions button {
-  display: grid;
-  justify-items: start;
-  text-align: left;
-  gap: 2px;
-}
-
-.npc-actions button.modal-close-btn {
-  display: block;
-  text-align: center;
-  justify-items: unset;
-}
-
-.npc-actions button small {
-  font-size: 0.73rem;
-  opacity: 0.86;
-}
-
-.shop-item-btn {
-  display: flex !important;
-  flex-direction: row !important;
-  align-items: center !important;
-  gap: 10px !important;
-}
-.shop-item-icon {
-  width: 32px;
-  height: 32px;
-  object-fit: contain;
-  image-rendering: pixelated;
-  flex-shrink: 0;
-}
-.shop-item-content {
-  display: grid;
-  gap: 2px;
-  justify-items: start;
-  text-align: left;
+.meta-modal.loot-modal {
+  box-sizing: border-box;
+  width: min(600px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
 }
 
 .warning {
   color: #ffb8a5;
 }
 
-/* ----- Arbre passif: design lisible, couleurs jeu, bouton Débloquer ----- */
-.passive-tree-modal {
-  width: min(95vw, 1200px);
-  max-height: 90vh;
-  overflow: auto;
-  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
-  border: 1px solid rgba(247, 204, 133, 0.4);
-  border-radius: 0;
-  color: rgba(240, 230, 218, 0.95);
-}
-
-.passive-tree-header {
-  position: relative;
-  border-bottom: 1px solid rgba(247, 204, 133, 0.35);
-  padding-right: 42px;
-  padding-bottom: 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.passive-tree-header h2 {
-  margin: 0 0 0.5rem;
-  font-size: 1.25rem;
-  color: rgba(247, 204, 133, 1);
-}
-
-.passive-tree-info {
-  display: flex;
-  gap: 1.25rem;
-  font-size: 0.9rem;
-  margin-bottom: 0.5rem;
-}
-
-.passive-tree-info strong {
-  color: rgba(255, 208, 122, 1);
-}
-
-.passive-close-btn {
-  position: absolute;
-  top: 0;
-  right: 0;
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  min-height: 30px;
-  padding: 0;
-  border-radius: 999px;
-  display: grid;
-  place-items: center;
-  font-size: 1.1rem;
-  line-height: 1;
-  border-color: rgba(247, 204, 133, 0.45);
-  background: rgba(21, 13, 8, 0.72);
-}
-
-.passive-innate-line {
-  margin: 0;
-  font-size: 0.88rem;
-  opacity: 0.92;
-}
-
-.passive-branch-picker {
-  display: grid;
-  gap: 6px;
-  margin: 12px 0 0;
-  max-width: 360px;
-}
-
-.passive-branch-picker span {
-  font-size: 0.84rem;
-  color: rgba(247, 204, 133, 0.92);
-}
-
-.passive-branches {
-  margin: 12px 0;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.passive-branches-single {
-  grid-template-columns: minmax(0, 1fr);
-}
-
-.passive-branch {
-  border: 1px solid rgba(247, 204, 133, 0.28);
-  border-radius: 0;
-  padding: 10px 12px;
-  background: rgba(33, 22, 14, 0.5);
-}
-
-.passive-branch-title,
-.passive-branch h3 {
-  margin: 0 0 0.35rem;
-  font-size: 1rem;
-  color: rgba(247, 204, 133, 0.95);
-}
-
-.passive-branch-desc,
-.passive-branch>p {
-  margin: 0 0 0.75rem;
-  font-size: 0.82rem;
-  opacity: 0.88;
-  line-height: 1.35;
-}
-
-.passive-chain {
-  display: grid;
-  gap: 10px;
-}
-
-.passive-node {
-  border: 1px solid rgba(238, 198, 130, 0.35);
-  border-radius: 0;
-  padding: 10px 12px;
-  background: rgba(25, 17, 11, 0.75);
-  position: relative;
-}
-
-.passive-node-name,
-.passive-node strong {
-  display: block;
-  margin-bottom: 0.3rem;
-  color: rgba(247, 204, 133, 0.98);
-}
-
-.passive-node-summary {
-  margin: 4px 0 6px;
-  color: rgba(229, 236, 245, 0.95);
-  font-size: 0.88rem;
-  line-height: 1.35;
-}
-
-.passive-node-req {
-  display: block;
-  margin-top: 0.3rem;
-  font-size: 0.78rem;
-  opacity: 0.78;
-  color: rgba(200, 190, 180, 0.9);
-}
-
-.passive-list {
-  margin: 0 0 6px;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: 4px;
-}
-
-.passive-node .passive-list li {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  font-size: 0.76rem;
-  line-height: 1.25;
-}
-
-.passive-list-effects li {
-  color: rgba(188, 230, 255, 0.95);
-}
-
-.passive-list-stats li {
-  color: rgba(164, 255, 206, 0.94);
-  font-weight: 600;
-}
-
-.passive-node::after {
-  content: '';
-  position: absolute;
-  left: 50%;
-  bottom: -10px;
-  width: 2px;
-  height: 10px;
-  background: rgba(236, 194, 126, 0.3);
-}
-
-.passive-node:last-child::after {
-  display: none;
-}
-
-.passive-node.unlocked {
-  border-color: rgba(129, 219, 255, 0.5);
-  box-shadow: 0 0 0 1px rgba(129, 219, 255, 0.2);
-  background: rgba(129, 219, 255, 0.06);
-}
-
-.passive-node.major {
-  border-color: rgba(255, 208, 122, 0.5);
-  background: linear-gradient(132deg, rgba(77, 52, 36, 0.78), rgba(70, 38, 17, 0.85));
-}
-
-/* Bouton Débloquer: pleine largeur, centré, espacé */
-.passive-unlock-btn {
-  display: block;
-  width: 100%;
-  margin-top: 0.75rem;
-  padding: 0.55rem 0.75rem;
-  font-size: 0.9rem;
-  font-weight: 600;
-  text-align: center;
-  cursor: pointer;
-  border-radius: 0;
-  border: 1px solid rgba(247, 204, 133, 0.5);
-  background: rgba(247, 204, 133, 0.12);
-  color: rgba(247, 204, 133, 1);
-  transition: opacity 0.2s, filter 0.2s, box-shadow 0.25s;
-}
 
 /* Cliquable: brillance or qui prend de l'ampleur puis redescend (style Aethermoor) */
-.passive-unlock-btn.passive-btn-available {
-  background: linear-gradient(135deg, rgba(247, 204, 133, 0.2), rgba(236, 194, 126, 0.15));
-  border-color: rgba(247, 204, 133, 0.6);
-  color: rgba(255, 230, 180, 1);
-  animation: passive-btn-shine 3s ease-in-out infinite;
-}
-
-.passive-unlock-btn.passive-btn-available:hover {
-  background: linear-gradient(135deg, rgba(247, 204, 133, 0.28), rgba(236, 194, 126, 0.22));
-  border-color: rgba(247, 204, 133, 0.8);
-}
 
 @keyframes passive-btn-shine {
 
@@ -10032,162 +7656,8 @@ img[data-rarity="mythic"] {
   }
 }
 
-/* Déjà débloqué ou désactivé: grisé, opacité réduite */
-.passive-unlock-btn.passive-btn-unlocked,
-.passive-unlock-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-  border-color: rgba(160, 155, 150, 0.4);
-  background: rgba(80, 75, 70, 0.25);
-  color: rgba(180, 175, 170, 0.9);
-  box-shadow: none;
-  animation: none;
-}
-
-.passive-unlock-btn:disabled:hover {
-  opacity: 0.55;
-}
-
-.passive-fallback-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-
-.passive-fallback-list li {
-  margin-bottom: 1rem;
-  padding: 0.5rem 0;
-  border-bottom: 1px solid rgba(247, 204, 133, 0.2);
-}
 
 /* ----- Modal Compétences (refonte: couleurs jeu, cartes lisibles) ----- */
-.skills-modal {
-  width: min(92vw, 780px);
-  max-height: 90vh;
-  overflow: auto;
-  background: linear-gradient(150deg, rgba(33, 22, 14, 0.98), rgba(51, 20, 15, 0.96));
-  border: 1px solid rgba(247, 204, 133, 0.4);
-  border-radius: 0;
-  color: rgba(240, 230, 218, 0.95);
-}
-
-.skills-modal-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  border-bottom: 1px solid rgba(247, 204, 133, 0.35);
-  padding-bottom: 0.75rem;
-  margin-bottom: 1rem;
-}
-
-.skills-modal-header h2 {
-  margin: 0 0 0.35rem;
-  font-size: 1.25rem;
-  color: rgba(247, 204, 133, 1);
-}
-
-.skills-modal-subtitle {
-  margin: 0;
-  font-size: 0.88rem;
-  opacity: 0.88;
-}
-
-.modal-x-btn {
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  border-radius: 0;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #c8b99a;
-  font-size: 0.85rem;
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.modal-x-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-  color: #f3d98a;
-}
-
-.sell-confirm-modal {
-  width: min(360px, calc(100vw - 32px));
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.sell-confirm-modal p {
-  margin: 0;
-  font-size: 0.95rem;
-  line-height: 1.5;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sell-confirm-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  text-align: left;
-}
-
-.sell-confirm-icon {
-  width: 40px;
-  height: 40px;
-  object-fit: contain;
-  image-rendering: pixelated;
-  flex-shrink: 0;
-}
-
-.sell-confirm-rarity {
-  font-size: 0.8rem;
-  font-style: normal;
-  font-weight: 600;
-}
-
-.sell-confirm-warning {
-  font-size: 0.78rem;
-  color: #ffc48f;
-  opacity: 0.9;
-}
-
-.sell-confirm-actions {
-  display: flex;
-  gap: 10px;
-  justify-content: center;
-}
-
-.sell-confirm-actions button {
-  flex: 1;
-  max-width: 140px;
-}
-
-.sell-confirm-actions .sell-cancel {
-  background: rgba(80, 80, 90, 0.5);
-  border-color: rgba(160, 160, 170, 0.3);
-  color: #c8c4b8;
-}
-
-.sell-confirm-actions .sell-cancel:hover {
-  background: rgba(100, 100, 110, 0.6);
-}
-
-.sell-confirm-actions .sell-ok {
-  background: rgba(160, 90, 50, 0.5);
-  border-color: rgba(220, 140, 80, 0.45);
-  color: #f0c890;
-}
-
-.sell-confirm-actions .sell-ok:hover {
-  background: rgba(180, 110, 60, 0.65);
-}
 
 
 .location-toast {
@@ -10232,92 +7702,11 @@ img[data-rarity="mythic"] {
 }
 
 
-.skills-catalog {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-}
-
-.skill-card {
-  border: 1px solid rgba(238, 198, 130, 0.3);
-  border-radius: 0;
-  padding: 0.85rem 1rem;
-  background: rgba(25, 17, 11, 0.7);
-  transition: border-color 0.2s, background 0.2s;
-}
-
-.skill-card-unlocked {
-  border-color: rgba(129, 219, 255, 0.4);
-  background: rgba(129, 219, 255, 0.06);
-}
-
-.skill-card-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-  margin-bottom: 0.4rem;
-}
-
-.skill-card-name {
-  color: rgba(247, 204, 133, 0.98);
-  font-size: 1rem;
-}
-
-.skill-badge {
-  font-size: 0.72rem;
-  padding: 0.2rem 0.5rem;
-  border-radius: 0;
-  font-weight: 600;
-}
-
-.skill-badge-unlocked {
-  background: rgba(129, 219, 255, 0.2);
-  color: rgba(160, 230, 255, 1);
-  border: 1px solid rgba(129, 219, 255, 0.4);
-}
-
-.skill-badge-locked {
-  background: rgba(80, 75, 70, 0.4);
-  color: rgba(180, 175, 170, 0.9);
-  border: 1px solid rgba(140, 135, 130, 0.35);
-}
-
-.skill-card-desc {
-  margin: 0 0 0.5rem;
-  font-size: 0.88rem;
-  line-height: 1.4;
-  opacity: 0.92;
-}
-
-.skill-card-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.75rem 1.25rem;
-  font-size: 0.8rem;
-  color: rgba(255, 208, 122, 0.9);
-}
-
-.skill-stat {
-  white-space: nowrap;
-}
-
-.riddle-feedback-success {
-  color: #9ff7c7;
-  font-weight: 700;
-}
-
 .meta-modal li {
   border: 1px solid rgba(244, 203, 138, 0.22);
   border-radius: 0;
   padding: 8px;
   background: rgba(24, 16, 11, 0.56);
-}
-
-.riddle-options {
-  display: grid;
-  gap: 7px;
-  margin-bottom: 8px;
 }
 
 @keyframes npc-flow {
@@ -10332,620 +7721,26 @@ img[data-rarity="mythic"] {
   }
 }
 
-.levelup-modal {
-  text-align: center;
-}
-
 .overlay-end {
   background: rgba(7, 5, 3, 0.72);
   z-index: 70;
 }
 
-.end-card {
-  width: min(90vw, 430px);
-  padding: 20px;
-  border-radius: 0;
-  border: 1px solid rgba(255, 203, 126, 0.45);
-  background: linear-gradient(145deg, rgba(38, 28, 21, 0.95), rgba(58, 22, 15, 0.95));
-  text-align: center;
-}
-
-
-@media (max-width: 1200px) {
-
-
-  .characteristics-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .passive-branches {
-    grid-template-columns: 1fr;
-  }
-
-  .passive-tree-modal {
-    max-height: min(calc(100vh - 80px), 560px);
-  }
-
-  .passive-tree-header {
-    padding-bottom: 0.4rem;
-    margin-bottom: 0.5rem;
-  }
-
-  .passive-tree-header h2 {
-    font-size: 1rem;
-    margin-bottom: 0.25rem;
-  }
-
-  .passive-tree-info {
-    font-size: 0.78rem;
-    gap: 0.75rem;
-    margin-bottom: 0.25rem;
-  }
-
-  .passive-innate-line {
-    font-size: 0.76rem;
-  }
-
-  .passive-branch-picker {
-    margin: 6px 0 0;
-    gap: 4px;
-  }
-
-
-  .passive-branches {
-    margin: 8px 0;
-  }
-
-  .passive-branch {
-    padding: 7px 10px;
-  }
-
-  .passive-node {
-    padding: 6px 9px;
-  }
-
-  .passive-node-name,
-  .passive-node strong {
-    font-size: 0.82rem;
-    margin-bottom: 0.15rem;
-  }
-
-  .passive-node-summary {
-    font-size: 0.76rem;
-    margin: 2px 0 4px;
-  }
-
-  .passive-node-req {
-    font-size: 0.7rem;
-    margin-top: 0.15rem;
-  }
-
-  .passive-node .passive-list li {
-    font-size: 0.7rem;
-  }
-
-  .passive-chain {
-    gap: 7px;
-  }
-
-  .combat-modal-head {
-    grid-template-columns: 1fr;
-  }
-
-  .combat-modal-body {
-    grid-template-columns: 1fr;
-  }
-
-  .combat-scene-panel {
-    order: 1;
-  }
-
-  .combat-dialogue-panel {
-    order: 2;
-  }
-
-  .combat-actions-panel {
-    order: 3;
-  }
-
-  .combat-log-panel {
-    order: 4;
-    height: 160px;
-  }
-
-  .item-compare-tooltip.floating {
-    width: min(340px, 82vw);
-  }
-}
 
 @media (max-width: 760px) {
   .overlay-combat {
     place-items: stretch;
   }
 
-  .combat-modal {
-    width: 100vw;
-    height: 100dvh;
-    min-height: 0;
-    max-height: none;
-    margin: 0;
-    padding: 4px 4px 6px;
-    border-radius: 0;
-    overflow: hidden;
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr);
-    box-sizing: border-box;
-  }
-
-  .combat-modal-head {
-    padding: 6px 8px;
-    border-radius: 0;
-  }
-
-  .combat-head-main {
-    gap: 3px;
-  }
-
-  .combat-head-main h2 {
-    font-size: 1.05rem;
-    line-height: 1.1;
-  }
-
-  .combat-subline {
-    gap: 5px;
-    font-size: 0.7rem;
-  }
-
-  .turn-pill {
-    padding: 1px 8px;
-  }
-
-  .combat-modal-body {
-    margin-top: 4px;
-    display: grid;
-    grid-template-rows: minmax(160px, 32dvh) auto auto minmax(0, 1fr);
-    gap: 4px;
-    min-height: 0;
-  }
-
-  .combat-actions-panel,
-  .combat-scene-panel,
-  .combat-dialogue-panel,
-  .combat-log-panel {
-    width: auto;
-    min-height: 0;
-    box-sizing: border-box;
-  }
-
-  .combat-log-panel {
-    display: none;
-  }
-
-  .combat-attack-standalone {
-    order: 3;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    flex-direction: row;
-    padding: 6px 16px;
-    min-height: 40px;
-    font-size: 0.9rem;
-    font-weight: 700;
-    width: 100%;
-    box-sizing: border-box;
-  }
-
-  .combat-attack-standalone img {
-    width: 18px;
-    height: 18px;
-    object-fit: contain;
-  }
-
-  .combat-dialogue-panel {
-    order: 2;
-    height: 90px;
-    font-size: 0.78rem;
-  }
-
-  .combat-dialogue-inner {
-    padding: 8px 10px;
-  }
-
-  .combat-dialogue-panel .dialogue-line {
-    font-size: 0.78rem;
-  }
-
-  .combat-dialogue-panel .dialogue-old {
-    font-size: 0.72rem;
-    opacity: 0.62;
-  }
-
-  /* === COMBAT ACTIONS PANEL — menu mobile === */
-  .combat-actions-panel {
-    order: 4;
-    display: flex;
-    flex-direction: column;
-    padding: 6px;
-    gap: 6px;
-    overflow: hidden;
-  }
-
-  .combat-scene-panel {
-    order: 1;
-    padding: 0;
-    overflow: hidden;
-  }
-
-  /* Par défaut sur mobile : tout caché sauf le menu principal */
-  .combat-skills-block,
-  .combat-command-block,
-  .combat-mobile-back {
-    display: none;
-  }
-
-  /* Menu principal */
-  .combat-mobile-menu {
-    display: grid;
-    grid-template-columns: 38fr 62fr;
-    grid-template-areas:
-      "inventory skills"
-      "flee endturn";
-    gap: 8px;
-    flex: 1;
-    align-content: center;
-  }
-
-  .mobile-menu-skills   { grid-area: skills; }
-  .mobile-menu-inventory { grid-area: inventory; }
-  .mobile-menu-endturn  { grid-area: endturn; }
-  .mobile-menu-flee     { grid-area: flee; }
-
-  .mobile-menu-btn {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: 8px;
-    min-height: 74px;
-    padding: 12px 8px;
-    font-size: 0.92rem;
-    font-weight: 600;
-    border-radius: 0;
-    width: 100%;
-    line-height: 1.2;
-  }
-
-  .mobile-menu-btn img {
-    width: 22px;
-    height: 22px;
-    object-fit: contain;
-  }
-
-  .mobile-menu-endturn,
-  .mobile-menu-flee {
-    min-height: 54px;
-    flex-direction: row;
-    gap: 6px;
-  }
-
-  .mobile-menu-flee {
-    background: rgba(160, 50, 50, 0.32);
-    border-color: rgba(220, 90, 90, 0.55);
-    color: #f0b0b0;
-    min-height: 46px;
-    font-size: 0.8rem;
-    font-weight: 600;
-  }
-  .mobile-menu-flee:not(:disabled):hover {
-    background: rgba(180, 60, 60, 0.48);
-  }
-
-  /* Bouton retour */
-  .combat-mobile-back {
-    align-items: center;
-    gap: 6px;
-    padding: 8px 14px;
-    font-size: 0.82rem;
-    font-weight: 700;
-    min-height: 40px;
-    flex-shrink: 0;
-    width: fit-content;
-    padding: 8px 18px;
-    border-radius: 0;
-    background: rgba(70, 47, 31, 0.55);
-    border: 1px solid rgba(100, 150, 220, 0.45);
-    color: #90bfff;
-    font-size: 1.1rem;
-  }
-
-  /* --- Sous-panneau : Compétences --- */
-  .combat-actions-panel[data-mobile-panel="skills"] .combat-mobile-menu {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .combat-mobile-back {
-    display: flex;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .combat-skills-block {
-    display: flex;
-    flex-direction: column;
-    flex: 0 0 auto;
-    gap: 6px;
-    min-height: 0;
-    overflow: hidden;
-    max-height: 220px;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skills-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    flex: 1;
-    align-content: start;
-    overflow-y: auto;
-    scrollbar-width: none;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skills-grid button {
-    min-height: 72px;
-    padding: 10px 8px;
-    font-size: 0.82rem;
-    line-height: 1.2;
-    overflow: hidden;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skills-grid small {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skill-btn-name,
-  .combat-actions-panel[data-mobile-panel="skills"] .skill-btn-cost {
-    display: block;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skill-btn-cost {
-    display: inline-flex;
-    gap: 8px;
-    margin-top: 3px;
-    margin-right: 6px;
-    font-size: 0.65rem;
-    color: #d6c6a2;
-    opacity: 0.86;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .panel-title {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="skills"] .skills-panel-end-turn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 100%;
-    min-height: 48px;
-    flex-shrink: 0;
-    font-size: 0.9rem;
-    font-weight: 600;
-    border-radius: 0;
-  }
-
-  /* --- Sous-panneau : Actions --- */
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-mobile-menu {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-mobile-back {
-    display: flex;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-command-block {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    gap: 8px;
-    min-height: 0;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-actions-sub {
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-    gap: 8px;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-inventory-sub {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-flee-desktop {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-actions-row {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    flex: 1;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .combat-actions-row button {
-    flex: 1;
-    min-height: 62px;
-    font-size: 0.95rem;
-    font-weight: 600;
-    border-radius: 0;
-    width: 100%;
-  }
-  .combat-actions-panel[data-mobile-panel="actions"] .panel-title {
-    display: none;
-  }
-
-  /* --- Sous-panneau : Inventaire --- */
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-mobile-menu {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-mobile-back {
-    display: flex;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-command-block {
-    display: flex;
-    flex-direction: column;
-    flex: 0 0 auto;
-    gap: 6px;
-    overflow: hidden;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-actions-sub {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-inventory-sub {
-    display: flex;
-    flex-direction: column;
-    flex: 0 0 auto;
-    gap: 6px;
-    overflow: hidden;
-    position: relative;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .combat-inventory-sub::after {
-    content: '';
-    position: absolute;
-    bottom: 0;
-    left: 0;
-    right: 0;
-    height: 52px;
-    background: linear-gradient(to bottom, transparent, rgba(23, 15, 10, 0.92));
-    pointer-events: none;
-    z-index: 2;
-    border-radius: 0;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .panel-title {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .consumable-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    flex-shrink: 0;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .consumable-tab {
-    min-height: 44px;
-    padding: 6px;
-    gap: 4px;
-    flex-direction: column;
-    font-size: 0.72rem;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .consumable-tab img {
-    width: 18px;
-    height: 18px;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .consumable-tab span {
-    display: block;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .consumable-tab small {
-    font-size: 0.62rem;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    max-height: 116px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    scrollbar-width: none;
-    -ms-overflow-style: none;
-    flex-shrink: 0;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid::-webkit-scrollbar {
-    display: none;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid-btn {
-    min-height: 52px;
-    padding: 8px 10px;
-    gap: 8px;
-    flex-shrink: 0;
-    border-radius: 0;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid-icon {
-    width: 24px;
-    height: 24px;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid-name {
-    font-size: 0.78rem;
-    line-height: 1.1;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid .consumable-effect {
-    display: block;
-    font-size: 0.68rem;
-    opacity: 0.75;
-    margin-top: 2px;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid-cost {
-    font-size: 0.72rem;
-  }
-  .combat-actions-panel[data-mobile-panel="inventory"] .potions-grid p {
-    margin: 0;
-    font-size: 0.78rem;
-  }
-
-  /* Scène de combat */
-  .battle-stage {
-    height: 100%;
-    min-height: 0;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    align-items: end;
-    gap: 5px;
-    padding: 6px;
-    border-radius: 0;
-  }
-
-  .battle-scene-topline {
-    display: none;
-  }
-
-  .battle-unit {
-    min-height: 0;
-    gap: 4px;
-    align-content: end;
-  }
-
-  .battle-unit-hud {
-    width: 100%;
-    max-width: 178px;
-    padding: 5px;
-    border-radius: 0;
-  }
-
-  .battle-unit-hud strong {
-    font-size: 0.72rem;
-    line-height: 1.1;
-  }
-
-  .battle-hud-meta {
-    margin-top: 2px;
-    gap: 3px;
-    font-size: 0.58rem;
-    line-height: 1.05;
-  }
-
-  .battle-bars {
-    gap: 3px;
-    margin-top: 4px;
-  }
-
-  .battle-bar {
-    height: 6px;
-  }
-
-  .battle-actor {
-    width: clamp(58px, 23vw, 104px);
-    min-height: 76px;
-  }
-
-  .battle-actor.enemy {
-    width: clamp(56px, 22vw, 96px);
-  }
-
-  .battle-sprite-frame {
-    max-height: 88px;
-  }
-
   .battle-projectile {
-    top: 64%;
     width: 12px;
     height: 12px;
   }
 
   .battle-impact {
-    top: 64%;
     width: 52px;
     height: 52px;
   }
-
 
   /* Mobile layout restructure */
   .layout {
@@ -11048,144 +7843,24 @@ img[data-rarity="mythic"] {
 }
 
 /* Challenge Modal */
-.challenge-modal {
-  max-width: 420px;
-}
-.socketer-modal {
-  max-width: 560px;
-  max-height: 82vh;
-  overflow-y: auto;
-}
-.challenge-modal-header {
-  text-align: center;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #3a3020;
-}
-.challenge-icon {
-  font-size: 2rem;
-  margin-bottom: 4px;
-}
-.challenge-subtitle {
-  font-size: 0.82rem;
-  color: #a09070;
-  margin: 4px 0 0;
-}
-.challenge-rules {
-  font-size: 0.82rem;
-  color: #c0a860;
-  text-align: center;
-  margin-bottom: 16px;
-}
-.challenge-pending {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  align-items: center;
-  padding: 12px 0;
-}
-.challenge-roll-btn {
-  font-size: 1rem;
-  padding: 10px 28px;
-}
-.challenge-result {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  align-items: center;
-  padding: 16px 0 8px;
-}
 .challenge-result.won { color: #7fdd9a; }
 .challenge-result.lost { color: #e08070; }
-.dice-results {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-}
-.dice-block {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-.dice-label {
-  font-size: 0.75rem;
-  color: #a09070;
-}
-.dice-value {
-  font-size: 2.2rem;
-  font-weight: 700;
-  width: 56px;
-  height: 56px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 0;
-  border: 2px solid currentColor;
-  background: rgba(0,0,0,0.3);
-}
-.dice-value.dice-spinning {
-  color: #fcd596;
-  animation: dice-spin 0.09s linear infinite;
-}
 @keyframes dice-spin {
   0% { transform: rotate(-8deg) scale(1); }
   50% { transform: rotate(8deg) scale(1.08); }
   100% { transform: rotate(-8deg) scale(1); }
 }
-.challenge-rolling-label {
-  font-size: 0.8rem;
-  color: rgba(255,217,156,0.6);
-  font-style: italic;
-}
-.dice-vs {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: #7a6a50;
-}
-.challenge-outcome {
-  font-size: 1rem;
-  text-align: center;
-}
 
 /* Wandering Merchant Modal */
-.wandering-merchant-modal {
-  max-width: 500px;
-  position: relative;
-}
-.wandering-merchant-modal > .modal-x-btn {
-  position: absolute;
-  top: 12px;
-  right: 12px;
-}
-.wandering-merchant-header {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #3a3020;
+.meta-modal.wandering-merchant-modal {
+  box-sizing: border-box;
+  width: min(880px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
 }
 .merchant-header-avatar {
-  width: 56px;
-  height: 56px;
-  flex-shrink: 0;
-}
-.merchant-header-text h2 {
-  margin: 0 0 2px;
-}
-.merchant-subtitle {
-  font-size: 0.8rem;
-  color: #a09070;
-  margin: 2px 0 0;
-}
-.merchant-item-icon {
-  width: 36px;
-  height: 36px;
-  border-radius: 0;
-  object-fit: cover;
-  image-rendering: pixelated;
-  border: 1px solid rgba(255, 203, 131, 0.35);
-  flex-shrink: 0;
-  align-self: center;
+  width: 100%;
+  height: 100%;
+  border: 0;
 }
 
 /* Merchant arrival / departure toasts */
@@ -11239,1005 +7914,170 @@ img[data-rarity="mythic"] {
   opacity: 0;
   transform: translateX(-50%) translateY(16px);
 }
-.merchant-stock {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 0;
-  max-height: 340px;
-  overflow-y: auto;
-}
-.merchant-item {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  background: rgba(255,255,255,0.04);
-  border-radius: 0;
-  border: 1px solid #3a3020;
-}
-.merchant-item-sold {
-  opacity: 0.45;
-}
-.merchant-item-info {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.merchant-item-name {
-  font-weight: 600;
-  font-size: 0.92rem;
-}
-.merchant-item-rarity {
-  font-size: 0.75rem;
-  color: #8a7a60;
-}
-.merchant-item-stat {
-  font-size: 0.75rem;
-  color: #9ab878;
-}
-.merchant-item-affix {
-  font-size: 0.72rem;
-  color: #7ac0e0;
-}
-.merchant-buy-btn {
-  min-width: 72px;
-  padding: 6px 12px;
-  font-size: 0.82rem;
-  background: rgba(90, 70, 20, 0.7);
-  border: 1px solid #7a6030;
-  border-radius: 0;
-  color: #f0d890;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.merchant-buy-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.merchant-buy-btn:not(:disabled):hover {
-  background: rgba(120, 95, 30, 0.8);
-}
 
 /* ── Modal choix sortie donjon ── */
-.exit-choice-modal {
-  max-width: 420px;
-  width: 100%;
-}
-.exit-choice-title {
-  margin: 0 0 4px;
-  font-size: 1.2rem;
-  color: #fcd596;
-}
-.exit-choice-sub {
-  margin: 0;
-  font-size: 0.84rem;
-  color: rgba(255,217,156,0.5);
-}
-.exit-choice-btns {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 16px;
-}
-.exit-choice-btn {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-rows: auto auto;
-  column-gap: 12px;
-  row-gap: 2px;
-  align-items: center;
-  padding: 14px 16px;
-  border-radius: 0;
-  border: 1px solid rgba(255,217,156,0.22);
-  background: rgba(255,255,255,0.04);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.14s, background 0.14s;
-  width: 100%;
-}
-.exit-choice-btn:hover {
-  background: rgba(255,217,156,0.08);
-  border-color: rgba(255,217,156,0.45);
-}
-.exit-choice-icon {
-  grid-row: 1 / 3;
-  font-size: 1.6rem;
-  line-height: 1;
-}
-.exit-choice-label {
-  font-size: 0.95rem;
-  font-weight: 700;
-  color: #fcd596;
-}
-.exit-choice-desc {
-  font-size: 0.78rem;
-  color: rgba(255,217,156,0.45);
-}
 .exit-btn-camp:hover  { border-color: rgba(100,200,120,0.5); background: rgba(40,120,60,0.12); }
 .exit-btn-next:hover  { border-color: rgba(200,100,60,0.5); background: rgba(120,40,20,0.12); }
 .exit-btn-stay { opacity: 0.7; }
 .exit-btn-stay:hover  { border-color: rgba(255,217,156,0.3); background: rgba(255,217,156,0.05); opacity: 1; }
 
-/* ═══════════════════════════════════════════════
-   HUB INTER-NIVEAUX
-   ═══════════════════════════════════════════════ */
-.hub-screen {
-  max-width: 1500px;
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-/* ── En-tête ── */
-.hub-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-.hub-title {
-  margin: 0;
-  font-size: 1.5rem;
-  color: #fcd596;
-  letter-spacing: 0.06em;
-}
-.hub-subtitle {
-  margin: 2px 0 0;
-  font-size: 0.82rem;
-  color: rgba(255,217,156,0.55);
-}
-.hub-depart-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 20px;
-  background: linear-gradient(135deg, #8b5e14, #d4a020);
-  color: #1a0e00;
-  border: 1px solid rgba(255,217,156,0.5);
-  border-radius: 0;
-  font-size: 0.95rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: filter 0.15s;
-  white-space: nowrap;
-}
-.hub-depart-btn:hover { filter: brightness(1.14); }
-
-/* ── Onglets ── */
-.hub-tabs {
-  display: flex;
-  gap: 4px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-}
-.hub-tab-btn {
-  padding: 9px 18px;
-  background: transparent;
-  color: rgba(255,217,156,0.5);
-  border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 0;
-  cursor: pointer;
-  font-size: 0.88rem;
-  font-weight: 600;
-  white-space: nowrap;
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-.hub-tab-btn:hover { background: rgba(255,217,156,0.08); color: #fcd596; }
-.hub-tab-btn.active {
-  background: linear-gradient(140deg, rgba(26, 17, 11,0.9), rgba(53,28,10,0.85));
-  color: #fcd596;
-  border-color: rgba(255,217,156,0.42);
-}
-
-/* ── Contenu onglet (scroll) ── */
-.hub-tab-content {
-  overflow-y: auto;
-}
-
-/* ── Utilitaires ── */
-.hub-section-title {
-  margin: 0 0 10px;
-  font-size: 0.82rem;
-  color: rgba(255,217,156,0.55);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-.hub-empty {
-  color: rgba(255,217,156,0.3);
-  font-style: italic;
-  text-align: center;
-  padding: 28px 16px;
-}
-.hub-empty-inline { color: rgba(255,217,156,0.3); font-style: italic; font-size: 0.82rem; }
-.hub-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 3px 10px;
-  background: rgba(255,217,156,0.08);
-  border: 1px solid rgba(255,217,156,0.2);
-  border-radius: 0;
-  font-size: 0.82rem;
-  color: #e8dcc8;
-}
-.hub-pill-gold { color: #fcd596; border-color: rgba(255,217,156,0.4); }
-.hub-enhance-badge {
-  background: #c89a20;
-  color: #1a0e00;
-  border-radius: 0;
-  padding: 1px 6px;
-  font-size: 0.68rem;
-  font-weight: 700;
-}
-.hub-socket-badge {
-  background: rgba(112,216,240,0.18);
-  color: #70d8f0;
-  border: 1px solid rgba(112,216,240,0.4);
-  border-radius: 0;
-  padding: 1px 6px;
-  font-size: 0.68rem;
-  font-weight: 700;
-}
-.hub-forge-hint {
-  margin-left: auto;
-  font-size: 0.72rem;
-  color: rgba(255,217,156,0.35);
-}
-.hub-equipped-tag {
-  margin-left: auto;
-  font-size: 0.68rem;
-  color: #fcd596;
-  background: rgba(255,217,156,0.12);
-  border: 1px solid rgba(255,217,156,0.3);
-  border-radius: 0;
-  padding: 1px 6px;
-}
-
-/* ────────────────────────────────────────────────
-   TAB PERSONNAGE
-   ──────────────────────────────────────────────── */
-.hub-char-tab { display: flex; flex-direction: column; gap: 14px; }
-
-.hub-char-top {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  flex-wrap: wrap;
-}
-
-/* Portrait animé */
-.hub-portrait-clip {
-  width: 56px;
-  height: 72px;
-  overflow: hidden;
-  border-radius: 0;
-  background: rgba(22, 14, 9,0.9);
-  flex-shrink: 0;
-  image-rendering: pixelated;
-}
-
-.hub-char-identity {
-  min-width: 140px;
-}
-.hub-char-name {
-  margin: 0;
-  font-size: 1.1rem;
-  color: #fcd596;
-}
-.hub-char-class {
-  margin: 2px 0 0;
-  font-size: 0.82rem;
-  color: rgba(255,217,156,0.6);
-}
-.hub-char-xp {
-  margin: 2px 0 0;
-  font-size: 0.75rem;
-  color: rgba(255,217,156,0.4);
-}
-
-.hub-char-vitals {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 200px;
-}
-.hub-vital-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.8rem;
-}
-.hub-vital-label { display: flex; align-items: center; width: 34px; color: rgba(255,217,156,0.55); flex-shrink: 0; }
-.hub-vital-bar-wrap {
-  flex: 1;
-  height: 8px;
-  background: rgba(255,255,255,0.06);
-  border-radius: 4px;
-  overflow: hidden;
-}
-.hub-vital-bar {
-  height: 100%;
-  border-radius: 0;
-  transition: width 0.3s;
-}
-.hub-bar-hp { background: linear-gradient(90deg, #c84040, #e05050); }
-.hub-bar-mp { background: linear-gradient(90deg, #3050b8, #4060e0); }
-.hub-vital-val { width: 68px; text-align: right; font-size: 0.76rem; color: #e8dcc8; }
-.hub-stat-pills { display: flex; gap: 6px; flex-wrap: wrap; }
-
-/* Équipement en ligne */
-.hub-equip-row {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
-}
-.hub-equip-card {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  cursor: pointer;
-  transition: border-color 0.12s;
-}
-.hub-equip-card:hover { border-color: rgba(255,217,156,0.42); }
-.hub-equip-selected { border-color: #c89a20 !important; }
-.hub-equip-icon { width: 36px; height: 36px; object-fit: contain; flex-shrink: 0; image-rendering: pixelated; }
-.hub-equip-info { flex: 1; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.hub-equip-name { font-size: 0.82rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hub-equip-empty { font-size: 0.78rem; color: rgba(255,217,156,0.25); font-style: italic; }
-.hub-equip-stats { font-size: 0.72rem; color: rgba(255,217,156,0.5); }
-
-/* Se reposer */
-.hub-rest-section {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-}
-
-.hub-rest-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.hub-rest-icon {
-  width: 36px;
-  height: 36px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.hub-rest-header .hub-section-title {
-  margin: 0 0 3px;
-}
-
-.hub-rest-status {
-  margin: 0;
-  font-size: 0.8rem;
-}
-
-.hub-rest-available {
-  color: #7fffb0;
-}
-
-.hub-rest-unavailable {
-  color: rgba(255, 220, 160, 0.45);
-  font-style: italic;
-}
-
-/* Matériaux */
-.hub-mats-section {}
-.hub-mats-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-}
-.hub-mat-entry {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-}
-.hub-mat-name { color: rgba(255,217,156,0.55); }
-.hub-mat-qty { font-weight: 700; color: #fcd596; }
-
-/* ────────────────────────────────────────────────
-   TAB INVENTAIRE & CONSOMMABLES
-   ──────────────────────────────────────────────── */
-.hub-inv-tab, .hub-cons-tab { display: flex; flex-direction: column; gap: 10px; }
-
-.hub-sub-tabs {
-  display: flex;
-  gap: 6px;
-  margin-bottom: 6px;
-}
-
-.hub-sub-tab-btn {
-  padding: 6px 14px;
-  background: transparent;
-  border: 1px solid rgba(255, 200, 120, 0.25);
-  border-radius: 0;
-  color: rgba(255, 220, 160, 0.6);
-  font-size: 0.82rem;
-  cursor: pointer;
-  transition: background 0.12s, color 0.12s;
-}
-
-.hub-sub-tab-btn:hover { background: rgba(255,217,156,0.08); color: #fcd596; }
-.hub-sub-tab-btn.active {
-  background: rgba(252, 196, 95, 0.15);
-  color: #fcd596;
-  border-color: rgba(252, 196, 95, 0.5);
-}
-
-.hub-inv-qty {
-  font-size: 0.75rem;
-  color: rgba(255, 220, 160, 0.55);
-}
-
-/* Hub tab icon */
-.hub-tab-icon {
-  width: 22px;
-  height: 22px;
-  vertical-align: middle;
-  margin-right: 5px;
-  opacity: 0.85;
-  image-rendering: pixelated;
-}
-
-.icon-wide {
-  transform: scale(1.35);
-}
 
 /* L'image des bijoux contient beaucoup de marge transparente : on l'agrandit partout. */
 img[src$="anneau.png"] {
   transform: scale(1.7);
 }
 
-/* ── TAB TRANSCENDANCE ── */
-.hub-transcendance-tab {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.hub-transcendance-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.hub-transcendance-card {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 14px;
-}
-
-.hub-transcendance-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.hub-transcendance-icon {
-  width: 40px;
-  height: 40px;
-  object-fit: contain;
-}
-
-.hub-transcendance-info {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.hub-transcendance-name {
-  font-weight: 700;
-  font-size: 0.92rem;
-}
-
-.hub-transcendance-rarity {
-  font-size: 0.8rem;
-  display: flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.hub-transcendance-cost {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
 
 /* ── TAB CRAFT (CAMP) ── */
-.hub-craft-tab {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
 
-.hub-craft-intro {
-  font-size: 0.82rem;
-  color: rgba(255, 220, 160, 0.6);
-  margin: 0;
-}
-
-.hub-craft-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.hub-craft-card {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 10px 12px;
-}
-
-.hub-craft-header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-
-.hub-craft-icon {
-  width: 46px;
-  height: 46px;
-  object-fit: contain;
-}
-
-.hub-craft-name {
-  display: block;
-  font-weight: 700;
-  font-size: 0.9rem;
-  color: #fcd596;
-}
-
-.hub-craft-desc {
-  display: block;
-  font-size: 0.78rem;
-  color: rgba(255, 220, 160, 0.6);
-}
-
-.hub-craft-costs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.hub-craft-cost-pill {
-  font-size: 0.75rem;
-  padding: 2px 8px;
-  border-radius: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.hub-craft-cost-pill.cost-ok {
-  background: rgba(80, 200, 120, 0.15);
-  border: 1px solid rgba(80, 200, 120, 0.4);
-  color: #7fffb0;
-}
-
-.hub-craft-cost-pill.cost-missing {
-  background: rgba(220, 80, 80, 0.12);
-  border: 1px solid rgba(220, 80, 80, 0.35);
-  color: #ff9090;
-}
-
-.hub-craft-cost-pill small {
-  opacity: 0.7;
-}
-
-.hub-craft-btn {
-  align-self: flex-start;
-  padding: 7px 16px;
-  background: linear-gradient(135deg, #5a3a10, #3a1e08);
-  border: 1px solid rgba(252, 196, 95, 0.4);
-  border-radius: 0;
-  color: #fcd596;
-  font-size: 0.83rem;
-  font-weight: 700;
-  cursor: pointer;
-  transition: background 0.12s;
-}
-
-.hub-craft-btn:hover:not(:disabled) {
-  background: linear-gradient(135deg, #7a5020, #5a2e10);
-}
-
-.hub-craft-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-.hub-inv-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.hub-inv-card {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.hub-inv-card.hub-inv-selected { border-color: #c89a20; }
-.hub-inv-icon { width: 48px; height: 48px; object-fit: contain; flex-shrink: 0; image-rendering: pixelated; }
-.hub-inv-info { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.hub-inv-name { font-size: 0.88rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.hub-inv-stats { font-size: 0.75rem; color: rgba(255,217,156,0.55); display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-.hub-inv-rarity { font-size: 0.72rem; }
-.hub-inv-actions { display: flex; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
-.hub-action-btn {
-  padding: 5px 11px;
-  border: 1px solid transparent;
-  border-radius: 0;
-  font-size: 0.76rem;
-  cursor: pointer;
-  font-weight: 600;
-  transition: filter 0.12s;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  text-align: center;
-}
-.use-btn-icon { width: 16px; height: 16px; object-fit: contain; flex-shrink: 0; vertical-align: middle; margin-right: 4px; }
-.hub-price { color: #ffd45c; font-size: 0.82rem; font-weight: 500; }
-.hub-btn-sell .hub-gold-icon { width: 14px; height: 14px; }
-.hub-vital-icon { width: 24px; height: 24px; object-fit: contain; }
-.hub-pill { font-size: 1rem !important; padding: 5px 14px !important; gap: 7px !important; }
-.hub-pill-icon { width: 22px; height: 22px; object-fit: contain; }
 .battle-meta-stat { display: inline-flex; align-items: center; gap: 3px; }
 .battle-meta-stat img { width: 14px; height: 14px; object-fit: contain; }
-.hub-action-btn:hover { filter: brightness(1.18); }
-.hub-action-btn:disabled { opacity: 0.4; cursor: not-allowed; filter: grayscale(0.6); }
-.hub-btn-equip { background: #1a4a80; color: #a0d0ff; border-color: rgba(100,180,255,0.3); }
-.hub-btn-forge { background: #5a2a08; color: #ffcc80; border-color: rgba(255,160,60,0.3); }
-.hub-btn-sell  { background: rgba(255,217,156,0.07); color: rgba(255,217,156,0.6); border-color: rgba(255,217,156,0.2); display: flex; align-items: center; gap: 4px; }
-.hub-gold-icon { width: 14px; height: 14px; object-fit: contain; flex-shrink: 0; }
 
 /* ────────────────────────────────────────────────
    TAB FORGE
    ──────────────────────────────────────────────── */
-.hub-forge-tab {
-  display: grid;
-  grid-template-columns: 280px 1fr;
-  gap: 14px;
-  align-items: start;
-}
-.hub-forge-selector {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.hub-forge-item-list { display: flex; flex-direction: column; gap: 5px; }
-.hub-forge-item-btn {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  background: transparent;
-  border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 0;
-  cursor: pointer;
-  font-size: 0.82rem;
-  text-align: left;
-  transition: border-color 0.12s, background 0.12s;
-  width: 100%;
-}
-.hub-forge-item-btn:hover { background: rgba(255,217,156,0.06); border-color: rgba(255,217,156,0.32); }
-.hub-forge-item-btn.selected { background: rgba(200,154,32,0.12); border-color: #c89a20; }
-.hub-forge-item-icon { width: 30px; height: 30px; object-fit: contain; flex-shrink: 0; image-rendering: pixelated; }
-.hub-forge-item-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.hub-forge-detail {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-.hub-forge-placeholder {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 160px;
-  color: rgba(255,217,156,0.28);
-  font-style: italic;
-}
-.hub-forge-item-header { display: flex; align-items: center; gap: 12px; }
-.hub-forge-detail-icon { width: 48px; height: 48px; object-fit: contain; border-radius: 0; image-rendering: pixelated; }
-.hub-forge-item-name { font-size: 1rem; font-weight: 700; }
-.hub-forge-item-rarity { font-size: 0.78rem; }
-.hub-forge-stats { display: flex; gap: 8px; flex-wrap: wrap; }
-.hub-forge-levels { display: flex; gap: 6px; flex-wrap: wrap; }
-.hub-forge-level-pip {
-  padding: 4px 12px;
-  border-radius: 0;
-  font-size: 0.78rem;
-  font-weight: 700;
-  background: rgba(255,255,255,0.04);
-  color: rgba(255,217,156,0.25);
-  border: 1px solid rgba(255,217,156,0.12);
-  transition: background 0.15s, color 0.15s;
-}
-.hub-forge-level-pip.filled {
-  background: rgba(200,154,32,0.25);
-  color: #fcd596;
-  border-color: rgba(200,154,32,0.6);
-}
-.hub-forge-cost-block {
-  border: 1px solid rgba(255,217,156,0.18);
-  border-radius: 0;
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  background: rgba(255,255,255,0.03);
-}
-.hub-forge-cost-title { margin: 0; font-size: 0.88rem; color: #fcd596; }
-.hub-forge-cost-lines { display: flex; flex-direction: column; gap: 5px; }
-.hub-forge-cost-line { display: flex; align-items: center; gap: 6px; font-size: 0.82rem; color: #e8dcc8; }
-.cost-ok   { color: #e8dcc8; }
-.cost-missing { color: #e07050; }
-.cost-owned {
-  margin-left: 2px;
-  font-size: 0.74rem;
-  color: rgba(255,217,156,0.4);
-}
-.hub-forge-success-rate {
-  font-size: 0.8rem;
-  font-weight: 700;
-  padding: 3px 10px;
-  border-radius: 0;
-  display: inline-block;
-  align-self: flex-start;
-}
-.rate-sure  { background: rgba(60,180,60,0.15); color: #70e870; border: 1px solid rgba(60,180,60,0.3); }
-.rate-good  { background: rgba(60,160,220,0.15); color: #70d0f0; border: 1px solid rgba(60,160,220,0.3); }
-.rate-risky { background: rgba(220,80,40,0.15); color: #f09060; border: 1px solid rgba(220,80,40,0.3); }
-.hub-forge-fail-warn { margin: 0; font-size: 0.74rem; color: rgba(255,217,156,0.4); }
-.hub-forge-shard-toggle {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.76rem;
-  color: #fcd596;
-  cursor: pointer;
-}
-.hub-forge-shard-toggle.disabled { opacity: 0.45; cursor: not-allowed; }
-.hub-socket-list { display: flex; flex-direction: column; gap: 8px; }
-.hub-socket-slot {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 6px 8px;
-  border: 1px dashed rgba(255,217,156,0.25);
-  border-radius: 0;
-}
-.hub-socket-icon { width: 26px; height: 26px; object-fit: contain; }
-.hub-socket-label { font-weight: 700; color: #fcd596; font-size: 0.8rem; }
-.hub-socket-desc { font-size: 0.72rem; color: rgba(255,217,156,0.6); flex: 1 1 auto; }
-.hub-socket-empty { font-size: 0.76rem; color: rgba(255,217,156,0.4); font-style: italic; }
-.hub-socket-select {
-  background: rgba(0,0,0,0.35);
-  color: #fcd596;
-  border: 1px solid rgba(255,217,156,0.3);
-  border-radius: 0;
-  padding: 3px 6px;
-  font-size: 0.76rem;
-}
-.hub-forge-btn-icon { display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
-.hub-forge-btn-inline-icon { width: 18px; height: 18px; vertical-align: middle; }
-.hub-socket-slot.drop-armed {
-  border-color: rgba(112,216,240,0.7);
-  background: rgba(112,216,240,0.08);
-  cursor: pointer;
-}
-.hub-socket-icon-wrap {
-  width: 30px;
-  height: 30px;
-  border: 2px solid rgba(255,217,156,0.3);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-.hub-stone-tray { margin-top: 10px; border-top: 1px dashed rgba(255,217,156,0.2); padding-top: 10px; }
-.hub-stone-tray-title { margin: 0 0 6px; font-size: 0.82rem; color: #fcd596; }
-.hub-stone-tray-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-.hub-stone-card.stone-locked { opacity: 0.6; cursor: not-allowed; }
-.rate-locked { color: #ff9a8a; font-weight: 600; }
-.hub-stone-card {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border: 1px solid rgba(255,217,156,0.25);
-  border-radius: 0;
-  background: rgba(255,255,255,0.03);
-  cursor: grab;
-  max-width: 220px;
-  user-select: none;
-}
-.hub-stone-card:active { cursor: grabbing; }
-.hub-stone-card.armed {
-  border-color: rgba(112,216,240,0.8);
-  background: rgba(112,216,240,0.12);
-}
-.hub-stone-card-icon { width: 24px; height: 24px; object-fit: contain; flex-shrink: 0; }
-.hub-stone-card-info { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
-.hub-stone-card-name { font-size: 0.76rem; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hub-stone-card-affixes { font-size: 0.68rem; color: rgba(255,217,156,0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hub-stone-card-rate { font-size: 0.66rem; font-weight: 700; }
-.hub-stone-card-rate.rate-good { color: #70e870; }
-.hub-stone-card-rate.rate-mid { color: #70d0f0; }
-.hub-stone-card-rate.rate-risky { color: #f09060; }
-.stone-unidentified { font-style: italic; opacity: 0.65; }
-.hub-forge-btn {
-  padding: 9px 20px;
-  background: linear-gradient(135deg, #5a2a08, #8b4a14);
-  color: #fcd596;
-  border: 1px solid rgba(255,180,60,0.35);
-  border-radius: 0;
-  font-size: 0.9rem;
-  font-weight: 700;
-  cursor: pointer;
-  align-self: flex-start;
-  transition: filter 0.12s;
-}
-.hub-forge-btn:hover:not(:disabled) { filter: brightness(1.18); }
-.hub-forge-btn:disabled { opacity: 0.38; cursor: not-allowed; }
-.hub-rarity-upgrade { border-color: rgba(160,80,230,0.35); }
-.hub-rarity-btn { background: linear-gradient(135deg, #3a0870, #6020b0); border-color: rgba(160,80,230,0.5); }
-.hub-forge-max { margin: 0; font-size: 0.82rem; color: #fcd596; font-style: italic; }
-
-.hub-forge-result {
-  padding: 10px 14px;
-  border-radius: 0;
-  font-size: 0.9rem;
-  font-weight: 700;
-  text-align: center;
-}
-.forge-success { background: rgba(40,160,40,0.15); color: #70e870; border: 1px solid rgba(40,160,40,0.35); }
-.forge-fail    { background: rgba(200,50,30,0.15); color: #f07050; border: 1px solid rgba(200,50,30,0.3); }
-.forge-result-sub { display: block; font-size: 0.78rem; font-weight: 600; margin-top: 4px; color: #d4b8f0; }
-.forge-result-affix { display: inline-block; margin: 2px 4px; font-size: 0.74rem; color: #c8a0ff; }
-.forge-error   { background: rgba(180,100,20,0.15); color: #f0b060; border: 1px solid rgba(180,100,20,0.3); }
 .forge-result-enter-active, .forge-result-leave-active { transition: opacity 0.3s; }
 .forge-result-enter-from, .forge-result-leave-to { opacity: 0; }
 
-/* ── Responsive mobile ── */
-@media (max-width: 640px) {
-  .hub-equip-row { grid-template-columns: 1fr; }
-  .hub-forge-tab { grid-template-columns: 1fr; }
-  .hub-char-top { flex-direction: column; align-items: flex-start; }
-  .hub-depart-btn { width: 100%; justify-content: center; }
-  .hub-header { flex-direction: column; align-items: flex-start; }
+
+/* ───────── Campement : contenu des onglets (le cadre est dans HubScreen) ───────── */
+.camp-home {
+  display: grid;
+  gap: calc(var(--px-ui) * 6);
 }
 
+.camp-rest {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 8);
+}
 
-/* ═════════ v2 — habillage pixel-art des fenêtres héritées ═════════
-   (combat, intro de combat, passifs, hub : en attendant leur extraction) */
-.combat-modal,
-.combat-intro-modal,
-.passive-tree-modal {
+.camp-rest__icon {
+  width: 56px;
+  height: 56px;
+  flex: none;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.camp-rest__bars {
+  display: grid;
+  flex: 1 1 220px;
+  gap: calc(var(--px-ui) * 3);
+  min-width: 0;
+}
+
+.camp-rest__go {
+  display: inline-flex;
+  flex: none;
+}
+
+.camp-mats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.camp-mat {
+  font-size: 1rem;
+}
+
+.camp-empty {
+  margin: 0;
+  color: var(--text-faint);
+}
+
+.camp-forge {
+  display: grid;
+  gap: calc(var(--px-ui) * 5);
+}
+
+.camp-modes {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+}
+
+.camp-modes__title {
+  margin-left: calc(var(--px-ui) * 4);
+  color: var(--gold-hi);
+  font: 400 1.7rem/1 var(--font-heading);
+  text-shadow: var(--shadow-text);
+}
+
+@media (max-width: 760px) {
+  .camp-rest {
+    flex-wrap: wrap;
+    gap: calc(var(--px-ui) * 4) calc(var(--px-ui) * 5);
+  }
+
+  .camp-rest__icon {
+    width: 40px;
+    height: 40px;
+  }
+
+  .camp-rest__go {
+    flex: 1 1 100%;
+  }
+
+  .camp-rest__go .rpg-btn {
+    flex: 1 1 auto;
+  }
+}
+
+/* ═════════ v2 — carte d'annonce du combat (l'écran lui-même est dans CombatScreen) ═════════ */
+.combat-intro-modal {
   border: calc(var(--px) * 8) solid transparent;
   border-image: var(--img-panel-ornate) 12 fill / calc(var(--px) * 12) / 0 repeat;
   background: none;
   box-shadow: none;
+  gap: calc(var(--px-ui) * 5);
+  padding: calc(var(--px-ui) * 5) calc(var(--px-ui) * 16) calc(var(--px-ui) * 8);
 }
 
-.combat-modal {
-  padding: 4px 6px;
+/* acteurs et effets rendus dans CombatScreen (côté du sprite : --cb-actor) */
+.battle-actor,
+.battle-actor.enemy {
+  width: var(--cb-actor, 200px);
+  min-height: 0;
 }
 
-.combat-modal-head,
-.combat-log-panel,
-.passive-branch,
-.passive-node,
-.battle-unit-hud,
-.ap-panel {
-  border: calc(var(--px-ui) * 4) solid transparent;
-  border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
-  background: none;
+.battle-sprite-frame {
+  max-height: none;
 }
 
-.battle-unit.active .battle-unit-hud {
-  box-shadow: 0 0 0 var(--px-ui) var(--gold), 0 0 14px rgba(255, 190, 80, 0.45);
+.battle-projectile,
+.battle-impact {
+  top: auto;
+  bottom: calc(var(--cb-actor, 200px) * 0.3);
 }
 
-.battle-bar {
-  height: calc(var(--px-ui) * 6);
-  border: var(--px-ui) solid var(--wood-900);
-  border-radius: 0;
-  background: #120a06;
-  box-shadow: inset 0 var(--px-ui) 0 rgba(0, 0, 0, 0.6);
+.battle-popup {
+  font: 700 1.5rem/1 var(--font-ui);
+  text-shadow: 0 2px 0 #000, 0 0 6px rgba(0, 0, 0, 0.8);
 }
 
-.turn-pill {
-  border: 0;
-  border-radius: 0;
-  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 5);
-  background: var(--gold);
-  box-shadow:
-    0 0 0 var(--px-ui) var(--wood-900),
-    inset var(--px-ui) var(--px-ui) 0 var(--gold-glint);
-  color: #3a1d08;
+.combat-intro-kicker {
+  margin: 0;
+  color: var(--text-dim);
+  font: 700 0.95rem/1.2 var(--font-ui);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
-.overlay-combat[data-actor="enemy"] .turn-pill {
-  background: var(--danger);
-  box-shadow:
-    0 0 0 var(--px-ui) #2a0705,
-    inset var(--px-ui) var(--px-ui) 0 #f39a78;
-  color: #fff;
-}
-
-.passive-unlock-btn,
-.hub-tab-btn {
-  border: solid transparent;
-  border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5) calc(var(--px-ui) * 5);
-  border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
-  background: none;
-  box-shadow: none;
-  color: var(--text);
+.combat-intro-name {
+  margin: 0;
+  color: var(--gold-hi);
+  font: 400 2.3rem/1 var(--font-heading);
+  text-align: center;
   text-shadow: var(--shadow-text);
 }
 
-.passive-unlock-btn:enabled,
-.hub-tab-btn.active {
-  border-image-source: var(--img-btn-gold);
-  color: #3a1d08;
-  text-shadow: 0 var(--px-ui) 0 rgba(255, 240, 184, 0.55);
+.combat-intro-modal.is-boss .combat-intro-kicker,
+.combat-intro-modal.is-boss .combat-intro-name {
+  color: var(--hp-hi);
 }
 
-.passive-unlock-btn:active:enabled {
-  border-image-source: var(--img-btn-gold-down);
-  border-width: calc(var(--px-ui) * 5) calc(var(--px-ui) * 5) calc(var(--px-ui) * 3);
-}
 
-/* sceau de cire : bouton de fermeture des fenêtres héritées */
-.modal-x-btn,
-.modal-x-btn:hover,
-.passive-close-btn,
-.passive-close-btn:hover,
-.idm-close,
-.idm-close:hover,
-.harvest-result-close,
-.harvest-result-close:hover {
-  width: calc(var(--px-ui) * 16);
-  height: calc(var(--px-ui) * 16);
-  min-width: 0;
-  min-height: 0;
-  border: 0;
-  border-radius: 50%;
-  padding: 0;
-  background: var(--img-seal-close) center / 100% 100% no-repeat;
-  box-shadow: none;
-  color: transparent;
-  font-size: 0;
-  image-rendering: pixelated;
-  transition: rotate 160ms steps(4), filter 90ms steps(2);
-}
-
-.modal-x-btn:hover,
-.passive-close-btn:hover,
-.idm-close:hover,
-.harvest-result-close:hover {
-  filter: brightness(1.2);
-  rotate: 90deg;
-}
 </style>

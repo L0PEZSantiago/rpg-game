@@ -1,6 +1,14 @@
 /* Socle global : fond de grotte, typographie, barres de défilement, focus. */
+/* Taille de référence du texte : tout le reste est en rem. */
 html {
   background: #0a0808;
+  font-size: 118.75%; /* 19 px */
+}
+
+@media (max-width: 760px), (max-height: 520px) {
+  html {
+    font-size: 106.25%; /* 17 px : petits écrans */
+  }
 }
 
 body {
@@ -8,7 +16,7 @@ body {
   min-height: 100vh;
   min-height: 100dvh;
   font-family: var(--font-ui);
-  font-size: 17px;
+  font-size: 1rem;
   font-weight: 500;
   line-height: 1.3;
   color: var(--text);

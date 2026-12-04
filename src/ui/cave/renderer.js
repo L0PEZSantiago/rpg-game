@@ -41,6 +41,10 @@ const SPRITE_FILTERS = {
   return: 'hue-rotate(300deg) saturate(1.7) brightness(1.1)',
 }
 
+/* Marqueurs au-dessus des PNJ (o = contour, h = reflet, m = teinte). */
+const MARK_TODO = ['.ooo.', 'ohhmo', 'ohmmo', 'ohmmo', 'ohmmo', '.omo.', '.ooo.', 'ohmmo', '.ooo.']
+const MARK_DONE = ['.......oo', '......ohmo', '.....ohmo.', 'oo..ohmo..', 'ohmoohmo..', '.ohmhmo...', '..ohmo....', '...oo.....'].map((row) => row.padEnd(10, '.'))
+
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 export function createCaveRenderer(canvas) {
@@ -213,7 +217,14 @@ export function createCaveRenderer(canvas) {
       let filter = null
       let lift = 0
       if (classes.includes('entity-lever')) grow = 1.5
-      else if (classes.includes('entity-npc')) grow = 1.15
+      else if (classes.includes('entity-npc')) {
+        grow = 1.15
+        if (classes.includes('is-done')) {
+          // PNJ qui n'a plus rien à offrir : éteint
+          alpha = 0.62
+          filter = 'grayscale(0.85) brightness(0.8)'
+        }
+      }
       else if (classes.includes('entity-trap')) alpha = 0.55
       else if (classes.includes('entity-portal')) {
         grow = 1.25
@@ -417,8 +428,26 @@ export function createCaveRenderer(canvas) {
         }
       }
 
+      // PNJ : « ! » doré tant qu'il reste quelque chose à faire, coche verte ensuite
+      if (cell.npc && cell.npcMark) {
+        const done = cell.npcMark === 'done'
+        const glyphRows = done ? MARK_DONE : MARK_TODO
+        const unit = px
+        const bob = done || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 300 + cell.x) * px * 2)
+        const gx = Math.round(x + (tile - glyphRows[0].length * unit) / 2)
+        const gy = Math.round(y - glyphRows.length * unit - px) + bob
+        for (let j = 0; j < glyphRows.length; j += 1) {
+          for (let i = 0; i < glyphRows[j].length; i += 1) {
+            const ch = glyphRows[j][i]
+            if (ch === '.') continue
+            ctx.fillStyle = ch === 'o' ? '#1a0f08' : done ? (ch === 'h' ? '#c9f08a' : '#6fbf3a') : ch === 'h' ? '#fff0b0' : '#f2b233'
+            ctx.fillRect(gx + i * unit, gy + j * unit, unit, unit)
+          }
+        }
+      }
+
       // scintillement discret des objets avec lesquels on peut interagir
-      if (!scene.reducedMotion && (cell.chest || cell.resource || cell.npc || (cell.lever && !cell.leverActivated))) {
+      if (!scene.reducedMotion && cell.npcMark !== 'done' && (cell.chest || cell.resource || cell.npc || (cell.lever && !cell.leverActivated))) {
         const cycle = (now / 2400 + hash2(cell.x, cell.y, 5)) % 1
         if (cycle < 0.16) {
           const size = Math.sin((cycle / 0.16) * Math.PI)

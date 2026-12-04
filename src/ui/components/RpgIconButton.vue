@@ -3,6 +3,8 @@
  * Médaillon cliquable : une icône, pas de texte visible.
  * `label` est obligatoire (nom accessible + infobulle au survol / focus).
  */
+import { trimmedIcon } from '../icons/trimIcon'
+
 defineProps({
   icon: { type: String, required: true },
   label: { type: String, required: true },
@@ -21,7 +23,7 @@ defineProps({
     :aria-label="label"
     :aria-pressed="active || undefined"
   >
-    <img class="rpg-ibtn__icon" :src="icon" alt="" />
+    <img class="rpg-ibtn__icon" :src="trimmedIcon(icon)" alt="" />
     <span v-if="badge" class="rpg-badge">{{ badge }}</span>
     <span class="rpg-ibtn__tip" :class="`rpg-ibtn__tip--${tipSide}`" aria-hidden="true">{{ label }}</span>
   </button>

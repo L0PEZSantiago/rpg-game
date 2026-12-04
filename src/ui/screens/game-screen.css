@@ -122,6 +122,11 @@
   animation: gs-action-pulse 1.4s steps(6) infinite;
 }
 
+/* PNJ qui n'a plus rien à offrir : bouton éteint, coche à la place de l'icône */
+.gs .gs-action.is-spent {
+  filter: grayscale(0.6) brightness(0.8);
+}
+
 .gs .gs-action:disabled,
 .gs .gs-torch:disabled {
   filter: grayscale(0.9) brightness(0.7);
@@ -291,17 +296,6 @@
   box-shadow: 10px 0 30px rgba(0, 0, 0, 0.6);
   padding: calc(var(--px-ui) * 8) calc(var(--px-ui) * 8) calc(var(--px-ui) * 8) calc(var(--px-ui) * 7);
   transition: transform 220ms steps(6);
-}
-
-.gs.gs .quest-panel-close {
-  top: calc(var(--px-ui) * 4);
-  right: calc(var(--px-ui) * 4);
-}
-
-.gs.gs .quest-panel-title {
-  font-size: 1.9rem;
-  color: var(--gold-hi);
-  text-shadow: var(--shadow-text);
 }
 
 .gs.gs .location-toast {
@@ -678,4 +672,10 @@
   .gs .gs-action.is-ready {
     animation: none;
   }
+}
+
+.gs-menu__audio {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui) * 4) calc(var(--px-ui) * 12);
 }

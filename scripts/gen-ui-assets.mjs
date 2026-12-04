@@ -615,4 +615,577 @@ icon(
   b.save('tex-wood')
 }
 
+/* ───────────── Glyphes 16×16 : compétences, passifs, caractéristiques ───────────── */
+// Dessinés sur 14×14 ; le contour sombre est ajouté automatiquement (dilatation d'un pixel).
+function glyph(name, map, pal, outline = '#1a0f08') {
+  const b = new Bmp(16, 16)
+  b.stamp(1, 1, map, Object.fromEntries(Object.entries(pal).map(([key, value]) => [key, hex(value)])))
+  const edge = hex(outline)
+  const ring = []
+  b.each((x, y) => {
+    if (b.opaque(x, y)) return
+    if (b.opaque(x - 1, y) || b.opaque(x + 1, y) || b.opaque(x, y - 1) || b.opaque(x, y + 1)) ring.push([x, y])
+  })
+  for (const [x, y] of ring) b.set(x, y, edge)
+  return b.save(`gl-${name}`)
+}
+
+glyph(
+  'flame',
+  [
+    '......m.......',
+    '.....mm.......',
+    '.....mmm......',
+    '....mmmm..m...',
+    '...mmhmmm.mm..',
+    '..mmmhhmmmmm..',
+    '..mmhhhhmmmm..',
+    '.smmhhhhhmmms.',
+    '.smmhhwwhhmms.',
+    '.smmhhwwhhmms.',
+    '.ssmmhhhhmmss.',
+    '..ssmmhhmmss..',
+    '...ssmmmmss...',
+    '....ssssss....',
+  ],
+  { w: '#fff3c4', h: '#ffd24a', m: '#f08a24', s: '#c2401c' },
+)
+glyph(
+  'bolt',
+  [
+    '.......mmmm...',
+    '......mhhm....',
+    '.....mhhm.....',
+    '....mhhm......',
+    '...mhhmmmmm...',
+    '..mhhhhhhm....',
+    '..mmmmhhm.....',
+    '.....mhhm.....',
+    '....mhhm......',
+    '....mhm.......',
+    '...mhm........',
+    '...mm.........',
+    '..sm..........',
+    '..s...........',
+  ],
+  { h: '#fff6b8', m: '#ffd23a', s: '#d98b1a' },
+)
+glyph(
+  'star',
+  [
+    '......mm......',
+    '......mm......',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    '....mhhhhm....',
+    'mmmmhhwwhhmmmm',
+    '.mhhhwwwwhhhm.',
+    '.smhhwwwwhhms.',
+    'ssssmhwwhmssss',
+    '....smhhms....',
+    '.....smms.....',
+    '.....smms.....',
+    '......ss......',
+    '......ss......',
+  ],
+  { w: '#fffbe0', h: '#ffe07a', m: '#e2a93f', s: '#96591a' },
+)
+glyph(
+  'boot',
+  [
+    '....mmmmm.....',
+    '....mhhhm.....',
+    'ww..mhhmm.....',
+    '....mhhmm.....',
+    '.ww.mhhmm.....',
+    '....mhhmm.....',
+    'ww..mhhmmm....',
+    '....mhhhmmmm..',
+    '.w.mmhhhhhmmm.',
+    '...mhhhhhhhhmm',
+    '...mmmmmmmmmmm',
+    '...sssssssssss',
+    '...ss..sss..ss',
+    '..............',
+  ],
+  { w: '#cfe8ff', h: '#c98b54', m: '#8a5630', s: '#4a2c16' },
+)
+glyph(
+  'leaf',
+  [
+    '.........mmmm.',
+    '.......mmhhhm.',
+    '.....mmhhhhhm.',
+    '....mhhhhhshm.',
+    '...mhhhhhshhm.',
+    '..mhhhhhshhhm.',
+    '..mhhhhshhhm..',
+    '.mhhhhshhhhm..',
+    '.mhhhshhhhm...',
+    '.mhhshhhmm....',
+    '.mmshmmmm.....',
+    '..smmm........',
+    '.s............',
+    's.............',
+  ],
+  { h: '#a8e05a', m: '#5aa02c', s: '#2f6418' },
+)
+glyph(
+  'eye',
+  [
+    '..............',
+    '..............',
+    '....ssssss....',
+    '..sswwwwwwss..',
+    '.swwwmmmmwwws.',
+    'swwwmmppmmwwws',
+    'swwwmphppmwwws',
+    'swwwmmppmmwwws',
+    '.swwwmmmmwwws.',
+    '..sswwwwwwss..',
+    '....ssssss....',
+    '..............',
+    '..............',
+    '..............',
+  ],
+  { w: '#fdf4dc', m: '#e2a93f', p: '#3a1c08', h: '#fff6c8', s: '#b98a4e' },
+)
+const DROP = [
+  '......mm......',
+  '......mm......',
+  '.....mhmm.....',
+  '.....mhmm.....',
+  '....mhhmmm....',
+  '....mhmmmm....',
+  '...mhhmmmmm...',
+  '..mhhmmmmmmm..',
+  '..mhmmmmmmms..',
+  '..mhmmmmmmms..',
+  '..mmmmmmmmss..',
+  '...mmmmmmss...',
+  '....sssss.....',
+  '..............',
+]
+glyph('blood', DROP, { h: '#ff9a8a', m: '#d8372f', s: '#7d1714' })
+glyph('mana', DROP, { h: '#b8e0ff', m: '#3b7fe0', s: '#1b3f8f' })
+glyph(
+  'moon',
+  [
+    '.....mmmm.....',
+    '...mmhhm......',
+    '..mhhhm.......',
+    '.mhhhm........',
+    '.mhhm.....w...',
+    'mhhhm....www..',
+    'mhhhm.....w...',
+    'mhhhm........m',
+    'mhhhhm......mm',
+    '.mhhhhm....mm.',
+    '.mhhhhhmmmmhm.',
+    '..mhhhhhhhhm..',
+    '...mmhhhhmm...',
+    '.....mmmm.....',
+  ],
+  { w: '#fffbe0', h: '#e6ecff', m: '#8fa6e8' },
+)
+glyph(
+  'lock',
+  [
+    '....mmmmmm....',
+    '...mhhhhhhm...',
+    '..mhm....mhm..',
+    '..mh......hm..',
+    '..mh......hm..',
+    '.mmmmmmmmmmmm.',
+    '.mhhhhhhhhhhm.',
+    '.mhmmmkkmmmsm.',
+    '.mhmmmkkmmmsm.',
+    '.mhmmmmkmmmsm.',
+    '.mhmmmmkmmmsm.',
+    '.mhmmmmmmmmsm.',
+    '.mssssssssssm.',
+    '.mmmmmmmmmmmm.',
+  ],
+  { h: '#c9ced8', m: '#7d8594', s: '#4a505c', k: '#1a0f08' },
+)
+glyph(
+  'target',
+  [
+    '......mm......',
+    '....mmmmmm....',
+    '...mm.mm.mm...',
+    '..mm..mm..mm..',
+    '.mm...mm...mm.',
+    '.m..........m.',
+    'mmmmm.hh.mmmmm',
+    'mmmmm.hh.mmmmm',
+    '.m..........m.',
+    '.mm...mm...mm.',
+    '..mm..mm..mm..',
+    '...mm.mm.mm...',
+    '....mmmmmm....',
+    '......mm......',
+  ],
+  { h: '#ffe07a', m: '#e0584a' },
+)
+glyph(
+  'up',
+  [
+    '......mm......',
+    '.....mhhm.....',
+    '....mhhhhm....',
+    '...mhhhhhhm...',
+    '..mhhhhhhhhm..',
+    '.mmmmhhhhmmmm.',
+    '....mhhhhm....',
+    '....mhhhhm....',
+    '....mhhhhm....',
+    '....mhhhhm....',
+    '....mhhhhm....',
+    '....mhhhhm....',
+    '....ssssss....',
+    '..............',
+  ],
+  { h: '#d3f08a', m: '#8fc43a', s: '#4a7318' },
+)
+glyph(
+  'plus',
+  [
+    '.....mmmm.....',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    'mmmmmmhhmmmmmm',
+    'mhhhhhhhhhhhhm',
+    'mhhhhhhhhhhhhm',
+    'mssssmhhmssssm',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    '.....mhhm.....',
+    '.....mssm.....',
+    '.....mmmm.....',
+  ],
+  { h: '#b8f5a0', m: '#4fb04a', s: '#2a6a2c' },
+)
+glyph(
+  'shield',
+  [
+    '.mmmmmmmmmmmm.',
+    '.mhhhhhmssssm.',
+    '.mhhhhhmssssm.',
+    '.mhhwwhmsssm..',
+    '.mhhwwhmsssm..',
+    '.mhhhhhmsssm..',
+    '.mhhhhhmsssm..',
+    '.mmmmmmmmmmm..',
+    '..mhhhhmsssm..',
+    '..mhhhhmssm...',
+    '...mhhhmssm...',
+    '....mhhmsm....',
+    '.....mhmm.....',
+    '......mm......',
+  ].map((row) => row.slice(0, 14)),
+  { w: '#ffffff', h: '#9cc4f0', m: '#e2a93f', s: '#3b6fb8' },
+)
+glyph(
+  'skull',
+  [
+    '...mmmmmmmm...',
+    '..mhhhhhhhhm..',
+    '.mhhhhhhhhhhm.',
+    '.mhhhhhhhhhhm.',
+    '.mhkkkhhkkkhm.',
+    '.mhkkkhhkkkhm.',
+    '.mhhkkhhkkhhm.',
+    '.mhhhhkkhhhhm.',
+    '..mhhhkkhhhm..',
+    '..mmhhhhhhmm..',
+    '...mhkhkhkm...',
+    '...mhkhkhkm...',
+    '...mmmmmmmm...',
+    '..............',
+  ],
+  { h: '#f1e6d0', m: '#b9a88a', k: '#2a1608' },
+)
+glyph(
+  'hourglass',
+  [
+    '.mmmmmmmmmmmm.',
+    '.mssssssssssm.',
+    '..mhhhhhhhhm..',
+    '..mhyyyyyyhm..',
+    '...mhyyyyhm...',
+    '....mhyyhm....',
+    '.....mhym.....',
+    '.....mhym.....',
+    '....mh.yhm....',
+    '...mh..y.hm...',
+    '..mh..yyy.hm..',
+    '..mhyyyyyyhm..',
+    '.mssssssssssm.',
+    '.mmmmmmmmmmmm.',
+  ],
+  { h: '#cfe8ff', m: '#96591a', s: '#e2a93f', y: '#ffd24a' },
+)
+glyph(
+  'orb',
+  [
+    '....mmmmmm....',
+    '..mmhhhhhhmm..',
+    '.mhhwwhhhhhhm.',
+    '.mhwwhhhhhhsm.',
+    'mhhwhhhhhhhssm',
+    'mhhhhhhhhhhssm',
+    'mhhhhhhhhhsssm',
+    'mhhhhhhhhhsssm',
+    'mhhhhhhhhssssm',
+    '.mhhhhhhsssss.',
+    '.mhhhhssssssm.',
+    '..mmssssssmm..',
+    '....mmmmmm....',
+    '..............',
+  ].map((row) => row.padEnd(14, '.').slice(0, 14)),
+  { w: '#ffffff', h: '#7cc0ff', m: '#1b3f8f', s: '#3b7fe0' },
+)
+
+glyph(
+  'hammer',
+  [
+    '..............',
+    '...hhhhhhh....',
+    '..hmmmmmmmh...',
+    '..hmmmmmmmms..',
+    '..hmmmmmmmms..',
+    '..smmmmmmmss..',
+    '...sssbbsss...',
+    '......bw......',
+    '......bw......',
+    '......bw......',
+    '......bw......',
+    '......bw......',
+    '......bw......',
+    '......bb......',
+  ],
+  { h: '#e8eef2', m: '#a9b4bd', s: '#5d6873', w: '#c98a4a', b: '#7a4a22' },
+)
+glyph(
+  'dice',
+  [
+    '..............',
+    '.hhhhhhhhhhhh.',
+    '.hmmmmmmmmmms.',
+    '.hmkkmmmmkkms.',
+    '.hmkkmmmmkkms.',
+    '.hmmmmmmmmmms.',
+    '.hmmmmkkmmmms.',
+    '.hmmmmkkmmmms.',
+    '.hmmmmmmmmmms.',
+    '.hmkkmmmmkkms.',
+    '.hmkkmmmmkkms.',
+    '.hmmmmmmmmmms.',
+    '.ssssssssssss.',
+    '..............',
+  ],
+  { h: '#fff6dc', m: '#efd9a8', s: '#b98a4e', k: '#3a1d08' },
+)
+glyph(
+  'check',
+  [
+    '..............',
+    '..............',
+    '...........hh.',
+    '..........hmm.',
+    '.........hmms.',
+    '........hmms..',
+    '.hh....hmms...',
+    '.hmh..hmms....',
+    '.smmhhmms.....',
+    '..smmmms......',
+    '...smms.......',
+    '....ss........',
+    '..............',
+    '..............',
+  ],
+  { h: '#e6ffb0', m: '#8fc43a', s: '#4a7318' },
+)
+glyph(
+  'cross',
+  [
+    '..............',
+    '..hh......hh..',
+    '.hmmh....hmmh.',
+    '.smmmh..hmmms.',
+    '..smmmhhmmms..',
+    '...smmmmmms...',
+    '....hmmmms....',
+    '...hmmmmmmh...',
+    '..hmmmssmmmh..',
+    '.hmmms..smmmh.',
+    '.smms....smms.',
+    '..ss......ss..',
+    '..............',
+    '..............',
+  ],
+  { h: '#ffb0a0', m: '#d8372f', s: '#7d1714' },
+)
+glyph(
+  'scroll',
+  [
+    '..............',
+    '..hhhhhhhhhh..',
+    '.hmmmmmmmmmmh.',
+    '.sbbbbbbbbbbs.',
+    '..hmmmmmmmmh..',
+    '..hmkkkkkkmh..',
+    '..hmmmmmmmmh..',
+    '..hmkkkkkmmh..',
+    '..hmmmmmmmmh..',
+    '..hmkkkkkkmh..',
+    '.hmmmmmmmmmmh.',
+    '.hmmmmmmmmmmh.',
+    '.sbbbbbbbbbbs.',
+    '..............',
+  ],
+  { h: '#fff6dc', m: '#efd9a8', s: '#96591a', b: '#b98a4e', k: '#7a4a22' },
+)
+
+/* ───────────── Icônes d'objets en SVG pixel-art (assets/Icons) ─────────────
+   Remplacent d'anciens pictos vectoriels plats et mal cadrés. Le fichier garde
+   son nom : les sauvegardes qui pointent dessus en profitent sans migration.
+   Le dessin occupe tout le carré (contour compris) : il est centré d'office. */
+const ICONS_OUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../assets/Icons')
+
+function pixelSvg(name, map, pal, outline = '#1a0f08') {
+  const rows = map.map((row) => row.padEnd(map[0].length, '.'))
+  const size = Math.max(rows.length, rows[0].length) + 2
+  const b = new Bmp(size, size)
+  const x0 = Math.floor((size - rows[0].length) / 2)
+  const y0 = Math.floor((size - rows.length) / 2)
+  b.stamp(x0, y0, rows, Object.fromEntries(Object.entries(pal).map(([key, value]) => [key, hex(value)])))
+  const edge = hex(outline)
+  const ring = []
+  b.each((x, y) => {
+    if (b.opaque(x, y)) return
+    if (b.opaque(x - 1, y) || b.opaque(x + 1, y) || b.opaque(x, y - 1) || b.opaque(x, y + 1)) ring.push([x, y])
+  })
+  for (const [x, y] of ring) b.set(x, y, edge)
+
+  const toHex = (c) => `#${[c[0], c[1], c[2]].map((v) => v.toString(16).padStart(2, '0')).join('')}`
+  const rects = []
+  for (let y = 0; y < size; y += 1) {
+    let x = 0
+    while (x < size) {
+      if (!b.opaque(x, y)) {
+        x += 1
+        continue
+      }
+      const color = toHex(b.get(x, y))
+      let run = 1
+      while (x + run < size && b.opaque(x + run, y) && toHex(b.get(x + run, y)) === color) run += 1
+      rects.push(`<rect x="${x}" y="${y}" width="${run}" height="1" fill="${color}"/>`)
+      x += run
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges">${rects.join('')}</svg>\n`
+  writeFileSync(path.join(ICONS_OUT, `${name}.svg`), svg)
+}
+
+// Pierre d'esprit : gemme taillée, couronne claire et culasse sombre.
+pixelSvg(
+  'spirit_stone',
+  [
+    '..............',
+    '...hhhhhhhh...',
+    '..hwwhhhmmmm..',
+    '.hwwhhhhmmmmm.',
+    'hhwhhhhhmmmmms',
+    'mmmmmmmmssssss',
+    '.mhhmmmmmssss.',
+    '.mmhhmmmmssss.',
+    '..mmhmmmmsss..',
+    '..smmhmmssss..',
+    '...smmmmsss...',
+    '....smmsss....',
+    '.....smss.....',
+    '......ss......',
+  ],
+  { w: '#ffffff', h: '#e2ccff', m: '#a46be8', s: '#5b2aa3' },
+)
+
+// Éclat de stabilité : un cristal dressé et ses deux petits éclats.
+pixelSvg(
+  'stability_shard',
+  [
+    '......hh......',
+    '.....hwwm.....',
+    '.....hwhm.....',
+    '....hwwhms....',
+    '....hwhmms....',
+    '....hwhmms....',
+    '....hwhmms....',
+    '.h..hwhmms..h.',
+    'hwm.hwhmms.hwm',
+    'hwm.hwhmms.hmm',
+    'hmm.hhmmms.hms',
+    'hms.hmmmms.mms',
+    '.ss..smms..ss.',
+    '......ss......',
+  ],
+  { w: '#ffffff', h: '#b8fff6', m: '#4fd0c6', s: '#1c7f86' },
+)
+
+// Burin d'esprit : lame d'acier en bas à gauche, manche de bois en haut à droite.
+pixelSvg(
+  'spirit_chisel',
+  [
+    '..........bb..',
+    '.........bwwb.',
+    '........bwwkb.',
+    '.......bwwkb..',
+    '......bwwkb...',
+    '.....ggkkb....',
+    '....hggg......',
+    '...hwmgs......',
+    '..hwmms.......',
+    '.hwmms........',
+    'hwmms.........',
+    'hmms..........',
+    'mss...........',
+    '..............',
+  ],
+  { w: '#e2a35c', k: '#9a5a26', b: '#5c3212', g: '#ffd24a', h: '#f2f6fa', m: '#aab6c2', s: '#5d6873' },
+)
+
+// Autel lunaire : croissant et étoile au-dessus d'un socle de pierre gravé de runes.
+pixelSvg(
+  'lunar_altar',
+  [
+    '.........mmmm.........',
+    '.......mhhhm..........',
+    '......mhhhm...........',
+    '......mhhm.......w....',
+    '.....mhhhm......www...',
+    '.....mhhhm.......w....',
+    '......mhhhm.....m.....',
+    '......mhhhhmmmmmm.....',
+    '.......mhhhhhhhm......',
+    '.........mmmmm........',
+    '......................',
+    '...aaaaaaaaaaaaaaaa...',
+    '...abbbbbbbbbbbbbbc...',
+    '....cccccccccccccc....',
+    '.....abbbgbbgbbbc.....',
+    '.....abbbbggbbbbc.....',
+    '.....abbbgbbgbbbc.....',
+    '.....abbbbbbbbbbc.....',
+    '...aaaaaaaaaaaaaaaa...',
+    '..abbbbbbbbbbbbbbbbc..',
+    '..cccccccccccccccccc..',
+    '......................',
+  ],
+  { w: '#fffbe0', h: '#e6ecff', m: '#8fa6e8', a: '#c3c9dc', b: '#838ca8', c: '#4c5372', g: '#8ff3ea' },
+  '#12101c',
+)
+
 console.log(`[gen-ui-assets] écrit dans ${path.relative(process.cwd(), OUT)}`)
