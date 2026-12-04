@@ -80,7 +80,7 @@ import {
   moveEnemyTo,
   activateLever,
   nearbyChest,
-  nearbyLever,
+  nearbyInteractions,
   nearbyNpc,
   nearbyResource,
   navigateToMap,
@@ -260,10 +260,45 @@ const playerIdleSprite = computed(() => {
 const skillCatalog = computed(() => currentClass.value?.skills ?? [])
 const passiveCatalog = computed(() => currentClass.value?.passives ?? [])
 const passiveBranches = computed(() => currentClass.value?.passiveTree ?? [])
-const currentNpc = computed(() => (run.value ? nearbyNpc(run.value) : null))
-const currentResource = computed(() => (run.value ? nearbyResource(run.value) : null))
-const currentChest = computed(() => (run.value ? nearbyChest(run.value) : null))
-const currentLever = computed(() => (run.value ? nearbyLever(run.value) : null))
+/* ───────── Cibles d'interaction ─────────
+ * Tout ce qui est à portée (case du héros + 4 voisines). S'il y en a plusieurs, le
+ * joueur choisit ; sinon l'ordre par défaut s'applique, un PNJ qui n'a plus rien à
+ * offrir passant en dernier pour ne pas masquer le coffre d'à côté. */
+const interactionFocusKey = ref(/** @type {string | null} */ (null))
+
+function interactionRank(choice) {
+  if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
+  return { chest: 1, resource: 2, lever: 3 }[choice.kind] ?? 3
+}
+
+const interactionChoices = computed(() => {
+  if (!run.value || run.value.combat || run.value.gameOver) return []
+  return nearbyInteractions(run.value)
+    .map((choice, index) => ({ ...choice, rank: interactionRank(choice), index }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+})
+
+const focusedInteraction = computed(
+  () => interactionChoices.value.find((choice) => choice.key === interactionFocusKey.value) ?? interactionChoices.value[0] ?? null,
+)
+
+/** Case de la cible choisie, repérée sur la carte quand il y a un choix à faire. */
+const targetedCellKey = computed(() => {
+  const focused = focusedInteraction.value
+  return focused && interactionChoices.value.length > 1 ? toKey(focused.x, focused.y) : null
+})
+
+/** La cible choisie si elle est de ce type, sinon la première de ce type à portée. */
+function reachable(kind) {
+  const focused = focusedInteraction.value
+  if (focused?.kind === kind) return focused.entity
+  return interactionChoices.value.find((choice) => choice.kind === kind)?.entity ?? null
+}
+
+const currentNpc = computed(() => reachable('npc'))
+const currentResource = computed(() => reachable('resource'))
+const currentChest = computed(() => reachable('chest'))
+const currentLever = computed(() => reachable('lever'))
 const progress = computed(() => (run.value ? progressSummary(run.value) : null))
 
 const npcQuests = computed(() => {
@@ -363,24 +398,44 @@ const NPC_RETURN_LINES = {
 
 const npcGreeting = ref('')
 
-const primaryInteractionTarget = computed(() => {
-  if (currentNpc.value) {
-    if (npcStatus(currentNpc.value) === 'done') {
-      return { type: 'npc_done', label: `${currentNpc.value.name} : plus rien à faire`, done: true }
-    }
-    return { type: 'npc', label: `Parler à ${currentNpc.value.name}` }
+/** Libellés d'une cible : `name` pour la pastille de choix, `label` pour l'action. */
+function describeInteraction(choice) {
+  if (choice.kind === 'npc') {
+    const name = choice.entity.name
+    return choice.rank === 4
+      ? { type: 'npc_done', name, label: `${name} : plus rien à faire`, done: true }
+      : { type: 'npc', name, label: `Parler à ${name}` }
   }
-  if (currentChest.value) {
-    return { type: 'chest', label: 'Ouvrir coffre' }
+  if (choice.kind === 'chest') {
+    return { type: 'chest', name: 'Coffre', label: 'Ouvrir le coffre' }
   }
-  if (currentResource.value) {
-    return { type: 'resource', label: `Récolter ${currentResource.value.type}` }
+  if (choice.kind === 'resource') {
+    const name = RESOURCE_TABLE[choice.entity.type]?.name ?? 'Ressource'
+    return { type: 'resource', name, label: `Récolter : ${name}` }
   }
-  if (currentLever.value) {
-    return { type: 'lever', label: 'Actionner le levier' }
-  }
-  return null
-})
+  return { type: 'lever', name: 'Levier', label: 'Actionner le levier' }
+}
+
+const primaryInteractionTarget = computed(() => (focusedInteraction.value ? describeInteraction(focusedInteraction.value) : null))
+
+// la cible choisie n'est plus à portée, ou c'est un PNJ qui vient de tout donner : retour au choix par défaut
+watch(
+  () => [interactionChoices.value.map((choice) => choice.key).join('|'), focusedInteraction.value?.rank, npcOpen.value],
+  () => {
+    if (!interactionFocusKey.value) return
+    const pinned = interactionChoices.value.find((choice) => choice.key === interactionFocusKey.value)
+    if (!pinned || (pinned.rank === 4 && !npcOpen.value)) interactionFocusKey.value = null
+  },
+)
+
+/** Passe à la cible suivante (Tab, stick de la manette). */
+function cycleInteractionFocus() {
+  const choices = interactionChoices.value
+  if (choices.length < 2) return
+  const at = choices.findIndex((choice) => choice.key === focusedInteraction.value?.key)
+  interactionFocusKey.value = choices[(at + 1) % choices.length].key
+  playSfx('tab')
+}
 
 const leverOpenedWalls = reactive(new Set())
 const leverJustActivated = reactive(new Set())
@@ -396,17 +451,24 @@ function showSpeechBubble(text) {
 }
 
 function triggerPrimaryInteraction() {
-  if (!run.value) {
+  triggerInteraction(focusedInteraction.value)
+}
+
+/** Interagit avec une cible à portée (celle du bouton, ou celle choisie sur la carte / dans la liste). */
+function triggerInteraction(choice) {
+  if (!run.value || !choice) {
     return
   }
-  if (currentNpc.value) {
+  // la cible reste choisie tant qu'elle est à portée : sa fenêtre s'appuie dessus
+  interactionFocusKey.value = choice.key
+  if (choice.kind === 'npc') {
     openNpcPanel()
-  } else if (currentChest.value) {
+  } else if (choice.kind === 'chest') {
     openChestAction()
-  } else if (currentResource.value) {
+  } else if (choice.kind === 'resource') {
     harvestAction()
-  } else if (currentLever.value) {
-    const leverId = currentLever.value.id
+  } else if (choice.kind === 'lever') {
+    const leverId = choice.entity.id
     const result = activateLever(run.value, leverId)
     if (result.ok) {
       if (result.wrongSequence) {
@@ -2935,6 +2997,7 @@ const mapCells = computed(() => {
         enemy,
         npc,
         npcMark: npc ? npcStatus(npc) : null,
+        targeted: targetedCellKey.value === toKey(x, y),
         resource,
         chest,
         trap,
@@ -3943,12 +4006,11 @@ function handleMove(dx, dy) {
     if (!run.value.combat && !movedToAnotherMap && !result.portalPrompt) {
       const px = run.value.world.playerPosition.x
       const py = run.value.world.playerPosition.y
-      const onChest = currentChest.value && currentChest.value.x === px && currentChest.value.y === py
-      const onResource = currentResource.value && currentResource.value.x === px && currentResource.value.y === py
-      if (onChest) {
-        openChestAction()
-      } else if (onResource) {
-        harvestAction()
+      const underfoot = interactionChoices.value.find(
+        (choice) => choice.x === px && choice.y === py && (choice.kind === 'chest' || choice.kind === 'resource'),
+      )
+      if (underfoot) {
+        triggerInteraction(underfoot)
       }
     }
   }
@@ -3965,6 +4027,14 @@ function clickCell(cell) {
   const py = run.value.world.playerPosition.y
   const dx = cell.x - px
   const dy = cell.y - py
+  // toucher un PNJ ou un levier à portée, c'est le choisir (un coffre s'ouvre en marchant dessus)
+  const target = interactionChoices.value.find(
+    (choice) => choice.x === cell.x && choice.y === cell.y && (choice.kind === 'npc' || choice.kind === 'lever'),
+  )
+  if (target && !topOverlay()) {
+    triggerInteraction(target)
+    return
+  }
   if (Math.abs(dx) + Math.abs(dy) === 1) {
     handleMove(dx, dy)
   }
@@ -4075,7 +4145,7 @@ function openNpcPanel() {
   if (!run.value) {
     return
   }
-  const npc = nearbyNpc(run.value)
+  const npc = currentNpc.value
   if (!npc) {
     setInfo('Aucun PNJ à proximité.')
     return
@@ -4131,7 +4201,7 @@ function harvestAction() {
   if (!run.value) {
     return
   }
-  const result = harvestNearbyAllCharges(run.value)
+  const result = harvestNearbyAllCharges(run.value, currentResource.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
@@ -4147,7 +4217,7 @@ function openChestAction() {
   if (!run.value) {
     return
   }
-  const result = openNearbyChest(run.value)
+  const result = openNearbyChest(run.value, currentChest.value)
   if (!result.ok) {
     setInfo(result.reason)
   } else if (result.chest) {
@@ -4171,13 +4241,21 @@ function openChestAction() {
       window.clearTimeout(chestEventTimer)
       chestEvent.value = result.chestEvent
       const duration = result.chestEvent.teleport ? 5000 : 3500
-      chestEventTimer = window.setTimeout(() => { chestEvent.value = null }, duration)
+      chestEventTimer = window.setTimeout(dismissChestEvent, duration)
       if (result.chestEvent.teleport) {
         syncMapPlayerToRun()
       }
     }
   }
   persistRun()
+}
+
+/** Referme le message de piège / bonus d'un coffre sans attendre sa disparition. Renvoie true s'il y en avait un. */
+function dismissChestEvent() {
+  window.clearTimeout(chestEventTimer)
+  if (!chestEvent.value) return false
+  chestEvent.value = null
+  return true
 }
 
 function closeChallengeModal() {
@@ -5387,6 +5465,7 @@ const PAD_SIDES = [
 
 const KEY_HINTS = [
   { key: 'E', icon: '/assets/Icons/use_action.svg', label: 'Interagir' },
+  { key: 'Tab', icon: '/assets/Icons/use_action.svg', label: 'Changer de cible' },
   { key: 'I', icon: '/assets/Icons/backpack.png', label: 'Inventaire' },
   { key: 'K', icon: '/assets/Icons/sword.png', label: 'Compétences' },
   { key: 'P', icon: '/assets/Icons/skills.png', label: 'Passifs' },
@@ -5402,13 +5481,61 @@ const INTERACTION_ICONS = {
   lever: '/assets/Icons/levier-non-actionne.png',
 }
 
-/** Action contextuelle du bouton « E » : ce qui se trouve à portée du héros. */
+/** Action contextuelle du bouton « E » : la cible choisie parmi ce qui est à portée du héros. */
 const primaryInteraction = computed(() => {
   const target = primaryInteractionTarget.value
   return target
     ? { label: target.label, done: Boolean(target.done), icon: INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg' }
     : null
 })
+
+/** Pastilles de choix, affichées seulement quand plusieurs cibles sont à portée. */
+const interactionOptions = computed(() => {
+  const choices = interactionChoices.value
+  if (choices.length < 2 || !run.value) return []
+  const { x: px, y: py } = run.value.world.playerPosition
+  return choices.map((choice) => {
+    const info = describeInteraction(choice)
+    const dir = choice.y < py ? 'up' : choice.y > py ? 'down' : choice.x < px ? 'left' : choice.x > px ? 'right' : 'here'
+    return {
+      key: choice.key,
+      choice,
+      name: info.name,
+      label: info.label,
+      done: Boolean(info.done),
+      icon: INTERACTION_ICONS[info.type] ?? '/assets/Icons/use_action.svg',
+      dir,
+      focused: choice.key === focusedInteraction.value?.key,
+    }
+  })
+})
+
+/* Écran étroit : les pastilles sont compactes (icône seule), on choisit d'abord, on agit ensuite. */
+const compactLayout = ref(false)
+let compactQuery = null
+function syncCompactLayout() {
+  compactLayout.value = Boolean(compactQuery?.matches)
+}
+onMounted(() => {
+  compactQuery = window.matchMedia('(max-width: 900px)')
+  syncCompactLayout()
+  compactQuery.addEventListener('change', syncCompactLayout)
+})
+onBeforeUnmount(() => compactQuery?.removeEventListener('change', syncCompactLayout))
+
+/** Pastille touchée : sur grand écran on interagit tout de suite ; en compact, le premier appui choisit. */
+function chooseInteraction(option) {
+  if (compactLayout.value && !option.focused) {
+    interactionFocusKey.value = option.key
+    return
+  }
+  triggerInteraction(option.choice)
+}
+
+/** Les pastilles passent en haut de la carte quand le héros est dans sa moitié basse. */
+const interactionOptionsOnTop = computed(
+  () => Boolean(run.value && activeMap.value) && run.value.world.playerPosition.y >= activeMap.value.height / 2,
+)
 
 function openSystemMenu() {
   abandonArmed.value = false
@@ -5446,6 +5573,8 @@ const gameInput = useGameInput({
     !topOverlay(),
   actions: {
     interact: () => triggerPrimaryInteraction(),
+    dismiss: () => dismissChestEvent(),
+    cycleTarget: () => cycleInteractionFocus(),
     inventory: () => { inventoryModalOpen.value = true },
     skills: () => { skillsModalOpen.value = true },
     passives: () => { passivesModalOpen.value = true },
@@ -5469,6 +5598,10 @@ function keyHandler(event) {
   }
 
   const key = event.key.toLowerCase()
+  if (key === 'escape' && !event.defaultPrevented && dismissChestEvent()) {
+    event.preventDefault()
+    return
+  }
   if (forgeGame.value) {
     if (key === ' ' || key === 'enter') {
       event.preventDefault()
@@ -5524,6 +5657,10 @@ function keyHandler(event) {
     if (key === 'e') {
       event.preventDefault()
       triggerPrimaryInteraction()
+    }
+    if (key === 'tab' && interactionChoices.value.length > 1 && !topOverlay() && !event.shiftKey) {
+      event.preventDefault()
+      cycleInteractionFocus()
     }
     if (key === 'f') {
       event.preventDefault()
@@ -5838,6 +5975,31 @@ onBeforeUnmount(() => {
             :label="`Carte : ${activeMap.name}`"
             @cell-click="clickCell"
           />
+            <div
+              v-if="interactionOptions.length"
+              class="gs-targets"
+              :class="{ 'gs-targets--top': interactionOptionsOnTop }"
+              role="group"
+              aria-label="Choisir avec quoi interagir"
+            >
+              <span class="gs-targets__name" aria-hidden="true"><b>{{ primaryInteraction?.label }}</b></span>
+              <kbd class="gs-key gs-targets__key" aria-hidden="true">Tab</kbd>
+              <button
+                v-for="option in interactionOptions"
+                :key="option.key"
+                v-tip="option.label"
+                type="button"
+                class="gs-target"
+                :aria-label="option.label"
+                :class="{ 'is-focused': option.focused, 'is-done': option.done }"
+                :aria-pressed="option.focused"
+                @click="chooseInteraction(option)"
+              >
+                <i v-if="option.dir !== 'here'" class="gs-target__dir" :class="`gs-target__dir--${option.dir}`" aria-hidden="true"></i>
+                <img :src="trimmedIcon(option.icon)" alt="" />
+                <span>{{ option.name }}</span>
+              </button>
+            </div>
             <p v-if="infoMessage" class="gs-info" role="status">{{ infoMessage }}</p>
           </article>
 
@@ -6134,11 +6296,13 @@ onBeforeUnmount(() => {
       </div>
 
       <Transition name="chest-event-fade">
-        <div v-if="chestEvent" class="chest-event-overlay" :class="chestEvent.type">
-          <div class="chest-event-icon">{{ chestEvent.type === 'trap' ? '⚠' : (chestEvent.teleport ? '✵' : '✦') }}</div>
-          <div class="chest-event-title">{{ chestEvent.title }}</div>
-          <div class="chest-event-desc">{{ chestEvent.desc }}</div>
-        </div>
+        <button v-if="chestEvent" type="button" class="chest-event-overlay" :class="chestEvent.type" @click="dismissChestEvent">
+          <span class="chest-event-close" aria-hidden="true">✕</span>
+          <span class="chest-event-icon" aria-hidden="true">{{ chestEvent.type === 'trap' ? '⚠' : (chestEvent.teleport ? '✵' : '✦') }}</span>
+          <span class="chest-event-title">{{ chestEvent.title }}</span>
+          <span class="chest-event-desc">{{ chestEvent.desc }}</span>
+          <span class="chest-event-hint">{{ compactLayout ? 'Toucher pour fermer' : 'Clic ou Échap pour fermer' }}</span>
+        </button>
       </Transition>
 
 
@@ -7810,11 +7974,31 @@ img[data-rarity="mythic"] {
   padding: 20px 28px;
   border-radius: 0;
   text-align: center;
-  pointer-events: none;
-  min-width: 240px;
-  max-width: 320px;
+  width: min(320px, calc(100vw - 32px));
   border: 2px solid;
   backdrop-filter: blur(4px);
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+}
+
+.chest-event-close {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  font-size: 1rem;
+  line-height: 1;
+  opacity: 0.75;
+}
+
+.chest-event-overlay:hover .chest-event-close,
+.chest-event-overlay:focus-visible .chest-event-close {
+  opacity: 1;
+}
+
+.chest-event-hint {
+  font-size: 0.8rem;
+  opacity: 0.7;
 }
 
 .chest-event-overlay.trap {

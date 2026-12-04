@@ -1606,6 +1606,36 @@ function triggerTrap(run, trap) {
   return { type: trap.type, label: def.label, icon: def.icon, hpLost }
 }
 
+/** Vrai si l'entité est sur la case du héros ou l'une de ses quatre voisines. */
+function withinReach(run, entity) {
+  const { x, y } = run.world.playerPosition
+  return Math.abs(entity.x - x) + Math.abs(entity.y - y) <= 1
+}
+
+/**
+ * Tout ce avec quoi le héros peut interagir depuis sa case, dans l'ordre de la carte.
+ * Chaque entrée : { kind: 'npc' | 'chest' | 'resource' | 'lever', key, x, y, entity }.
+ */
+export function nearbyInteractions(run) {
+  const map = currentMapById(run.world.currentMapId)
+  const mapState = currentMapState(run)
+  const list = []
+  const push = (kind, id, entity) => list.push({ kind, key: `${kind}:${id}`, x: entity.x, y: entity.y, entity })
+  for (const npc of mapState.npcs) {
+    if (withinReach(run, npc)) push('npc', npc.id, npc)
+  }
+  for (const chest of mapState.chests) {
+    if (!chest.opened && withinReach(run, chest)) push('chest', `${chest.x},${chest.y}`, chest)
+  }
+  for (const resource of mapState.resources) {
+    if (resource.charges > 0 && withinReach(run, resource)) push('resource', `${resource.x},${resource.y}`, resource)
+  }
+  for (const lever of map?.levers ?? []) {
+    if (!(mapState.levers?.[lever.id] ?? false) && withinReach(run, lever)) push('lever', lever.id, lever)
+  }
+  return list
+}
+
 export function nearbyNpc(run) {
   const mapState = currentMapState(run)
   const px = run.world.playerPosition.x
@@ -1905,8 +1935,8 @@ export function unequipItem(run, slot) {
   return { ok: true, item }
 }
 
-export function harvestNearby(run) {
-  const resource = nearbyResource(run)
+export function harvestNearby(run, target = null) {
+  const resource = target && target.charges > 0 && withinReach(run, target) ? target : nearbyResource(run)
   if (!resource) {
     return { ok: false, reason: 'Aucune ressource à proximité.' }
   }
@@ -1940,8 +1970,8 @@ export function harvestNearby(run) {
 }
 
 /** Récolte toutes les charges de la ressource à proximité en une fois. Retourne { ok, reason? } ou { ok: true, resourceName, gained }. */
-export function harvestNearbyAllCharges(run) {
-  const resource = nearbyResource(run)
+export function harvestNearbyAllCharges(run, target = null) {
+  const resource = target && target.charges > 0 && withinReach(run, target) ? target : nearbyResource(run)
   if (!resource) {
     return { ok: false, reason: 'Aucune ressource à proximité.' }
   }
@@ -2251,8 +2281,8 @@ function buildLootItem({ run, isBoss, sourceName = 'Relique', rarityBias = null,
   return applyRandomBonusesToItem(run, item)
 }
 
-export function openNearbyChest(run) {
-  const chest = nearbyChest(run)
+export function openNearbyChest(run, target = null) {
+  const chest = target && !target.opened && withinReach(run, target) ? target : nearbyChest(run)
   if (!chest) {
     return { ok: false, reason: 'Aucun coffre à proximité.' }
   }

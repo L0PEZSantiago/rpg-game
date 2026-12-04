@@ -57,6 +57,137 @@
   text-shadow: var(--shadow-text);
 }
 
+/* ───────── Choix de la cible : pastilles posées sur la carte quand plusieurs sont à portée ───────── */
+.gs-targets {
+  position: absolute;
+  right: calc(var(--px-ui) * 6);
+  bottom: calc(var(--px-ui) * 8);
+  left: calc(var(--px-ui) * 6);
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 3);
+  pointer-events: none;
+}
+
+.gs-targets--top {
+  top: calc(var(--px-ui) * 16);
+  bottom: auto;
+}
+
+/* le message d'information occupe la ligne du bas : les pastilles montent d'un cran */
+.gs-map:has(.gs-info) .gs-targets:not(.gs-targets--top) {
+  bottom: calc(var(--px-ui) * 8 + 1.9rem);
+}
+
+.gs .gs-target {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+  min-height: 44px;
+  max-width: 100%;
+  border: 0;
+  border-radius: 0;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  background: rgba(15, 8, 4, 0.9);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--wood-500),
+    0 calc(var(--px-ui) * 2) 0 rgba(0, 0, 0, 0.45);
+  color: var(--text-dim);
+  font: 700 0.95rem/1.2 var(--font-ui);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.gs .gs-target:hover {
+  background: rgba(40, 22, 10, 0.95);
+  color: var(--text);
+  filter: none;
+}
+
+.gs .gs-target.is-focused {
+  box-shadow:
+    0 0 0 var(--px-ui) var(--gold),
+    0 0 0 calc(var(--px-ui) * 2) var(--wood-900),
+    0 0 12px rgba(255, 190, 80, 0.45);
+  color: var(--gold-hi);
+}
+
+.gs .gs-target.is-done {
+  color: var(--text-faint);
+}
+
+.gs .gs-target.is-done > img {
+  filter: grayscale(0.8) brightness(0.8);
+}
+
+.gs-target > img {
+  width: calc(var(--px-ui) * 12);
+  height: calc(var(--px-ui) * 12);
+  flex: none;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.gs-target > span {
+  overflow: hidden;
+  max-width: 10rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* flèche : de quel côté du héros se trouve la cible */
+.gs-target__dir {
+  flex: none;
+  width: calc(var(--px-ui) * 6);
+  height: calc(var(--px-ui) * 4);
+  background: var(--img-chevron) center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+
+.gs-target__dir--up {
+  rotate: 180deg;
+}
+
+.gs-target__dir--left {
+  rotate: 90deg;
+}
+
+.gs-target__dir--right {
+  rotate: -90deg;
+}
+
+/* libellé de la cible choisie : seulement en affichage compact */
+.gs-targets__name {
+  display: none;
+}
+
+.gs-targets__name > b {
+  overflow: hidden;
+  max-width: 100%;
+  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 4);
+  background: rgba(15, 8, 4, 0.9);
+  color: var(--gold-hi);
+  font: 700 0.9rem/1.3 var(--font-ui);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gs-targets__key.gs-key {
+  display: none;
+  min-width: 0;
+  height: calc(var(--px-ui) * 13);
+  font-size: 0.8rem;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .gs-targets__key.gs-key {
+    display: inline-grid;
+  }
+}
+
 /* ───────── Contrôles : pad + médaillons d'action ───────── */
 .gs-controls {
   display: flex;
@@ -98,17 +229,9 @@
   }
 }
 
-/* écran tactile sans clavier : les raccourcis ne servent à rien */
-@media (hover: none) and (pointer: coarse) {
-  .gs-menu__keys {
-    display: none;
-  }
-}
-
-/* souris + grand écran : le clavier suffit, on masque le pad tactile et son réglage */
+/* souris + grand écran : le clavier suffit, on masque le pad tactile */
 @media (min-width: 901px) and (hover: hover) and (pointer: fine) {
-  .gs-controls__pad,
-  .gs-menu__touch {
+  .gs-controls__pad {
     display: none;
   }
 }
@@ -356,6 +479,13 @@
   gap: calc(var(--px-ui) * 6) calc(var(--px-ui) * 12);
 }
 
+/* disposition mobile ou écran tactile sans clavier : les raccourcis ne servent à rien */
+@media (max-width: 900px), (hover: none) and (pointer: coarse) {
+  .gs-menu__keys {
+    display: none;
+  }
+}
+
 .gs-keys--move {
   display: grid;
   grid-template-columns: repeat(3, auto);
@@ -529,6 +659,28 @@
     box-sizing: border-box;
   }
 
+  /* pastilles de cible compactes : icônes seules, l'action de la cible choisie s'écrit au-dessus */
+  .gs-targets {
+    right: calc(var(--px-ui) * 3);
+    left: calc(var(--px-ui) * 3);
+  }
+
+  .gs-targets__name {
+    display: flex;
+    flex: 0 0 100%;
+    justify-content: center;
+    min-width: 0;
+  }
+
+  .gs .gs-target {
+    flex: none;
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  }
+
+  .gs .gs-target > span {
+    display: none;
+  }
+
   /* gaucher : joystick à droite, boutons d'action à gauche */
   .gs-stage--pad-right .gs-controls {
     flex-direction: row-reverse;
@@ -602,11 +754,6 @@
 
   .gs.gs .location-toast {
     bottom: calc(var(--gs-dock-h) + 12px);
-  }
-
-  .gs-keylist {
-    grid-template-columns: repeat(auto-fill, minmax(11.5rem, 1fr));
-    gap: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5);
   }
 
   .gs-progress__row {
@@ -741,6 +888,13 @@
   flex-wrap: wrap;
   align-items: center;
   gap: calc(var(--px-ui) * 4);
+}
+
+/* souris + grand écran : pas de joystick, donc pas de réglage du joystick */
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) {
+  .gs-menu__touch {
+    display: none;
+  }
 }
 
 .gs-menu__touch-label {

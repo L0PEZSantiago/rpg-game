@@ -13,7 +13,7 @@ import { moveFocus, topOverlay } from './spatialNav'
  * options :
  *   move(dx, dy)   — tente un pas sur la carte
  *   canMove()      — vrai si le héros peut marcher (pas de combat, pas de fenêtre)
- *   actions        — { interact, inventory, skills, passives, stats, quests, menu }
+ *   actions        — { interact, dismiss, cycleTarget, inventory, skills, passives, stats, quests, menu }
  */
 const KEY_DIRECTIONS = {
   ArrowUp: [0, -1],
@@ -26,7 +26,7 @@ const KEY_DIRECTIONS = {
   KeyD: [1, 0],
 }
 
-const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, SELECT: 8, START: 9, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 }
+const PAD = { A: 0, B: 1, X: 2, Y: 3, LB: 4, RB: 5, SELECT: 8, START: 9, L3: 10, R3: 11, UP: 12, DOWN: 13, LEFT: 14, RIGHT: 15 }
 const STICK_DEADZONE = 0.5
 const FOCUS_FIRST_DELAY = 320
 const FOCUS_INTERVAL = 150
@@ -124,6 +124,11 @@ export function useGameInput({ move, canMove, actions = {} }) {
     }
 
     const justPressed = (index) => Boolean(pad.buttons[index]?.pressed) && !previousButtons[index]
+    // un message passager (piège ou bonus de coffre) se referme d'abord, avec A ou B
+    if ((justPressed(PAD.A) || justPressed(PAD.B)) && actions.dismiss?.()) {
+      previousButtons = pad.buttons.map((button) => button.pressed)
+      return
+    }
     if (justPressed(PAD.A)) confirm(overlay)
     if (justPressed(PAD.B)) back(overlay)
     if (!overlay) {
@@ -133,6 +138,7 @@ export function useGameInput({ move, canMove, actions = {} }) {
       if (justPressed(PAD.RB)) actions.stats?.()
       if (justPressed(PAD.SELECT)) actions.quests?.()
       if (justPressed(PAD.START)) actions.menu?.()
+      if (justPressed(PAD.L3) || justPressed(PAD.R3)) actions.cycleTarget?.()
     }
     previousButtons = pad.buttons.map((button) => button.pressed)
   }

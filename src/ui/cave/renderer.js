@@ -428,6 +428,13 @@ export function createCaveRenderer(canvas) {
         }
       }
 
+      // cible choisie quand plusieurs sont à portée : crochets dorés
+      if (cell.targeted) {
+        ctx.fillStyle = `rgba(255, 205, 90, ${0.06 + beat * 0.08})`
+        ctx.fillRect(x, y, tile, tile)
+        brackets(x, y, `rgba(255, 220, 120, ${0.7 + beat * 0.3})`, px * 3, px)
+      }
+
       // PNJ : « ! » doré tant qu'il reste quelque chose à faire, coche verte ensuite
       if (cell.npc && cell.npcMark) {
         const done = cell.npcMark === 'done'
