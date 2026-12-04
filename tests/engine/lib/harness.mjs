@@ -2,17 +2,23 @@
  * Outillage commun des tests du moteur : chargement du jeu, campagnes d'essai,
  * et la liste des règles qu'une campagne doit toujours respecter.
  */
+import process from 'node:process'
 import { after, before } from 'node:test'
 import { loadGame } from './load.mjs'
 import { installDeterminism, mulberry32 } from './seed.mjs'
 import { sessionFor } from './session.mjs'
 import { createBot } from './bot.mjs'
 
-/** Charge le jeu une fois pour tout le fichier de test. `game.engine` et `game.data` sont prêts dans les tests. */
+/**
+ * Charge le jeu une fois pour tout le fichier de test. `game.engine` et `game.data` sont prêts dans les tests.
+ * La variable d'environnement ENGINE_PATH fait tester une autre copie du moteur
+ * (par exemple /src/game/engine.essai.js), sans toucher au fichier que sert le jeu.
+ */
 export function useGame() {
   const game = {}
   before(async () => {
-    Object.assign(game, await loadGame())
+    const enginePath = process.env.ENGINE_PATH
+    Object.assign(game, await loadGame(enginePath ? { enginePath } : undefined))
   })
   after(async () => {
     await game.close?.()

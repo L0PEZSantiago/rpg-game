@@ -285,13 +285,16 @@ function openCombat(run, pid, combat) {
   combat.mapId = playerOf(run, pid).mapId
   combat.participants = [pid]
   run.combats.push(combat)
+  const clock = clockOf(run)
+  clock.combats[combat.id] = { introUntil: clock.t + WORLD_TIMING.combatIntro, enemyActsAt: null }
   return combat
 }
 
 function closeCombat(run, pid) {
   const index = run.combats.findIndex((combat) => combat.participants.includes(pid))
   if (index >= 0) {
-    run.combats.splice(index, 1)
+    const [combat] = run.combats.splice(index, 1)
+    delete clockOf(run).combats[combat.id]
   }
 }
 
@@ -1176,6 +1179,7 @@ export function addPlayer(run, { name, classId }) {
   character.position = startCellFor(run, mapId)
   run.players[id] = character
   run.playerOrder.push(id)
+  noteArrival(run, mapId)
 
   revealAround(run, mapId, character.position.x, character.position.y, 2)
   syncVitals(run, id, true)
@@ -1212,6 +1216,7 @@ export function createRun({ name, classId, difficulty }) {
     },
     combats: [],
     combatSeq: 0,
+    clock: createClock(),
     gameOver: false,
     hardcoreDeath: false,
     victory: false,
@@ -1404,11 +1409,18 @@ export function hydrateRun(rawSnapshot) {
     state.noSpawnZones ??= []
     state.leverSequenceProgress ??= []
   }
+  // Les minuteurs ne survivent pas à un chargement : tout repart comme à une arrivée
+  // (le marchand ambulant reste encore un moment, un combat en cours est ré-annoncé).
+  run.clock = createClock()
   for (const player of playerList(run)) {
     // S'assure que la carte de chaque personnage est toujours présente
     ensureMapState(run, player.mapId)
     syncVitals(run, player.id, false)
     revealAround(run, player.mapId, player.position.x, player.position.y, 1)
+    noteArrival(run, player.mapId)
+  }
+  for (const combat of run.combats) {
+    run.clock.combats[combat.id] = { introUntil: WORLD_TIMING.combatIntro, enemyActsAt: null }
   }
   return run
 }
@@ -2918,6 +2930,7 @@ function transitionToMap(run, pid, targetMapId) {
     me.mapIndex = mapOrderIndex
   }
   me.position = { ...nextState.start }
+  noteArrival(run, nextMapId)
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Transition vers ${nextMap.name}.`)
   return { ok: true, mapId: nextMapId }
@@ -5102,6 +5115,214 @@ export function stepWanderingNpcs(run, mapId) {
   }
 }
 
+// ─── Horloge du monde ─────────────────────────────────────────────────────────
+//
+// Tout ce qui avance tout seul — ennemis qui rôdent, marchands ambulants, tour de l'ennemi
+// en combat — passe par tickWorld(run, millisecondes écoulées). Celui qui héberge la partie
+// l'appelle à intervalles courts ; l'interface n'a plus de minuteur de jeu à elle, elle se
+// contente d'animer les événements que tickWorld lui renvoie.
+//
+// L'heure du monde (run.clock.t) ne compte que le temps réellement joué. Elle repart de zéro
+// à chaque chargement, avec tous les minuteurs.
+
+/** Durées, en millisecondes, de ce qui avance tout seul dans le monde. */
+export const WORLD_TIMING = Object.freeze({
+  /** Sur chaque carte habitée, un ennemi tente un déplacement à ce rythme. */
+  enemyMoveEvery: 3200,
+  /** Durée d'un déplacement d'ennemi ; c'est à l'arrivée qu'il engage un joueur voisin. */
+  enemyStep: 220,
+  /** Les marchands ambulants font un pas à ce rythme. */
+  npcMoveEvery: 1500,
+  /** Temps laissé aux joueurs pour voir l'annonce d'un combat avant que l'ennemi puisse agir. */
+  combatIntro: 2800,
+  /** Délai entre le moment où la main passe à l'ennemi et son action. */
+  enemyTurnDelay: 650,
+  /** Un marchand ambulant repart ce temps après la dernière arrivée d'un joueur sur sa carte. */
+  merchantStay: 5 * 60 * 1000,
+  /** Un tic ne fait jamais avancer le monde de plus que ça (onglet endormi, appareil en veille). */
+  maxTick: 1000,
+})
+
+function createClock() {
+  return { t: 0, maps: {}, combats: {} }
+}
+
+function clockOf(run) {
+  run.clock ??= createClock()
+  return run.clock
+}
+
+function mapClockOf(run, mapId) {
+  const clock = clockOf(run)
+  clock.maps[mapId] ??= {
+    enemyMoveAt: clock.t + WORLD_TIMING.enemyMoveEvery,
+    npcMoveAt: clock.t + WORLD_TIMING.npcMoveEvery,
+    // déplacements d'ennemis en cours : { enemyId, at } — `at` est l'heure d'arrivée
+    steps: [],
+    // marchand ambulant sur le départ : { npcId, leavesAt }
+    merchant: null,
+  }
+  return clock.maps[mapId]
+}
+
+/** Un joueur arrive sur cette carte : le marchand ambulant qui s'y trouve reste encore un moment. */
+function noteArrival(run, mapId) {
+  const mapClock = mapClockOf(run, mapId)
+  const merchant = (ensureMapState(run, mapId).npcs ?? []).find((npc) => npc.role === 'wandering_merchant')
+  mapClock.merchant = merchant ? { npcId: merchant.id, leavesAt: clockOf(run).t + WORLD_TIMING.merchantStay } : null
+}
+
+/** Les personnages dont c'est la carte, campement compris : tant qu'il y en a, la carte vit. */
+function residentsOf(run, mapId) {
+  return playerList(run).filter((player) => !player.away && player.mapId === mapId)
+}
+
+function tickMap(run, mapId, events) {
+  const now = clockOf(run).t
+  const mapClock = mapClockOf(run, mapId)
+  const mapState = ensureMapState(run, mapId)
+
+  // 1. Les ennemis arrivés au bout de leur déplacement engagent un joueur voisin.
+  if (mapClock.steps.length) {
+    const landed = mapClock.steps.filter((step) => now >= step.at)
+    mapClock.steps = mapClock.steps.filter((step) => now < step.at)
+    for (const step of landed) {
+      const enemy = mapState.enemies.find((entry) => entry.id === step.enemyId)
+      if (!enemy?.alive || enemyInCombat(run, mapId, enemy.id)) {
+        continue
+      }
+      const target = playersOnMap(run, mapId).find(
+        (player) =>
+          !combatOf(run, player.id) &&
+          Math.abs(player.position.x - enemy.x) + Math.abs(player.position.y - enemy.y) === 1,
+      )
+      if (!target) {
+        continue
+      }
+      startCombat(run, target.id, enemy)
+      const combat = combatOf(run, target.id)
+      if (combat) {
+        events.push({ type: 'combatStarted', mapId, pid: target.id, combatId: combat.id, enemyId: enemy.id })
+      }
+    }
+  }
+
+  // 2. Le marchand ambulant plie bagage.
+  if (mapClock.merchant && now >= mapClock.merchant.leavesAt) {
+    const { npcId } = mapClock.merchant
+    mapClock.merchant = null
+    const index = (mapState.npcs ?? []).findIndex((npc) => npc.id === npcId)
+    if (index >= 0) {
+      const [npc] = mapState.npcs.splice(index, 1)
+      events.push({ type: 'merchantLeft', mapId, npcId, npcName: npc.name })
+    }
+  }
+
+  // 3. Les marchands ambulants errent, sauf si tous ceux de la carte sont en plein combat.
+  if (now >= mapClock.npcMoveAt) {
+    mapClock.npcMoveAt = now + WORLD_TIMING.npcMoveEvery
+    if (residentsOf(run, mapId).some((player) => !combatOf(run, player.id))) {
+      stepWanderingNpcs(run, mapId)
+    }
+  }
+
+  // 4. Un ennemi libre se déplace, s'il y a quelqu'un en train d'explorer la carte.
+  if (now >= mapClock.enemyMoveAt) {
+    mapClock.enemyMoveAt = now + WORLD_TIMING.enemyMoveEvery
+    const free = mapState.enemies.filter((enemy) => enemy.alive && !enemyInCombat(run, mapId, enemy.id))
+    if (free.length && playersOnMap(run, mapId).some((player) => !combatOf(run, player.id))) {
+      const enemy = free[Math.floor(Math.random() * free.length)]
+      const options = getEnemyMoveOptions(run, mapId, enemy)
+      if (options.length) {
+        const choice = options[Math.floor(Math.random() * options.length)]
+        const from = { x: enemy.x, y: enemy.y }
+        moveEnemyTo(run, enemy, choice.nx, choice.ny)
+        mapClock.steps.push({ enemyId: enemy.id, at: now + WORLD_TIMING.enemyStep })
+        events.push({
+          type: 'enemyMoved',
+          mapId,
+          enemyId: enemy.id,
+          from,
+          to: { x: choice.nx, y: choice.ny },
+          duration: WORLD_TIMING.enemyStep,
+        })
+      }
+    }
+  }
+}
+
+function tickCombat(run, combat, events) {
+  const clock = clockOf(run)
+  const now = clock.t
+  const timer = (clock.combats[combat.id] ??= { introUntil: now + WORLD_TIMING.combatIntro, enemyActsAt: null })
+  if (now < timer.introUntil) {
+    return
+  }
+  if (combat.actor !== 'enemy') {
+    timer.enemyActsAt = null
+    return
+  }
+  timer.enemyActsAt ??= now + WORLD_TIMING.enemyTurnDelay
+  if (now < timer.enemyActsAt) {
+    return
+  }
+  timer.enemyActsAt = null
+  const pid = combat.participants[0]
+  runEnemyTurn(run, pid)
+  events.push({ type: 'enemyTurn', mapId: combat.mapId, pid, combatId: combat.id, over: !combatOf(run, pid) })
+}
+
+/**
+ * Fait avancer le monde de `elapsedMs` millisecondes et renvoie ce qui s'est passé :
+ *   { type: 'enemyMoved', mapId, enemyId, from, to, duration }   un ennemi s'est déplacé (à animer)
+ *   { type: 'combatStarted', mapId, pid, combatId, enemyId }     un ennemi arrivé près d'un joueur l'engage
+ *   { type: 'enemyTurn', mapId, pid, combatId, over }            l'ennemi a joué son tour ; `over` si le combat est fini
+ *   { type: 'merchantLeft', mapId, npcId, npcName }              un marchand ambulant est reparti
+ * Seules les cartes où se trouve au moins un personnage présent sont simulées.
+ */
+export function tickWorld(run, elapsedMs) {
+  const events = []
+  if (run.gameOver) {
+    return events
+  }
+  const clock = clockOf(run)
+  clock.t += clamp(Number(elapsedMs) || 0, 0, WORLD_TIMING.maxTick)
+
+  const inhabited = new Set(playerList(run).filter((player) => !player.away).map((player) => player.mapId))
+  for (const mapId of Object.keys(clock.maps)) {
+    if (!inhabited.has(mapId)) {
+      // carte désertée : ses minuteurs repartiront à la prochaine arrivée
+      delete clock.maps[mapId]
+    }
+  }
+  for (const mapId of inhabited) {
+    tickMap(run, mapId, events)
+  }
+
+  const ongoing = new Set(run.combats.map((combat) => combat.id))
+  for (const combatId of Object.keys(clock.combats)) {
+    if (!ongoing.has(combatId)) {
+      delete clock.combats[combatId]
+    }
+  }
+  for (const combat of [...run.combats]) {
+    tickCombat(run, combat, events)
+  }
+  return events
+}
+
+/** Le joueur a fini de regarder l'annonce de son combat : l'ennemi n'a plus à l'attendre. */
+export function skipCombatIntro(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat) {
+    return { ok: false, reason: 'Aucun combat en cours.' }
+  }
+  const clock = clockOf(run)
+  const timer = (clock.combats[combat.id] ??= { introUntil: clock.t, enemyActsAt: null })
+  timer.introUntil = Math.min(timer.introUntil, clock.t)
+  return { ok: true }
+}
+
 export function performChallengeRoll(run, pid, npcId) {
   const me = playerOf(run, pid)
   const mapState = currentMapState(run, pid)
@@ -5232,6 +5453,7 @@ export function startNextLevel(run, pid) {
     const targetState = ensureMapState(run, targetMapId)
     me.mapId = targetMapId
     me.position = { ...targetState.start }
+    noteArrival(run, targetMapId)
     revealAround(run, targetMapId, targetState.start.x, targetState.start.y, 2)
     appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
     return { ok: true, mapId: targetMapId }
@@ -5254,6 +5476,7 @@ export function startNextLevel(run, pid) {
   }
   me.position = { ...nextState.start }
   me.phase = 'exploring'
+  noteArrival(run, nextMapId)
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Arrivée dans ${MAPS[nextMapId].name}.`)
   return { ok: true, mapId: nextMapId }

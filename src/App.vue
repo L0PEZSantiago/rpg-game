@@ -68,7 +68,6 @@ import {
   equipItem,
   fleeCombat,
   getFleeChance,
-  getEnemyMoveOptions,
   getNpcRiddle,
   getWanderingMerchantStock,
   harvestNearbyAllCharges,
@@ -77,7 +76,6 @@ import {
   isQuestComplete,
   isTileDiscovered,
   itemDisplayName,
-  moveEnemyTo,
   activateLever,
   nearbyChest,
   nearbyInteractions,
@@ -89,6 +87,8 @@ import {
   performChallengeRoll,
   claimChallengeReward,
   combatOf,
+  skipCombatIntro,
+  tickWorld,
   rarityUpgradeCostInfo,
   socketInfoForItem,
   insertSpiritStone,
@@ -98,7 +98,6 @@ import {
   activateLunarShrine,
   identifyXpCostForStone,
   startNextLevel,
-  stepWanderingNpcs,
   playerNormalAttack,
   playerUseSkill,
   progressSummary,
@@ -106,11 +105,9 @@ import {
   recipeMaterialRequirements,
   resetPassiveTree,
   revealAround,
-  runEnemyTurn,
   recycleItem,
   sellItem,
   sellValueForItem,
-  startCombat,
   turnInQuest,
   upgradeCostInfo,
   upgradeItem,
@@ -165,7 +162,6 @@ function triggerDamageFlash() {
   })
 }
 const exportMessage = ref('')
-const enemyTimer = ref(null)
 const infoTimer = ref(null)
 const skillsModalOpen = ref(false)
 const passivesModalOpen = ref(false)
@@ -188,8 +184,6 @@ const wanderingMerchantModal = ref(/** @type {{ npcId: string, npcName: string, 
 const merchantArrivalModal = ref(/** @type {{ npcName: string } | null} */(null))
 const merchantDepartedModal = ref(/** @type {{ npcName: string } | null} */(null))
 const sellConfirmModal = ref(/** @type {{ type: 'sell-all' | 'sell-item' | 'sell-loot-item' | 'recycle-item' | 'recycle-loot-item', itemId?: string, label: string, rarity?: string, icon?: string } | null} */(null))
-let merchantDepartureTimer = null
-let merchantMoveInterval = null
 let merchantDepartedAutoCloseTimer = null
 let merchantArrivalAutoCloseTimer = null
 const portalConfirmModal = ref(null)
@@ -224,8 +218,10 @@ const mapPlayerVisual = reactive({
 })
 const mapEnemyVisuals = reactive({})
 const mapEnemyFrame = reactive({})
-const mapEnemyMoveTimer = ref(null)
-const mapEnemyInterval = ref(null)
+// Le seul minuteur de jeu de l'interface : il donne l'heure au moteur (tickWorld), qui décide de tout.
+const WORLD_HEARTBEAT_MS = 50
+let worldHeartbeat = null
+let lastWorldBeatAt = 0
 const npcDialogueText = ref('')
 const npcDialogueTimer = ref(null)
 const combatDialogueCurrent = ref('')
@@ -1834,7 +1830,9 @@ function closeCombatIntro() {
     combatIntroTimer = null
   }
   processNewCombatLogs()
-  scheduleEnemyTurn()
+  if (run.value && heroCombat.value) {
+    skipCombatIntro(run.value, heroId.value)
+  }
 }
 
 function stopMusicTrack(trackRef, resetPosition = false) {
@@ -2479,18 +2477,6 @@ watch(
 )
 
 watch(
-  () => run.value,
-  (r) => {
-    if (r && !heroCombat.value) {
-      startMapEnemyMovementInterval()
-    } else if (!r) {
-      stopMapEnemyMovementInterval()
-    }
-  },
-  { immediate: true },
-)
-
-watch(
   () => openedChestFx.value,
   (fx) => {
     if (!fx) {
@@ -2696,91 +2682,88 @@ const caveEnemies = computed(() =>
   })),
 )
 
-function animateEnemyMove(enemy, nx, ny) {
-  const key = enemy.id
-  const vis = mapEnemyVisuals[key]
-  if (!vis || vis.walking) {
+/** Fait glisser à l'écran un ennemi que le moteur vient de déplacer. */
+function animateEnemyStep(enemyId, from, to, duration) {
+  const vis = mapEnemyVisuals[enemyId]
+  if (!vis) {
     return
   }
-  const fromX = enemy.x
-  const fromY = enemy.y
   vis.walking = true
-  vis.fromX = fromX
-  vis.fromY = fromY
-  vis.toX = nx
-  vis.toY = ny
+  const step = (vis.step = (vis.step ?? 0) + 1)
   const start = performance.now()
-  const duration = 220
 
-  function tick(now) {
+  function frame(now) {
+    if (mapEnemyVisuals[enemyId] !== vis || vis.step !== step) {
+      return
+    }
     const elapsed = now - start
     const t = Math.min(1, elapsed / duration)
     const ease = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2
-    vis.visualX = fromX + (nx - fromX) * ease
-    vis.visualY = fromY + (ny - fromY) * ease
+    vis.visualX = from.x + (to.x - from.x) * ease
+    vis.visualY = from.y + (to.y - from.y) * ease
     if (t < 1) {
-      mapEnemyFrame[key] = Math.floor((elapsed / 50) % 4)
-      requestAnimationFrame(tick)
-    } else {
-      moveEnemyTo(run.value, enemy, nx, ny)
-      vis.x = nx
-      vis.y = ny
-      vis.visualX = nx
-      vis.visualY = ny
-      vis.walking = false
-      delete vis.fromX
-      delete vis.fromY
-      delete vis.toX
-      delete vis.toY
-      if (mapEnemyMoveTimer.value) {
-        clearTimeout(mapEnemyMoveTimer.value)
-        mapEnemyMoveTimer.value = null
+      mapEnemyFrame[enemyId] = Math.floor((elapsed / 50) % 4)
+      requestAnimationFrame(frame)
+      return
+    }
+    vis.x = to.x
+    vis.y = to.y
+    vis.visualX = to.x
+    vis.visualY = to.y
+    vis.walking = false
+  }
+  requestAnimationFrame(frame)
+}
+
+/** Ce que le moteur vient de faire tout seul : l'interface l'anime, l'annonce et enregistre. */
+function handleWorldEvents(events) {
+  let worthSaving = false
+  for (const event of events) {
+    const here = event.mapId === hero.value?.mapId
+    if (event.type === 'enemyMoved') {
+      if (here) {
+        animateEnemyStep(event.enemyId, event.from, event.to, event.duration)
       }
-      const px = hero.value.position.x
-      const py = hero.value.position.y
-      const dist = Math.abs(nx - px) + Math.abs(ny - py)
-      if (dist === 1) {
-        startCombat(run.value, heroId.value, enemy)
+    } else if (event.type === 'merchantLeft') {
+      if (here) {
+        announceMerchantDeparture(event.npcId, event.npcName)
       }
+      worthSaving = true
+    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn') {
+      worthSaving = true
     }
   }
-  requestAnimationFrame(tick)
+  if (worthSaving) {
+    persistRun()
+  }
 }
 
-function tickEnemyRandomMove() {
-  if (!run.value || heroCombat.value || run.value.gameOver || hero.value.phase === 'hub') {
+/** Un battement : le temps écoulé est donné au moteur, qui fait vivre le monde. */
+function beatWorld() {
+  const now = performance.now()
+  const elapsed = now - lastWorldBeatAt
+  lastWorldBeatAt = now
+  if (!run.value) {
     return
   }
-  const state = activeMapState.value
-  if (!state?.enemies?.length) {
-    return
+  const events = tickWorld(run.value, elapsed)
+  if (events.length) {
+    handleWorldEvents(events)
   }
-  const alive = state.enemies.filter((e) => e.alive)
-  if (!alive.length) {
-    return
-  }
-  const enemy = alive[Math.floor(Math.random() * alive.length)]
-  const options = getEnemyMoveOptions(run.value, hero.value.mapId, enemy)
-  if (options.length === 0) {
-    return
-  }
-  const choice = options[Math.floor(Math.random() * options.length)]
-  animateEnemyMove(enemy, choice.nx, choice.ny)
 }
 
-function startMapEnemyMovementInterval() {
-  if (mapEnemyInterval.value) {
+function startWorldHeartbeat() {
+  if (worldHeartbeat) {
     return
   }
-  mapEnemyInterval.value = window.setInterval(() => {
-    tickEnemyRandomMove()
-  }, 3200)
+  lastWorldBeatAt = performance.now()
+  worldHeartbeat = window.setInterval(beatWorld, WORLD_HEARTBEAT_MS)
 }
 
-function stopMapEnemyMovementInterval() {
-  if (mapEnemyInterval.value) {
-    clearInterval(mapEnemyInterval.value)
-    mapEnemyInterval.value = null
+function stopWorldHeartbeat() {
+  if (worldHeartbeat) {
+    window.clearInterval(worldHeartbeat)
+    worldHeartbeat = null
   }
 }
 
@@ -3212,27 +3195,6 @@ function persistRun() {
   refreshHistory()
 }
 
-function scheduleEnemyTurn() {
-  if (!heroCombat.value || heroCombat.value.actor !== 'enemy' || combatIntroActive.value) {
-    return
-  }
-  if (enemyTimer.value) {
-    return
-  }
-
-  enemyTimer.value = window.setTimeout(() => {
-    enemyTimer.value = null
-    if (!heroCombat.value || heroCombat.value.actor !== 'enemy') {
-      return
-    }
-    runEnemyTurn(run.value, heroId.value)
-    persistRun()
-    if (heroCombat.value?.actor === 'enemy') {
-      scheduleEnemyTurn()
-    }
-  }, 650)
-}
-
 function stopMapPlayerMotion() {
   if (mapPlayerMotionTimer.value) {
     window.clearTimeout(mapPlayerMotionTimer.value)
@@ -3293,18 +3255,8 @@ function ensureMapAnimTicker() {
   }, 120)
 }
 
-function clearMerchantDepartureTimer() {
-  if (merchantDepartureTimer) {
-    clearTimeout(merchantDepartureTimer)
-    merchantDepartureTimer = null
-  }
-}
-
-function dismissMerchantFromMap(npcId, npcName) {
-  if (!run.value) return
-  const mapState = currentMapState(run.value, heroId.value)
-  const idx = mapState.npcs.findIndex((n) => n.id === npcId)
-  if (idx !== -1) mapState.npcs.splice(idx, 1)
+/** Le marchand ambulant de la carte vient de repartir (décidé par le moteur). */
+function announceMerchantDeparture(npcId, npcName) {
   if (wanderingMerchantModal.value?.npcId === npcId) {
     wanderingMerchantModal.value = null
   }
@@ -3312,11 +3264,10 @@ function dismissMerchantFromMap(npcId, npcName) {
   merchantDepartedModal.value = { npcName }
   if (merchantDepartedAutoCloseTimer) clearTimeout(merchantDepartedAutoCloseTimer)
   merchantDepartedAutoCloseTimer = setTimeout(() => { merchantDepartedModal.value = null }, 5000)
-  persistRun()
 }
 
-function startMerchantTimerForMap(showArrival = true) {
-  clearMerchantDepartureTimer()
+/** Signale au joueur qu'un marchand ambulant se trouve sur la carte où il arrive. */
+function announceMerchantOnMap(showArrival = true) {
   if (!run.value) return
   const mapState = currentMapState(run.value, heroId.value)
   const merchant = mapState.npcs.find((n) => n.role === 'wandering_merchant')
@@ -3326,11 +3277,6 @@ function startMerchantTimerForMap(showArrival = true) {
     if (merchantArrivalAutoCloseTimer) clearTimeout(merchantArrivalAutoCloseTimer)
     merchantArrivalAutoCloseTimer = setTimeout(() => { merchantArrivalModal.value = null }, 9000)
   }
-  const npcId = merchant.id
-  const npcName = merchant.name
-  merchantDepartureTimer = setTimeout(() => {
-    dismissMerchantFromMap(npcId, npcName)
-  }, 5 * 60 * 1000)
 }
 
 function showLocationToast(mapName) {
@@ -3353,7 +3299,7 @@ function startNewGame() {
   merchantDepartedModal.value = null
   closeMetaModals()
   passivesModalOpen.value = true
-  startMerchantTimerForMap(false)
+  announceMerchantOnMap(false)
   setInfo('Nouvelle campagne lancee.')
   persistRun()
   showLocationToast(activeMap.value?.name ?? '')
@@ -3654,7 +3600,7 @@ function startGameFromTutorial() {
   challengeModal.value = null
   closeMetaModals()
   passivesModalOpen.value = true
-  startMerchantTimerForMap(false)
+  announceMerchantOnMap(false)
   setInfo('Tutoriel termine ! Bonne aventure !')
   persistRun()
   showLocationToast(activeMap.value?.name ?? '')
@@ -3682,7 +3628,7 @@ function chooseExitNextLevel() {
     if (result.ok) {
       syncMapPlayerToRun()
       playUiSound(UI_SOUND_BANK.portal, 0.3)
-      startMerchantTimerForMap(true)
+      announceMerchantOnMap(true)
       showLocationToast(activeMap.value?.name ?? '')
     }
     persistRun()
@@ -3701,7 +3647,7 @@ function chooseExitNextLevel() {
   wanderingMerchantModal.value = null
   closeMetaModals()
   playUiSound(UI_SOUND_BANK.portal, 0.3)
-  startMerchantTimerForMap(false)
+  announceMerchantOnMap(false)
   showLocationToast(activeMap.value?.name ?? '')
   persistRun()
 }
@@ -3721,7 +3667,7 @@ function handleGoToNextLevel() {
   challengeModal.value = null
   wanderingMerchantModal.value = null
   closeMetaModals()
-  startMerchantTimerForMap(false)
+  announceMerchantOnMap(false)
   showLocationToast(activeMap.value?.name ?? '')
   persistRun()
 }
@@ -3837,7 +3783,6 @@ function handleAddSocket() {
 function returnToMenuFromTutorial() {
   tutorialEndModal.value = false
   clearSnapshot()
-  clearMerchantDepartureTimer()
   run.value = null
   stopMapPlayerMotion()
   npcOpen.value = false
@@ -3863,14 +3808,12 @@ function continueSavedGame() {
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
   closeMetaModals()
-  startMerchantTimerForMap(false)
+  announceMerchantOnMap(false)
   setInfo('Sauvegarde chargee.')
-  scheduleEnemyTurn()
 }
 
 function abandonAndDeleteSave() {
   clearSnapshot()
-  clearMerchantDepartureTimer()
   run.value = null
   stopMapPlayerMotion()
   npcOpen.value = false
@@ -3963,8 +3906,7 @@ function confirmPortalMove() {
   } else {
     syncMapPlayerToRun()
     playUiSound(UI_SOUND_BANK.portal, 0.3)
-    startMerchantTimerForMap(true)
-    scheduleEnemyTurn()
+    announceMerchantOnMap(true)
   }
   persistRun()
 }
@@ -4030,7 +3972,6 @@ function handleMove(dx, dy) {
   }
   npcOpen.value = false
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function clickCell(cell) {
@@ -4537,7 +4478,6 @@ function useSkillAction(skillId) {
     setInfo(result.reason)
   }
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function useNormalAttack() {
@@ -4549,7 +4489,6 @@ function useNormalAttack() {
     setInfo(result.reason)
   }
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function attemptFleeAction() {
@@ -4563,7 +4502,6 @@ function attemptFleeAction() {
     setInfo(result.success ? 'Fuite reussie.' : 'Fuite echouee.')
   }
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function endTurnAction() {
@@ -4572,7 +4510,6 @@ function endTurnAction() {
   }
   endPlayerTurn(run.value, heroId.value)
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function consumeItem(itemId) {
@@ -4586,7 +4523,6 @@ function consumeItem(itemId) {
     playUiSound(UI_SOUND_BANK.drinkPotion, 0.28)
   }
   persistRun()
-  scheduleEnemyTurn()
 }
 
 function equipAction(itemId) {
@@ -5737,9 +5673,7 @@ onMounted(async () => {
   window.addEventListener('keydown', keyHandler)
   ensureMapAnimTicker()
   syncMapPlayerToRun()
-  merchantMoveInterval = setInterval(() => {
-    if (run.value && !heroCombat.value) stepWanderingNpcs(run.value, hero.value.mapId)
-  }, 1500)
+  startWorldHeartbeat()
 })
 
 onBeforeUnmount(() => {
@@ -5761,24 +5695,18 @@ onBeforeUnmount(() => {
     clearInterval(tutorialWelcomeTimer)
     tutorialWelcomeTimer = null
   }
-  if (enemyTimer.value) {
-    window.clearTimeout(enemyTimer.value)
-    enemyTimer.value = null
-  }
   if (infoTimer.value) {
     window.clearTimeout(infoTimer.value)
     infoTimer.value = null
   }
   stopMapPlayerMotion()
-  stopMapEnemyMovementInterval()
+  stopWorldHeartbeat()
   if (mapAnimTimer.value) {
     window.clearInterval(mapAnimTimer.value)
     mapAnimTimer.value = null
   }
   stopNpcDialogueAnimation()
   clearLootModalTimer()
-  clearMerchantDepartureTimer()
-  if (merchantMoveInterval) { clearInterval(merchantMoveInterval); merchantMoveInterval = null }
   if (merchantDepartedAutoCloseTimer) { clearTimeout(merchantDepartedAutoCloseTimer); merchantDepartedAutoCloseTimer = null }
   if (merchantArrivalAutoCloseTimer) { clearTimeout(merchantArrivalAutoCloseTimer); merchantArrivalAutoCloseTimer = null }
 })
