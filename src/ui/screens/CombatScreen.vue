@@ -132,8 +132,13 @@ function closeBag() {
 function useItem(item) {
   if (!item?.usable) return
   emit('use-item', item.id)
-  // on referme pour voir l'effet sur la scène
-  closeBag()
+  // le sac reste ouvert : on peut enchaîner plusieurs objets, c'est au joueur de le fermer.
+  // Si la carte utilisée disparaît (dernier exemplaire), le focus passe au bouton suivant.
+  nextTick(() => {
+    if (bagOpen.value && !root.value?.querySelector('.cb__bag')?.contains(document.activeElement)) {
+      root.value?.querySelector('.cb__use:not(:disabled), .cb__bag .rpg-modal__close')?.focus({ preventScroll: true })
+    }
+  })
 }
 
 // hors de son tour, on referme le sac
@@ -143,6 +148,11 @@ watch(
     if (!canAct) bagOpen.value = false
   },
 )
+
+// sac vidé : plus rien à montrer
+watch(itemCount, (count) => {
+  if (count === 0) bagOpen.value = false
+})
 </script>
 
 <template>
@@ -251,7 +261,7 @@ watch(
           v-tip="'Objets'"
           @click="canAct && itemCount > 0 ? toggleBag() : playSfx('deny')"
         >
-          <span class="rpg-node" :class="{ 'is-on': canAct && itemCount > 0 }"><img src="/assets/Icons/potion.png" alt="" /></span>
+          <span class="rpg-node" :class="{ 'is-on': canAct && itemCount > 0 }"><img :src="trimmedIcon('/assets/Icons/backpack.png')" alt="" /></span>
           <span class="cb__costs"><i class="cb__cost">×{{ itemCount }}</i></span>
         </button>
         <button
@@ -276,7 +286,7 @@ watch(
       <!-- sac : volet au-dessus de la barre, une carte par objet -->
       <div v-if="bagOpen" class="cb__bag" role="dialog" aria-label="Objets" @keydown.esc.stop="closeBag">
         <header class="cb__bag-head">
-          <h3><img src="/assets/Icons/potion.png" alt="" />Objets</h3>
+          <h3><img :src="trimmedIcon('/assets/Icons/backpack.png')" alt="" />Objets</h3>
           <span class="rpg-chip" v-tip="'Chaque objet coûte 2 points d’action'"><img :src="GLYPHS.ap" alt="" />2 par objet</span>
           <button type="button" class="rpg-modal__close" aria-label="Fermer le sac" @click="closeBag"></button>
         </header>
