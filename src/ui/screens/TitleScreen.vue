@@ -4,7 +4,7 @@
  * Purement présentatif — toute la logique de partie reste dans App.vue,
  * qui reçoit les intentions via les événements émis.
  */
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CampaignCard, RpgButton, RpgIconButton, RpgModal, RpgPanel, RpgSelect } from '../components'
 import { trimmedIcon } from '../icons/trimIcon'
 
@@ -21,6 +21,10 @@ const props = defineProps({
   classSprite: { type: String, default: '' },
   /** (source, frames, pace) => style CSS animant la planche de sprites. */
   spriteStyle: { type: Function, required: true },
+  /** (source, { fill }) => style CSS cadrant le héros sur sa zone dessinée, pieds en bas du cadre. */
+  spriteFit: { type: Function, default: null },
+  /** (classId) => [{ id, label, icon }] : les types d'armes que manie la classe. */
+  classWeapons: { type: Function, default: null },
   classLabel: { type: Function, required: true },
   /**
    * Campagnes enregistrées sur l'appareil, la dernière jouée en premier :
@@ -78,6 +82,7 @@ const difficultyOptions = computed(() =>
 )
 const selectedClass = computed(() => props.classes.find((entry) => entry.id === classId.value) ?? props.classes[0])
 const innate = computed(() => selectedClass.value?.innatePassive ?? null)
+const arms = computed(() => props.classWeapons?.(selectedClass.value?.id) ?? [])
 const history = computed(() =>
   props.runHistory.map((entry) => ({
     ...entry,
@@ -99,6 +104,93 @@ function dateLabel(iso) {
 
 const loreOpen = ref(false)
 const historyOpen = ref(false)
+
+/* ── Écran compact (téléphone) : un seul bloc, tout visible sans défiler ── */
+const compactMedia = window.matchMedia?.('(max-width: 760px), (max-height: 560px)') ?? null
+const compact = ref(Boolean(compactMedia?.matches))
+const onCompactChange = (event) => {
+  compact.value = event.matches
+}
+
+/* ── Choix de la classe : médaillons, flèches, glissement du doigt ── */
+const classIndex = computed(() => Math.max(0, props.classes.findIndex((entry) => entry.id === classId.value)))
+/** Côté par lequel le personnage entre en scène : celui vers lequel on a avancé. */
+const slideFrom = ref('next')
+const stripRef = ref(null)
+
+function pickClass(id) {
+  const target = props.classes.findIndex((entry) => entry.id === id)
+  if (target < 0 || target === classIndex.value) return
+  slideFrom.value = target > classIndex.value ? 'next' : 'prev'
+  classId.value = id
+}
+
+function stepClass(step) {
+  const count = props.classes.length
+  if (count < 2) return
+  slideFrom.value = step > 0 ? 'next' : 'prev'
+  classId.value = props.classes[(classIndex.value + step + count) % count].id
+}
+
+let swipe = null
+
+function onSwipeStart(event) {
+  // les flèches gardent leur clic ; la souris ne glisse qu'au bouton principal
+  if (!compact.value || event.button > 0 || event.target.closest?.('button')) return
+  swipe = { id: event.pointerId, x: event.clientX, y: event.clientY }
+}
+
+function onSwipeEnd(event) {
+  if (!swipe || swipe.id !== event.pointerId) return
+  const dx = event.clientX - swipe.x
+  const dy = event.clientY - swipe.y
+  swipe = null
+  if (Math.abs(dx) >= 32 && Math.abs(dx) > Math.abs(dy) * 1.5) stepClass(dx < 0 ? 1 : -1)
+}
+
+function onSwipeCancel() {
+  swipe = null
+}
+
+/**
+ * Actions secondaires, en médaillons. Sur écran compact, « Campagnes » les rejoint et chacune
+ * porte son nom dessous : pas d'infobulle au doigt.
+ */
+const moreActions = computed(() => [
+  ...(compact.value
+    ? [{ id: 'campaigns', icon: `${ICON}/firecamp.png`, label: 'Campagnes', short: 'Campagnes', badge: usedSlots.value, run: () => openCampaigns() }]
+    : []),
+  { id: 'tutorial', icon: `${ICON}/ui/book_green.png`, label: 'Tutoriel', short: 'Tutoriel', badge: 0, run: () => emit('tutorial') },
+  { id: 'lore', icon: `${ICON}/ui/book.png`, label: 'Légende du Voile', short: 'Légende', badge: 0, run: () => (loreOpen.value = true) },
+  {
+    id: 'history',
+    icon: `${ICON}/ui/scroll.png`,
+    label: 'Chroniques des runs',
+    short: 'Chroniques',
+    badge: props.runHistory.length,
+    run: () => (historyOpen.value = true),
+  },
+])
+
+/** Garde le médaillon de la classe choisie au milieu de la rangée quand elle déborde. */
+function revealActiveClass(smooth = true) {
+  const strip = stripRef.value
+  const active = strip?.querySelector('.is-active')
+  if (!active || strip.scrollWidth <= strip.clientWidth) return
+  const stripBox = strip.getBoundingClientRect()
+  const box = active.getBoundingClientRect()
+  const left = strip.scrollLeft + box.left - stripBox.left - (stripBox.width - box.width) / 2
+  strip.scrollTo({ left, behavior: smooth ? 'smooth' : 'auto' })
+}
+
+watch(classId, () => nextTick(() => revealActiveClass()))
+watch(compact, () => nextTick(() => revealActiveClass(false)))
+
+onMounted(() => {
+  compactMedia?.addEventListener('change', onCompactChange)
+  revealActiveClass(false)
+})
+onBeforeUnmount(() => compactMedia?.removeEventListener('change', onCompactChange))
 
 /* ── Campagnes enregistrées ── */
 const latest = computed(() => props.campaigns[0] ?? null)
@@ -202,7 +294,7 @@ watch(preview, (now, before) => {
 </script>
 
 <template>
-  <section class="title-screen">
+  <section class="title-screen" :class="{ 'title-screen--compact': compact }">
     <header class="title-logo">
       <span class="title-logo__torch title-logo__torch--left" aria-hidden="true"></span>
       <h1 class="title-logo__name">{{ title }}</h1>
@@ -212,17 +304,27 @@ watch(preview, (now, before) => {
 
     <p v-if="dbError" class="title-error" role="alert">{{ dbError }}</p>
 
-    <div class="title-layout">
+    <!--
+      Grand écran : deux panneaux côte à côte. Écran compact : un seul bloc, dont les deux
+      groupes ci-dessous ne sont plus que des enveloppes (leurs éléments se rangent sur la
+      grille du bloc).
+    -->
+    <component :is="compact ? RpgPanel : 'div'" class="title-layout">
       <!-- Création du héros -->
-      <RpgPanel variant="parchment" title="Nouveau héros" class="title-hero">
-        <label class="rpg-field">
+      <component
+        :is="compact ? 'div' : RpgPanel"
+        :variant="compact ? undefined : 'parchment'"
+        :title="compact ? undefined : 'Nouveau héros'"
+        class="title-hero"
+      >
+        <label class="rpg-field title-name">
           <span class="rpg-label">Nom</span>
-          <input v-model="heroName" class="rpg-input" type="text" maxlength="24" autocomplete="off" spellcheck="false" />
+          <input v-model="heroName" class="rpg-input" type="text" maxlength="24" placeholder="Nom du héros" autocomplete="off" spellcheck="false" />
         </label>
 
-        <div class="rpg-field" role="radiogroup" aria-label="Classe">
+        <div class="rpg-field title-pick" role="radiogroup" aria-label="Classe">
           <span class="rpg-label">Classe</span>
-          <div class="title-classes">
+          <div ref="stripRef" class="title-classes">
             <button
               v-for="entry in classes"
               :key="entry.id"
@@ -231,7 +333,7 @@ watch(preview, (now, before) => {
               :class="{ 'is-active': classId === entry.id }"
               role="radio"
               :aria-checked="classId === entry.id"
-              @click="classId = entry.id"
+              @click="pickClass(entry.id)"
             >
               <span class="title-class__medal">
                 <img :src="`${ICON}/class_${entry.id}.svg`" alt="" />
@@ -241,55 +343,70 @@ watch(preview, (now, before) => {
           </div>
         </div>
 
-        <div class="rpg-field">
+        <div class="rpg-field title-diff">
           <span class="rpg-label">Difficulté</span>
           <RpgSelect v-model="difficulty" :options="difficultyOptions" label="Difficulté" />
         </div>
-      </RpgPanel>
+      </component>
 
       <!-- Aperçu & actions -->
-      <RpgPanel class="title-side">
-        <div class="title-stage">
-          <div class="title-stage__arch" aria-hidden="true"></div>
-          <div class="title-stage__sprite">
-            <img :src="classSprite" alt="" :style="spriteStyle(classSprite, 4, 1)" />
+      <component :is="compact ? 'div' : RpgPanel" class="title-side">
+        <div class="title-show" @pointerdown="onSwipeStart" @pointerup="onSwipeEnd" @pointercancel="onSwipeCancel">
+          <button v-if="compact" type="button" class="rpg-ibtn title-nav title-nav--prev" aria-label="Classe précédente" @click="stepClass(-1)">
+            <span class="title-nav__arrow" aria-hidden="true"></span>
+          </button>
+          <div class="title-stage">
+            <div class="title-stage__arch" aria-hidden="true"></div>
+            <div :key="classId" class="title-stage__actor" :class="`title-stage__actor--${slideFrom}`">
+              <div class="title-stage__sprite" :style="spriteFit?.(classSprite, { fill: 0.92 })">
+                <img :src="classSprite" alt="" :style="spriteStyle(classSprite, 4, 1)" />
+              </div>
+            </div>
+            <div class="title-stage__plinth" aria-hidden="true"></div>
           </div>
-          <div class="title-stage__plinth" aria-hidden="true"></div>
+          <button v-if="compact" type="button" class="rpg-ibtn title-nav title-nav--next" aria-label="Classe suivante" @click="stepClass(1)">
+            <span class="title-nav__arrow" aria-hidden="true"></span>
+          </button>
         </div>
 
-        <h2 class="rpg-heading title-side__class">{{ selectedClass.name }}</h2>
+        <h2 class="rpg-heading title-side__class">
+          <span>{{ selectedClass.name }}</span>
+          <span v-if="arms.length" class="title-side__arms">
+            <span class="title-sr">, manie :</span>
+            <template v-for="arm in arms" :key="arm.id">
+              <img v-tip="`Manie : ${arm.label}`" :src="arm.icon" alt="" />
+              <span class="title-sr">{{ arm.label }}</span>
+            </template>
+          </span>
+        </h2>
         <p class="title-side__fantasy">{{ selectedClass.fantasy }}</p>
         <p v-if="innate" class="title-side__innate">
           <img :src="`${ICON}/skills.png`" alt="" />
           <span><strong>{{ innate.name }}</strong> · {{ innate.description }}</span>
         </p>
 
-        <div class="title-actions">
-          <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" @click="requestStart">
+        <div class="title-actions" :class="{ 'has-save': latest }">
+          <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" class="title-actions__play" @click="requestStart">
             Jouer
           </RpgButton>
-          <RpgButton block :icon="`${ICON}/ui/key.png`" :disabled="!latest" @click="emit('continue')">
+          <RpgButton block :icon="`${ICON}/ui/key.png`" :disabled="!latest" class="title-actions__resume" @click="emit('continue')">
             Continuer
           </RpgButton>
           <p v-if="latest" class="title-actions__save">{{ latest.title }} · {{ dateLabel(latest.savedAt) }}</p>
-          <RpgButton block variant="slate" :icon="icon('firecamp.png')" class="title-actions__campaigns" @click="openCampaigns()">
+          <RpgButton v-if="!compact" block variant="slate" :icon="icon('firecamp.png')" class="title-actions__campaigns" @click="openCampaigns()">
             Campagnes
             <span class="title-actions__count">{{ usedSlots }} / {{ maxCampaigns }}</span>
           </RpgButton>
           <div class="title-actions__row">
-            <RpgIconButton :icon="`${ICON}/ui/book_green.png`" label="Tutoriel" tip-side="top" @click="emit('tutorial')" />
-            <RpgIconButton :icon="`${ICON}/ui/book.png`" label="Légende du Voile" tip-side="top" @click="loreOpen = true" />
-            <RpgIconButton
-              :icon="`${ICON}/ui/scroll.png`"
-              label="Chroniques des runs"
-              tip-side="top"
-              :badge="runHistory.length"
-              @click="historyOpen = true"
-            />
+            <!-- le nom, sous le médaillon, se touche lui aussi -->
+            <span v-for="action in moreActions" :key="action.id" class="title-more" @click="action.run">
+              <RpgIconButton :icon="action.icon" :label="action.label" tip-side="top" :badge="action.badge" />
+              <span v-if="compact" class="title-more__name" aria-hidden="true">{{ action.short }}</span>
+            </span>
           </div>
         </div>
-      </RpgPanel>
-    </div>
+      </component>
+    </component>
 
     <!-- Légende -->
     <RpgModal :open="loreOpen" title="Légende du Voile" variant="parchment" width="620px" @close="loreOpen = false">
@@ -605,6 +722,11 @@ watch(preview, (now, before) => {
   text-align: center;
 }
 
+.title-show {
+  display: flex;
+  justify-content: center;
+}
+
 .title-stage {
   position: relative;
   width: calc(var(--px) * 40);
@@ -626,13 +748,19 @@ watch(preview, (now, before) => {
   animation: rpg-torch-flicker 3.2s steps(5) infinite;
 }
 
-.title-stage__sprite {
+/* le héros : un carré posé sur le socle, où la planche de sprites est cadrée sur son dessin */
+.title-stage__actor {
   position: absolute;
   left: 50%;
-  bottom: calc(var(--px) * 6);
+  bottom: calc(var(--px) * 4.6);
   width: calc(var(--px) * 26);
   height: calc(var(--px) * 26);
   translate: -50% 0;
+}
+
+.title-stage__sprite {
+  width: 100%;
+  height: 100%;
   overflow: hidden;
 }
 
@@ -655,8 +783,38 @@ watch(preview, (now, before) => {
 }
 
 .title-side__class {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
   margin-top: calc(var(--px) * 4);
   font-size: 2rem;
+}
+
+/* Les armes que manie la classe, en petites icônes à côté de son nom */
+.title-side__arms {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px;
+  background: rgba(0, 0, 0, 0.3);
+  box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900);
+}
+
+.title-side__arms img {
+  display: block;
+  width: 0.8em;
+  height: 0.8em;
+  image-rendering: pixelated;
+}
+
+.title-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .title-side__fantasy {
@@ -713,6 +871,10 @@ watch(preview, (now, before) => {
   justify-content: center;
   gap: calc(var(--px-ui) * 6);
   margin-top: calc(var(--px-ui) * 2);
+}
+
+.title-more {
+  display: contents;
 }
 
 /* ── Modales ── */
@@ -852,24 +1014,356 @@ watch(preview, (now, before) => {
   color: var(--text-dim);
 }
 
-/* ── Mobile ── */
-@media (max-width: 760px) {
-  /* « Nécromancien » doit tenir dans une colonne sur trois */
-  .title-class.title-class {
-    font-size: 0.86rem;
+/* ───────── Écran compact (téléphone) : un seul bloc, tout visible sans défiler ─────────
+   Le bloc prend la hauteur de l'écran ; la scène du personnage, en haut, absorbe ce qu'il
+   reste une fois le reste posé. Sur un écran trop petit (clavier ouvert), la page défile. */
+.title-screen--compact {
+  justify-content: center;
+  min-height: calc(100vh - 20px);
+  min-height: calc(100dvh - 20px);
+  padding-bottom: 0;
+}
+
+.title-screen--compact .title-logo {
+  flex: none;
+  padding: 2px 0 8px;
+}
+
+.title-screen--compact .title-logo__name {
+  max-width: none;
+  font-size: clamp(1.2rem, 6.5vw, 2.1rem);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.title-screen--compact .title-logo__rule {
+  display: none;
+}
+
+.title-screen--compact .title-error {
+  flex: none;
+  margin: 0 0 8px;
+  padding: 4px 8px;
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.title-screen--compact .title-layout {
+  --px: 2px;
+  flex: 1 1 auto;
+  display: grid;
+  grid-template-columns: minmax(0, 0.85fr) minmax(0, 1fr);
+  grid-template-rows: minmax(76px, 1fr) repeat(6, auto);
+  grid-template-areas:
+    'show show'
+    'class class'
+    'fantasy fantasy'
+    'pick pick'
+    'innate innate'
+    'name diff'
+    'actions actions';
+  gap: 6px 8px;
+  align-items: start;
+  width: 100%;
+  max-width: 520px;
+  max-height: 760px;
+  margin: 0 auto;
+  text-align: center;
+}
+
+/* les deux groupes ne sont plus que des enveloppes : leurs éléments se rangent sur la grille */
+.title-screen--compact .title-hero,
+.title-screen--compact .title-side {
+  display: contents;
+}
+
+/* Scène : flèches aux bords, personnage au milieu, à la taille que la hauteur permet */
+.title-screen--compact .title-show {
+  grid-area: show;
+  position: relative;
+  align-self: stretch;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 0;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.title-screen--compact .title-stage {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  width: auto;
+  height: auto;
+  max-height: 210px;
+  aspect-ratio: 40 / 38;
+  margin: auto 0;
+  translate: -50% 0;
+}
+
+.title-screen--compact .title-stage__arch {
+  inset: 0 0 10.5%;
+}
+
+.title-screen--compact .title-stage__actor {
+  bottom: 12.2%;
+  width: auto;
+  height: 68.4%;
+  aspect-ratio: 1;
+  animation: title-slide-next 200ms steps(5) both;
+}
+
+.title-screen--compact .title-stage__actor--prev {
+  animation-name: title-slide-prev;
+}
+
+@keyframes title-slide-next {
+  from {
+    opacity: 0;
+    translate: -10% 0;
+  }
+}
+
+@keyframes title-slide-prev {
+  from {
+    opacity: 0;
+    translate: -90% 0;
+  }
+}
+
+.title-screen--compact .title-stage__plinth {
+  inset: auto 7.5% 0;
+  height: 15.8%;
+  background: linear-gradient(var(--stone-300) 0 14%, var(--stone-500) 14% 66%, var(--stone-700) 66%);
+}
+
+.title-nav.title-nav {
+  --size: 44px;
+  z-index: 1;
+}
+
+.title-nav__arrow {
+  width: 18px;
+  height: 12px;
+  background: var(--img-chevron) center / 100% 100% no-repeat;
+  rotate: 90deg;
+}
+
+.title-nav--next .title-nav__arrow {
+  rotate: -90deg;
+}
+
+.title-screen--compact .title-side__class {
+  grid-area: class;
+  justify-self: center;
+  margin: 0;
+  font-size: 1.65rem;
+  line-height: 1;
+}
+
+.title-screen--compact .title-side__fantasy {
+  grid-area: fantasy;
+  justify-self: center;
+  margin: -2px 0 0;
+  font-size: 0.95rem;
+  line-height: 1.2;
+}
+
+/* Classes : une rangée de médaillons qui glisse, la classe choisie ramenée au milieu */
+.title-screen--compact .title-pick {
+  grid-area: pick;
+  min-width: 0;
+}
+
+.title-screen--compact .title-pick > .rpg-label,
+.title-screen--compact .title-class__name {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.title-screen--compact .title-name,
+.title-screen--compact .title-diff {
+  position: relative;
+}
+
+.title-screen--compact .title-classes {
+  display: flex;
+  gap: 4px;
+  padding: 6px 10px 4px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-snap-type: x proximity;
+  scrollbar-width: none;
+  mask-image: linear-gradient(90deg, transparent, #000 14px, #000 calc(100% - 14px), transparent);
+}
+
+.title-screen--compact .title-classes::-webkit-scrollbar {
+  display: none;
+}
+
+.title-screen--compact .title-class.title-class {
+  position: relative;
+  flex: none;
+  padding: 0;
+  scroll-snap-align: center;
+}
+
+.title-screen--compact .title-class:first-child {
+  margin-left: auto;
+}
+
+.title-screen--compact .title-class:last-child {
+  margin-right: auto;
+}
+
+.title-screen--compact .title-class__medal {
+  width: 44px;
+  height: 44px;
+}
+
+.title-screen--compact .title-class.is-active .title-class__medal {
+  filter: drop-shadow(0 0 4px rgba(255, 170, 60, 0.9));
+}
+
+.title-screen--compact .title-side__innate {
+  grid-area: innate;
+  justify-self: center;
+  margin: 0;
+  padding: 4px 8px;
+  font-size: 0.9rem;
+  line-height: 1.2;
+}
+
+.title-screen--compact .title-side__innate img {
+  width: 20px;
+  height: 20px;
+}
+
+/* Nom et difficulté côte à côte, sur le bois sombre du bloc */
+.title-screen--compact .title-name {
+  grid-area: name;
+}
+
+.title-screen--compact .title-diff {
+  grid-area: diff;
+}
+
+.title-screen--compact .title-name,
+.title-screen--compact .title-diff {
+  min-width: 0;
+  text-align: left;
+}
+
+.title-screen--compact .title-name > .rpg-label,
+.title-screen--compact .title-diff > .rpg-label {
+  color: var(--text-dim);
+  font-size: 0.78rem;
+}
+
+/* Actions : « Jouer », « Continuer », puis une rangée de médaillons qui portent leur nom */
+.title-screen--compact .title-actions {
+  grid-area: actions;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.title-screen--compact .title-actions__play {
+  --s: var(--px-ui);
+}
+
+.title-screen--compact .title-actions__save {
+  margin: -2px 0;
+  overflow: hidden;
+  font-size: 0.82rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.title-screen--compact .title-actions__row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 2px;
+}
+
+.title-screen--compact .title-more {
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.title-screen--compact .title-more :deep(.rpg-ibtn) {
+  --size: 46px;
+}
+
+.title-more__name {
+  color: var(--text-dim);
+  font: 600 0.76rem/1.1 var(--font-ui);
+  letter-spacing: 0.01em;
+}
+
+/* Téléphone tenu droit, écran haut : le titre reprend de l'ampleur */
+@media (max-width: 599px) and (min-height: 740px) {
+  .title-screen--compact .title-logo {
+    padding: 6px 0 12px;
   }
 
-  .title-layout {
-    grid-template-columns: minmax(0, 1fr);
-    gap: calc(var(--px) * 14);
-  }
-
-  .title-logo {
-    padding-bottom: calc(var(--px) * 8);
-  }
-
-  .title-logo__name {
+  .title-screen--compact .title-logo__name {
     max-width: 11ch;
+    font-size: clamp(2rem, 10.5vw, 2.8rem);
+    line-height: 0.95;
+    white-space: normal;
+  }
+
+  .title-screen--compact .title-layout {
+    row-gap: 8px;
+  }
+}
+
+/* Téléphone tenu droit, écran court : la ligne de la dernière campagne s'efface, et les deux
+   champs gardent leur nom pour les lecteurs d'écran seulement */
+@media (max-width: 599px) and (max-height: 619px) {
+  .title-screen--compact .title-actions__save {
+    display: none;
+  }
+
+  .title-screen--compact .title-name > .rpg-label,
+  .title-screen--compact .title-diff > .rpg-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+
+/* Téléphone couché : deux colonnes dans le même bloc — le héros à gauche, la partie à droite */
+@media (min-width: 600px) and (max-height: 560px) {
+  .title-screen--compact .title-layout {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) repeat(4, auto);
+    grid-template-areas:
+      'show    name    diff'
+      'show    actions actions'
+      'class   actions actions'
+      'fantasy actions actions'
+      'pick    actions actions'
+      'innate  actions actions';
+    column-gap: 12px;
+    max-width: 900px;
+    max-height: none;
+  }
+
+  .title-screen--compact .title-actions {
+    align-self: stretch;
+    align-content: space-evenly;
+    margin-top: 0;
   }
 }
 </style>

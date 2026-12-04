@@ -5949,7 +5949,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main class="layout">
+  <main class="layout" :class="{ 'layout--title': !loading && !run }">
     <div class="damage-flash" :class="{ active: damageFlashActive }"></div>
     <section v-if="loading" class="loading-screen">
       <h1>Chargement du moteur RPG...</h1>
@@ -5965,6 +5965,7 @@ onBeforeUnmount(() => {
       :difficulties="difficultyOptions"
       :class-sprite="selectedClassSprite"
       :sprite-style="animatedSpriteStripStyle"
+      :sprite-fit="avatarFitStyle"
       :class-label="classDisplayName"
       :campaigns="campaignCards"
       :max-campaigns="MAX_CAMPAIGNS"
@@ -6914,6 +6915,15 @@ onBeforeUnmount(() => {
   padding: 20px;
   box-sizing: border-box;
   overflow-x: hidden;
+}
+
+/* L'écran-titre d'un téléphone tient sur un écran : pas de réserve pour la barre de jeu,
+   et la hauteur réellement visible (barre d'adresse comprise) plutôt que la plus grande. */
+@media (max-width: 760px), (max-height: 560px) {
+  .layout.layout--title {
+    min-height: 100dvh;
+    padding: 10px;
+  }
 }
 
 .loading-screen,
