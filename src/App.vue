@@ -53,6 +53,7 @@ import {
   answerNpcRiddle,
   appendLog,
   attemptMove,
+  addPlayer,
   availableQuestsForNpc,
   buyConsumable,
   buyWanderingItem,
@@ -271,6 +272,14 @@ const selectedClassSprite = computed(() => {
 
 const activeMap = computed(() => (run.value ? currentMap(run.value, heroId.value) : null))
 const activeMapState = computed(() => (run.value ? currentMapState(run.value, heroId.value) : null))
+/** Colonnes de carte montrées à la fois : une carte en deux parties n'en montre qu'une. */
+const mapViewCols = computed(() => activeMap.value?.viewWidth ?? activeMap.value?.width ?? 0)
+/** Pour une carte en plusieurs parties : { current, total }, sinon null. */
+const mapPartView = computed(() => {
+  const map = activeMap.value
+  if (!map?.viewWidth || !hero.value?.position) return null
+  return { current: Math.floor(hero.value.position.x / map.viewWidth) + 1, total: Math.ceil(map.width / map.viewWidth) }
+})
 const stats = computed(() => (run.value ? derivedStats(run.value, heroId.value) : null))
 const unlockedPlayerSkills = computed(() => (run.value ? unlockedSkills(run.value, heroId.value) : []))
 const currentClass = computed(() => {
@@ -3383,6 +3392,12 @@ function startNewGame() {
     classId: creation.classId,
     difficulty: creation.difficulty,
   })
+  // Pour essayer les cartes en deux parties avant le jeu en réseau, en développement seulement :
+  // avec « ?duo » dans l'adresse, la campagne reçoit un compagnon absent, donc des cartes agrandies.
+  if (import.meta.env.DEV && new URLSearchParams(window.location.search).has('duo')) {
+    const companion = addPlayer(run.value, { name: 'Compagnon', classId: creation.classId === 'mage' ? 'warrior' : 'mage' })
+    if (companion) companion.away = true
+  }
   currentCampaignId.value = newCampaignId()
   syncMapPlayerToRun()
   npcOpen.value = false
@@ -6163,12 +6178,21 @@ onBeforeUnmount(() => {
 
       <div class="gs-body">
         <div class="gs-stage" :class="{ 'gs-stage--pad-right': controlPrefs.padSide === 'right' }">
-          <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': activeMap.width, '--grid-rows': activeMap.height }">
+          <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': mapViewCols, '--grid-rows': activeMap.height }">
             <header class="rpg-panel__title">{{ activeMap.name }}</header>
             <span v-tip="'Niveaux recommandés'" class="gs-map__levels rpg-chip">Niv. {{ activeMap.levelRange }}</span>
+            <span
+              v-if="mapPartView"
+              v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
+              class="gs-map__part rpg-chip"
+              :aria-label="`Partie ${mapPartView.current} sur ${mapPartView.total}`"
+            >
+              <i v-for="n in mapPartView.total" :key="n" :class="{ 'is-here': n === mapPartView.current }"></i>
+            </span>
           <CaveCanvas
             :map-id="activeMap.id"
             :cols="activeMap.width"
+            :view-cols="mapViewCols"
             :rows="activeMap.height"
             :cells="mapCells"
             :player="cavePlayer"

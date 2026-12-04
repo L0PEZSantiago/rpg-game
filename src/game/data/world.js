@@ -2652,9 +2652,11 @@ export function mapIsWalkable(map, x, y, tilesOverride = null) {
   if (!map) {
     return false
   }
-  if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
+  if (x < 0 || y < 0) {
     return false
   }
+  // Les cases font foi : dans une campagne à plusieurs, celles d'une carte en deux parties
+  // vont plus loin que la largeur de sa définition (hors des cases, rien n'est praticable).
   const tiles = tilesOverride ?? map.tiles
   return tiles?.[y]?.[x] === '.'
 }

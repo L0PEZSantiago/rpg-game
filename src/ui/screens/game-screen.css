@@ -49,6 +49,28 @@
   z-index: 1;
 }
 
+/* Carte en deux parties : deux pastilles, celle où l'on se trouve est allumée */
+.gs-map__part.rpg-chip {
+  position: absolute;
+  top: calc(var(--px) * -7);
+  left: calc(var(--px) * 2);
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+}
+
+.gs-map__part i {
+  width: calc(var(--px-ui) * 5);
+  height: calc(var(--px-ui) * 3);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) #000;
+}
+
+.gs-map__part i.is-here {
+  background: var(--gold-hi);
+}
+
 .gs-info {
   margin: calc(var(--px-ui) * 3) calc(var(--px-ui) * 2) calc(var(--px-ui) * 1);
   color: var(--gold-hi);
@@ -768,7 +790,8 @@
 
 /* téléphone : le titre prend la largeur, la pastille de niveaux passe en bas du cadre */
 @media (max-width: 900px) and (orientation: portrait) {
-  .gs-map__levels.rpg-chip {
+  .gs-map__levels.rpg-chip,
+  .gs-map__part.rpg-chip {
     top: auto;
     bottom: calc(var(--px) * -5);
   }
@@ -806,7 +829,8 @@
     grid-row: 1;
   }
 
-  .gs-map__levels.rpg-chip {
+  .gs-map__levels.rpg-chip,
+  .gs-map__part.rpg-chip {
     top: auto;
     bottom: calc(var(--px) * -5);
   }

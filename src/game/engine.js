@@ -41,6 +41,9 @@ import {
   WEAPON_TYPES,
   canWield,
   normalizeWeaponType,
+  MAP_EXTENSION_HEIGHT,
+  MAP_EXTENSION_LAYOUTS,
+  MAP_EXTENSION_WIDTH,
 } from './data'
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
@@ -295,6 +298,32 @@ function createMaterialBag() {
 
 function currentMapById(mapId) {
   return MAPS[mapId] ?? null
+}
+
+/** Une campagne à plusieurs personnages : ses cartes ont une deuxième partie (voir widenMapState). */
+export function isGroupCampaign(run) {
+  return (run?.playerOrder?.length ?? 0) >= 2
+}
+
+const WIDE_MAPS = new WeakMap()
+
+/**
+ * La carte `mapId` telle qu'elle est dans cette campagne. C'est sa définition, sauf si elle a
+ * reçu sa deuxième partie : `width` est alors sa largeur entière et `viewWidth` celle d'une
+ * partie, c'est-à-dire ce que l'écran montre à la fois.
+ */
+export function mapOf(run, mapId) {
+  const map = currentMapById(mapId)
+  const width = run?.world?.maps?.[mapId]?.width
+  if (!map || !Number.isInteger(width) || width <= map.width) {
+    return map
+  }
+  let wide = WIDE_MAPS.get(map)
+  if (wide?.width !== width) {
+    wide = { ...map, width, viewWidth: map.width }
+    WIDE_MAPS.set(map, wide)
+  }
+  return wide
 }
 
 function mapEntries() {
@@ -929,6 +958,129 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   }
 }
 
+/** Les cartes de la progression au format d'un écran : les seules à recevoir une deuxième partie. */
+function canWiden(mapId, map) {
+  return Boolean(map) && MAP_ORDER.includes(mapId) && map.width === MAP_EXTENSION_WIDTH && map.height === MAP_EXTENSION_HEIGHT
+}
+
+/** Nombre de monstres de la deuxième partie : autant que dans la première, entre 2 et 6. */
+function extensionEnemyCount(map) {
+  return (map.enemies ?? []).length ? clamp(map.enemies.length, 2, 6) : 0
+}
+
+/**
+ * Donne sa deuxième partie à une carte (campagnes à plusieurs) : même hauteur, un écran de plus
+ * à droite, relié au premier par un ou deux passages percés dans le mur commun. Rien ne bouge
+ * dans la première partie — positions, ennemis, coffres et cases connues restent valables — et
+ * les passages ne donnent que sur ce qu'on rejoint déjà à pied depuis le départ : un mur fermé
+ * par un levier ne se contourne pas par la deuxième partie.
+ * Rend true si la carte a été agrandie.
+ */
+function widenMapState(run, mapId) {
+  const map = currentMapById(mapId)
+  const state = run.world?.maps?.[mapId]
+  if (!state || state.width || !canWiden(mapId, map) || state.tiles?.length !== map.height) {
+    return false
+  }
+  const base = map.width
+  const layout = transformTiles(randomChoice(MAP_EXTENSION_LAYOUTS), randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', base, map.height)
+  const grid = state.tiles.map((row, y) => [...String(row).padEnd(base, '#').slice(0, base), ...layout[y]])
+
+  // Où percer : de part et d'autre du mur commun, jusqu'à la première case de sol.
+  const reachable = walkingDistances(map, state.tiles, [state.start ?? map.start])
+  // Un passage ne s'ouvre pas sur un portail, un PNJ ou un coffre : il faudrait marcher dessus pour passer.
+  const occupied = new Set()
+  for (const entity of [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.npcs ?? []), ...(state.chests ?? []), ...(state.resources ?? []), ...(state.traps ?? []), ...(map.levers ?? [])]) {
+    if (entity) occupied.add(toKey(entity.x, entity.y))
+  }
+  const candidates = []
+  for (let y = 1; y < map.height - 1; y += 1) {
+    let left = base - 1
+    while (left > 0 && grid[y][left] !== '.') left -= 1
+    let right = base
+    while (right < base * 2 - 1 && grid[y][right] !== '.') right += 1
+    if (left <= 0 || right >= base * 2 - 1 || !reachable.has(toKey(left, y))) {
+      continue
+    }
+    // une case percée ne doit toucher aucune zone encore fermée de la première partie
+    let opensClosedArea = false
+    for (let x = left + 1; x < base; x += 1) {
+      for (const ny of [y - 1, y + 1]) {
+        if (grid[ny]?.[x] === '.' && !reachable.has(toKey(x, ny))) opensClosedArea = true
+      }
+    }
+    if (!opensClosedArea) {
+      candidates.push({ y, left, right, cost: base - 1 - left + (right - base), clear: !occupied.has(toKey(left, y)) })
+    }
+  }
+  if (!candidates.length) {
+    return false
+  }
+  if (candidates.some((entry) => entry.clear)) {
+    candidates.splice(0, candidates.length, ...candidates.filter((entry) => entry.clear))
+  }
+  const cheapest = (list) => {
+    const cost = Math.min(...list.map((entry) => entry.cost))
+    return randomChoice(list.filter((entry) => entry.cost === cost))
+  }
+  const gates = [cheapest(candidates)]
+  const apart = candidates.filter((entry) => Math.abs(entry.y - gates[0].y) >= 4)
+  if (apart.length) {
+    gates.push(cheapest(apart))
+  }
+  for (const gate of gates) {
+    for (let x = gate.left + 1; x < gate.right; x += 1) {
+      grid[gate.y][x] = '.'
+    }
+  }
+  state.tiles = grid.map((row) => row.join(''))
+  state.width = base * 2
+
+  // Peuplement : rien sur les passages ni à leur débouché, pour ne pas tomber nez à nez en arrivant.
+  const wide = mapOf(run, mapId)
+  const blocked = new Set()
+  for (const gate of gates) {
+    for (let x = gate.left; x <= gate.right; x += 1) {
+      blocked.add(toKey(x, gate.y))
+    }
+    for (let dy = -2; dy <= 2; dy += 1) {
+      for (let dx = 0; dx <= 2 - Math.abs(dy); dx += 1) {
+        blocked.add(toKey(gate.right + dx, gate.y + dy))
+      }
+    }
+  }
+  const pool = walkablePool(wide, state.tiles, blocked).filter((cell) => cell.x >= base)
+  const door = { x: gates[0].right, y: gates[0].y }
+
+  const templates = (map.enemies ?? []).map((spawn) => spawn.templateId)
+  const spawns = Array.from({ length: extensionEnemyCount(map) }, () => ({ id: uid('enemy'), templateId: randomChoice(templates) }))
+  state.enemies.push(
+    ...placeRandomizedEntities(wide, state.tiles, spawns, pool, blocked, door, 4, (spawn, cell) => createEnemyInstance(spawn, cell, false)),
+  )
+
+  // un coffre au fond, et de quoi récolter : la deuxième partie vaut le détour
+  const biases = (map.chests ?? []).map((chest) => chest.rarityBias).filter(Boolean)
+  state.chests.push(
+    ...placeRandomizedEntities(wide, state.tiles, [{ id: uid('chest'), rarityBias: randomChoice(biases) ?? 'uncommon' }], pool, blocked, door, 8, (chest, cell) => ({
+      ...chest,
+      x: cell.x,
+      y: cell.y,
+      opened: false,
+      icon: CHEST_ICON,
+    })),
+  )
+  const harvest = (map.resources ?? []).length
+    ? Array.from({ length: 2 }, () => {
+      const model = randomChoice(map.resources)
+      return { id: uid('resource'), type: model.type, charges: model.charges }
+    })
+    : []
+  state.resources.push(
+    ...placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y })),
+  )
+  return true
+}
+
 function starterWeaponForClass(classId) {
   return STARTER_WEAPON_BY_CLASS[classId] ?? STARTER_WEAPON_BY_CLASS.warrior
 }
@@ -1140,6 +1292,13 @@ export function addPlayer(run, { name, classId }) {
   const id = `p${run.playerSeq}`
   const character = createCharacter(id, { name, classId }, run.metadata.difficulty)
   const mapId = MAP_ORDER[0]
+  if (run.playerOrder.length === 1) {
+    // La campagne devient une campagne à plusieurs : ses cartes déjà visitées reçoivent leur
+    // deuxième partie, et le nouveau venu peut y commencer, loin des autres.
+    for (const visited of Object.keys(run.world.maps ?? {})) {
+      widenMapState(run, visited)
+    }
+  }
   character.mapId = mapId
   character.mapIndex = 0
   character.position = startCellFor(run, mapId)
@@ -1196,6 +1355,9 @@ function ensureMapState(run, mapId) {
   if (!run.world.maps[mapId]) {
     run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
     run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters)
+    if (isGroupCampaign(run)) {
+      widenMapState(run, mapId)
+    }
   }
   return run.world.maps[mapId]
 }
@@ -1367,6 +1529,14 @@ export function hydrateRun(rawSnapshot) {
     if (!map) continue
     const state = run.world.maps[mapId]
     state.tiles ??= [...map.tiles]
+    // Carte en deux parties : la largeur enregistrée ne vaut que si les cases la confirment.
+    if (state.width != null) {
+      const rows = Array.isArray(state.tiles) ? state.tiles : []
+      const sound = state.width === map.width * 2 && rows.length === map.height && rows.every((row) => typeof row === 'string' && row.length === state.width)
+      if (!sound) {
+        delete state.width
+      }
+    }
     state.start ??= { ...map.start }
     if (state.exit == null) {
       state.exit = map.exit != null ? { ...map.exit } : null
@@ -1475,7 +1645,7 @@ export function runProblems(run) {
     if (!Array.isArray(player.inventory) || !player.equipment || typeof player.equipment !== 'object') problems.push(`sac de ${id} manquant`)
     if (!Array.isArray(player.eventLog)) problems.push(`journal de ${id} manquant`)
     if (!['exploring', 'hub'].includes(player.phase)) problems.push(`état inconnu pour ${id}`)
-    const map = currentMapById(player.mapId)
+    const map = mapOf(run, player.mapId)
     if (!map || !run.world?.maps?.[player.mapId]) {
       problems.push(`carte inconnue pour ${id}`)
       continue
@@ -1762,7 +1932,7 @@ export function dismissLevelUpModal(run, pid) {
 
 export function currentMap(run, pid) {
   const me = playerOf(run, pid)
-  return currentMapById(me.mapId)
+  return mapOf(run, me.mapId)
 }
 
 export function currentMapState(run, pid) {
@@ -1787,8 +1957,8 @@ export function isTileDiscovered(run, pid, mapId, x, y) {
 }
 
 export function revealAround(run, mapId, x, y, radius = 2) {
-  const map = currentMapById(mapId)
   const mapState = ensureMapState(run, mapId)
+  const map = mapOf(run, mapId)
   if (isHardcoreFog(run)) {
     const r = radius
     const keys = []
@@ -1843,8 +2013,8 @@ export function enemyAdjacentToPosition(run, x, y, mapId) {
 }
 
 export function isCellFreeForEnemy(run, mapId, x, y, excludeEnemyId = null) {
-  const map = currentMapById(mapId)
   const mapState = ensureMapState(run, mapId)
+  const map = mapOf(run, mapId)
   if (x < 0 || y < 0 || x >= map.width || y >= map.height) {
     return false
   }

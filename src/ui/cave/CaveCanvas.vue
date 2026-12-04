@@ -1,5 +1,5 @@
 <script setup>
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { createCaveRenderer } from './renderer'
 
 /**
@@ -8,11 +8,17 @@ import { createCaveRenderer } from './renderer'
  *
  * Le composant ne connaît pas les règles du jeu : il affiche les `cells`
  * calculées par l'application et signale la case cliquée.
+ *
+ * Carte plus large que l'écran (`viewCols` < `cols`) : la carte est découpée en parties de
+ * `viewCols` colonnes. Seule celle où se tient le héros est montrée ; quand il passe le bord,
+ * la vue glisse vers la partie voisine. La taille du cadre ne change pas.
  */
 const props = defineProps({
   mapId: { type: String, required: true },
   cols: { type: Number, required: true },
   rows: { type: Number, required: true },
+  /** Colonnes montrées à la fois. 0 (ou autant que `cols`) : toute la carte. */
+  viewCols: { type: Number, default: 0 },
   /** Cases de la carte, ligne par ligne (tile, discovered, sprite, drapeaux…). */
   cells: { type: Array, required: true },
   /** { x, y, walking, idleSrc, walkSrc } */
@@ -39,10 +45,44 @@ let frameId = null
 let observer = null
 const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')
 
+/** Largeur d'une partie, en colonnes ; la partie où se tient le héros ; sa première colonne. */
+const span = computed(() => (props.viewCols > 0 && props.viewCols < props.cols ? props.viewCols : props.cols))
+const part = computed(() => {
+  const last = Math.max(0, Math.ceil(props.cols / span.value) - 1)
+  return Math.min(last, Math.max(0, Math.floor(props.player.x / span.value)))
+})
+const origin = computed(() => part.value * span.value)
+
+/** Les cases de la partie montrée, numérotées à partir de son bord gauche. */
+const viewCells = computed(() => {
+  if (span.value === props.cols) return props.cells
+  const from = origin.value
+  const to = from + span.value
+  const open = (x, y) => x >= 0 && x < props.cols && props.cells[y * props.cols + x]?.tile === '.'
+  const list = []
+  for (const cell of props.cells) {
+    if (cell.x < from || cell.x >= to) continue
+    // un passage : du sol au bord de la partie, et du sol de l'autre côté
+    let passage = null
+    if (cell.tile === '.') {
+      if (cell.x === to - 1 && open(cell.x + 1, cell.y)) passage = 'right'
+      else if (cell.x === from && open(cell.x - 1, cell.y)) passage = 'left'
+    }
+    list.push({ ...cell, x: cell.x - from, passage })
+  }
+  return list
+})
+const viewPlayer = computed(() => (origin.value ? { ...props.player, x: props.player.x - origin.value } : props.player))
+const viewEnemies = computed(() => {
+  if (span.value === props.cols) return props.enemies
+  const from = origin.value
+  return props.enemies.filter((enemy) => enemy.x > from - 1 && enemy.x < from + span.value).map((enemy) => ({ ...enemy, x: enemy.x - from }))
+})
+
 function fit() {
   const root = rootRef.value
   if (!root || !renderer) return
-  renderer.resize(root.clientWidth, props.cols, props.rows, Math.min(window.devicePixelRatio || 1, 2))
+  renderer.resize(root.clientWidth, span.value, props.rows, Math.min(window.devicePixelRatio || 1, 2))
 }
 
 function loop(now) {
@@ -51,9 +91,10 @@ function loop(now) {
   renderer.frame(
     {
       mapId: props.mapId,
-      cells: props.cells,
-      player: props.player,
-      enemies: props.enemies,
+      part: part.value,
+      cells: viewCells.value,
+      player: viewPlayer.value,
+      enemies: viewEnemies.value,
       lightRadius: props.lightRadius,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),
@@ -63,7 +104,7 @@ function loop(now) {
   if (props.speech) {
     const hero = renderer.heroPosition()
     bubbleStyle.value = {
-      left: `${((hero.x + 0.5) / props.cols) * 100}%`,
+      left: `${((hero.x + 0.5) / span.value) * 100}%`,
       top: `${(hero.y / props.rows) * 100}%`,
     }
   }
@@ -76,7 +117,13 @@ function cellFromEvent(event) {
 
 function onClick(event) {
   const cell = cellFromEvent(event)
-  if (cell) emit('cell-click', cell)
+  if (!cell) return
+  // la case cliquée est rendue en colonnes de la carte entière
+  let x = cell.x + origin.value
+  // toucher le passage sur lequel on se tient, c'est franchir le bord (la case d'après n'est pas à l'écran)
+  const passage = viewCells.value[cell.y * span.value + cell.x]?.passage
+  if (passage && x === props.player.x && cell.y === props.player.y) x += passage === 'right' ? 1 : -1
+  emit('cell-click', { x, y: cell.y })
 }
 
 function onPointerMove(event) {
@@ -92,7 +139,7 @@ onMounted(() => {
   frameId = requestAnimationFrame(loop)
 })
 
-watch(() => [props.cols, props.rows], fit)
+watch(() => [span.value, props.rows], fit)
 
 onBeforeUnmount(() => {
   if (frameId != null) cancelAnimationFrame(frameId)
@@ -101,7 +148,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="cave" :style="{ aspectRatio: `${cols} / ${rows}` }">
+  <div ref="rootRef" class="cave" :style="{ aspectRatio: `${span} / ${rows}` }">
     <canvas
       ref="canvasRef"
       class="cave__canvas"

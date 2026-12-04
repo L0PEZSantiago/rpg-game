@@ -13,11 +13,21 @@ import { ART, renderTerrain, renderVeil } from './terrain'
  *
  * La scène est décrite par un simple objet (voir CaveCanvas.vue) : le moteur ne
  * connaît ni Vue ni les règles du jeu.
+ *
+ * Carte en plusieurs parties : la scène n'en décrit qu'une (`scene.part`). Quand ce numéro
+ * change sans que la carte change, l'ancienne partie sort par un bord pendant que la nouvelle
+ * entre par l'autre, comme une diapositive ; le héros franchit le bord pendant ce temps.
  */
 
 /** Résolution de la carte de lumière, en pixels par case (agrandie avec lissage). */
 const LIGHT_RES = 8
 const WALK_MS = 190
+/** Durée du glissement d'une partie de carte à l'autre. */
+const SLIDE_MS = 440
+/** Nombre de décors gardés en mémoire (les deux parties d'une carte, et un peu de marge). */
+const TERRAIN_CACHE = 4
+/** Teinte du héros dessiné hors de la carte de lumière (pendant un glissement) : celle de sa torche. */
+const TORCHLIT = 'sepia(0.3) saturate(1.3) brightness(0.97)'
 
 const PORTAL_LIGHTS = {
   exit: [90, 170, 255],
@@ -58,7 +68,17 @@ export function createCaveRenderer(canvas) {
   const veilCtx = veil.getContext('2d')
   let veilTexture = null
 
+  /** Glissement entre deux parties : l'ancienne partie figée, et la nouvelle avant assemblage. */
+  const shot = document.createElement('canvas')
+  const shotCtx = shot.getContext('2d')
+  const stage = document.createElement('canvas')
+  const stageCtx = stage.getContext('2d')
+  const view = { mapId: null, part: 0 }
+  let slide = null
+  let lastScene = null
+
   const images = new Map()
+  const terrains = new Map()
   let terrain = null
   let terrainKey = ''
   let fogKey = ''
@@ -110,7 +130,8 @@ export function createCaveRenderer(canvas) {
 
   /* ───────── Décor statique & brouillard ───────── */
   function syncTerrain(scene) {
-    let key = `${scene.mapId}:${cols}x${rows}:`
+    const part = scene.part ?? 0
+    let key = `${scene.mapId}:${part}:${cols}x${rows}:`
     let seen = ''
     for (const cell of scene.cells) {
       key += cell.tile
@@ -118,17 +139,27 @@ export function createCaveRenderer(canvas) {
     }
     if (key !== terrainKey) {
       terrainKey = key
-      const tiles = new Map(scene.cells.map((cell) => [cell.y * cols + cell.x, cell.tile]))
-      const biome = biomeFor(scene.mapId)
-      const seed = seedFromString(scene.mapId)
-      terrain = renderTerrain({
-        cols,
-        rows,
-        biome,
-        seed,
-        tileAt: (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows ? '#' : (tiles.get(y * cols + x) ?? '#')),
-      })
-      veilTexture = renderVeil({ cols, rows, biome, seed })
+      let cached = terrains.get(key)
+      if (!cached) {
+        const tiles = new Map(scene.cells.map((cell) => [cell.y * cols + cell.x, cell.tile]))
+        const biome = biomeFor(scene.mapId)
+        // la deuxième partie d'une carte a son propre grain de roche
+        const seed = seedFromString(part ? `${scene.mapId}#${part}` : scene.mapId)
+        cached = {
+          terrain: renderTerrain({
+            cols,
+            rows,
+            biome,
+            seed,
+            tileAt: (x, y) => (x < 0 || y < 0 || x >= cols || y >= rows ? '#' : (tiles.get(y * cols + x) ?? '#')),
+          }),
+          veilTexture: renderVeil({ cols, rows, biome, seed }),
+        }
+        terrains.set(key, cached)
+        if (terrains.size > TERRAIN_CACHE) terrains.delete(terrains.keys().next().value)
+      }
+      terrain = cached.terrain
+      veilTexture = cached.veilTexture
       fogKey = ''
     }
     if (seen !== fogKey) {
@@ -239,9 +270,9 @@ export function createCaveRenderer(canvas) {
     }
   }
 
-  function actorSprites(list, scene, now) {
+  function actorSprites(list, scene, now, withHero = true, heroFilter = null) {
     const actors = scene.enemies.map((enemy) => ({ ...enemy, hero: false }))
-    actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
+    if (withHero) actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
     actors.sort((a, b) => a.y - b.y)
     for (const actor of actors) {
       const cx = (actor.x + 0.5) * tile
@@ -256,7 +287,7 @@ export function createCaveRenderer(canvas) {
         const frame = Math.floor(now / (actor.walking ? 90 : 170))
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
-        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size })
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, heroFilter ? { filter: heroFilter } : {})
       } else {
         const img = image(actor.src)
         if (!img) continue
@@ -428,6 +459,20 @@ export function createCaveRenderer(canvas) {
         }
       }
 
+      // passage vers l'autre partie de la carte : chevron doré qui pointe vers le bord
+      if (cell.passage && cell.tile === '.') {
+        const dir = cell.passage === 'right' ? 1 : -1
+        const nudge = scene.reducedMotion ? 0 : Math.round(beat * 2) * px
+        const tipX = Math.round(dir > 0 ? x + tile - px * 4 : x + px * 2) + dir * nudge
+        const midY = Math.round(y + tile / 2)
+        for (const [color, drop] of [['rgba(20, 10, 4, 0.85)', px], [`rgba(255, 214, 120, ${0.7 + beat * 0.3})`, 0]]) {
+          ctx.fillStyle = color
+          for (let r = -3; r <= 3; r += 1) {
+            ctx.fillRect(tipX - dir * Math.abs(r) * px, midY + r * px + drop, px * 2, px)
+          }
+        }
+      }
+
       // cible choisie quand plusieurs sont à portée : crochets dorés
       if (cell.targeted) {
         ctx.fillStyle = `rgba(255, 205, 90, ${0.06 + beat * 0.08})`
@@ -549,14 +594,9 @@ export function createCaveRenderer(canvas) {
   }
 
   /* ───────── Image complète ───────── */
-  function frame(scene, now) {
-    if (!cols || !rows || scene.cells.length !== cols * rows) return
-    const started = performance.now()
-    const dt = Math.min(0.05, lastTime ? (now - lastTime) / 1000 : 0.016)
-    lastTime = now
-
+  /** Une partie de carte, sans la vignette. `withHero` et `withParticles` : faux pour une image figée. */
+  function drawScene(scene, now, dt, withHero, withParticles) {
     syncTerrain(scene)
-    syncHero(scene, now)
 
     ctx.globalCompositeOperation = 'source-over'
     ctx.globalAlpha = 1
@@ -566,7 +606,7 @@ export function createCaveRenderer(canvas) {
 
     const sprites = []
     cellSprites(sprites, scene, now)
-    actorSprites(sprites, scene, now)
+    actorSprites(sprites, scene, now, withHero)
     drawSprites(sprites, 1, true)
 
     drawLight(scene, now)
@@ -575,8 +615,75 @@ export function createCaveRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over'
     drawSprites(sprites, 0.42, false)
     drawMarkers(scene, now)
-    drawParticles(scene, now, dt)
+    if (withParticles) drawParticles(scene, now, dt)
+  }
+
+  function frame(scene, now) {
+    if (!cols || !rows || scene.cells.length !== cols * rows) return
+    const started = performance.now()
+    const dt = Math.min(0.05, lastTime ? (now - lastTime) / 1000 : 0.016)
+    lastTime = now
+
+    // Changement de partie sur la même carte : la partie quittée est figée sans le héros (il est
+    // en train de passer le bord), puis elle glisse hors de l'écran pendant que la nouvelle entre.
+    const part = scene.part ?? 0
+    const moved = view.mapId === scene.mapId && view.part !== part
+    if (view.mapId !== scene.mapId) slide = null
+    if (moved) {
+      slide = null
+      if (lastScene && lastScene.cells.length === cols * rows && !scene.reducedMotion) {
+        drawScene(lastScene, now, 0, false, false)
+        if (shot.width !== canvas.width || shot.height !== canvas.height) {
+          shot.width = canvas.width
+          shot.height = canvas.height
+        }
+        shotCtx.drawImage(canvas, 0, 0)
+        slide = { start: now, dir: part > view.part ? 1 : -1 }
+      }
+      dust.length = 0
+      embers.length = 0
+      flashes.clear()
+    }
+    view.mapId = scene.mapId
+    view.part = part
+
+    syncHero(scene, now)
+    if (slide && slide.start === now && scene.player.x === (slide.dir > 0 ? 0 : cols - 1)) {
+      // il entre par le bord qu'il vient de franchir
+      hero.fromX = scene.player.x - slide.dir
+      hero.x = hero.fromX
+      hero.start = now
+    }
+
+    drawScene(scene, now, dt, !slide, true)
+
+    if (slide) {
+      const t = clamp01((now - slide.start) / SLIDE_MS)
+      const eased = t < 0.5 ? 2 * t * t : 1 - (2 - 2 * t) ** 2 / 2
+      const width = canvas.width
+      // bord de la nouvelle partie : part du bord de l'écran, finit à sa place
+      const edge = Math.round((1 - eased) * width) * slide.dir
+      if (stage.width !== width || stage.height !== canvas.height) {
+        stage.width = width
+        stage.height = canvas.height
+      }
+      stageCtx.drawImage(canvas, 0, 0)
+      ctx.globalCompositeOperation = 'source-over'
+      ctx.globalAlpha = 1
+      ctx.imageSmoothingEnabled = false
+      ctx.drawImage(shot, edge - slide.dir * width, 0, width, canvas.height)
+      ctx.drawImage(stage, edge, 0)
+      // le héros par-dessus les deux : il n'est pas coupé au bord qu'il franchit
+      const walker = []
+      actorSprites(walker, { ...scene, enemies: [] }, now, true, TORCHLIT)
+      ctx.save()
+      ctx.translate(edge, 0)
+      drawSprites(walker, 1, true)
+      ctx.restore()
+      if (t >= 1) slide = null
+    }
     drawVignette()
+    lastScene = scene
 
     stats.frames += 1
     stats.frameMs += (performance.now() - started - stats.frameMs) * 0.1
@@ -598,5 +705,7 @@ export function createCaveRenderer(canvas) {
     },
     /** Position affichée du héros, en cases (pour ancrer une bulle de dialogue). */
     heroPosition: () => ({ x: hero.x, y: hero.y }),
+    /** Vrai pendant le glissement d'une partie de carte à l'autre. */
+    sliding: () => Boolean(slide),
   }
 }
