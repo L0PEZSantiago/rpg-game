@@ -22,6 +22,7 @@ import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
 import gearIcon from './ui/theme/gen/ic-gear.png'
 import CaveCanvas from './ui/cave/CaveCanvas.vue'
+import InventoryPanel from './ui/screens/InventoryPanel.vue'
 import './ui/screens/game-screen.css'
 import {
   PASSIVE_RESET_RULES,
@@ -173,6 +174,7 @@ const itemDetailModal = ref(null)
 const locationToast = ref('')
 let locationToastTimer = null
 const inventoryTab = ref('weapon')
+const inventorySelectedId = ref(null)
 const combatConsumableTab = ref('regen')
 const hubTab = ref('character')
 const invSubTab = ref('equipment')
@@ -4898,6 +4900,122 @@ const EQUIP_SLOTS = [
   { id: 'trinket', label: 'Anneau', icon: '/assets/Icons/anneau.png' },
 ]
 
+/* ───────── Inventaire en grille : objets « prêts à afficher » pour InventoryPanel ───────── */
+const STAT_ICONS = { atk: '/assets/Icons/sword.png', def: '/assets/Icons/armor.png' }
+const STAT_NAMES = { atk: 'Attaque', def: 'Défense' }
+
+function inventorySlotView(item) {
+  return {
+    id: item.id,
+    icon: itemIcon(item),
+    name: itemDisplayName(item),
+    color: rarityColor(item.rarity),
+    rarity: item.rarity,
+    quantity: item.kind === 'consumable' ? (item.quantity ?? 0) : null,
+    isNew: itemIsNew(item.id),
+    perfect: item.quality === 'perfect',
+    qualityIcon: itemQuality(item)?.icon ?? '',
+  }
+}
+
+const inventoryGroupViews = computed(() =>
+  inventoryGroups.value.map((group) => ({
+    id: group.id,
+    label: group.label,
+    icon: group.icon,
+    hasNew: inventoryGroupHasNew(group.id),
+    items: group.items.map(inventorySlotView),
+  })),
+)
+
+const inventoryEquippedView = computed(() =>
+  EQUIP_SLOTS.map((slot) => {
+    const item = run.value?.player.equipment?.[slot.id] ?? null
+    return { ...slot, item: item ? inventorySlotView(item) : null }
+  }),
+)
+
+function inventoryWornItem(itemId) {
+  return Object.values(run.value?.player.equipment ?? {}).find((entry) => entry?.id === itemId) ?? null
+}
+
+const inventorySelectedItem = computed(() => {
+  const id = inventorySelectedId.value
+  if (!run.value || !id) return null
+  return run.value.player.inventory.find((entry) => entry.id === id) ?? inventoryWornItem(id)
+})
+
+const inventoryDetailView = computed(() => {
+  const item = inventorySelectedItem.value
+  if (!item) return null
+  const isEquipment = item.kind === 'equipment'
+  const equipped = isEquipment && run.value.player.equipment?.[item.slot]?.id === item.id
+  const worn = isEquipment && !equipped ? equippedItemForComparison(item) : null
+  return {
+    ...inventorySlotView(item),
+    kind: item.kind,
+    slot: item.slot ?? '',
+    slotIcon: EQUIP_SLOTS.find((slot) => slot.id === item.slot)?.icon ?? '',
+    equipped,
+    rarityLabel: rarityLabel(item.rarity),
+    quality: itemQuality(item),
+    typeLabel: item.kind === 'spirit_stone' ? 'Pierre d’esprit' : '',
+    // les équipements montrent leurs stats en tuiles : pas de doublon en texte
+    description: isEquipment ? (item.description ?? '') : itemDescription(item),
+    affixes: itemAffixes(item),
+    stats: isEquipment
+      ? equipmentCompareRows(item).map((row) => ({
+          id: row.id,
+          label: row.label,
+          icon: STAT_ICONS[row.id],
+          tip: STAT_NAMES[row.id],
+          value: row.candidate,
+          delta: worn ? row.delta : 0,
+        }))
+      : [],
+    versus: worn
+      ? {
+          name: itemDisplayName(worn),
+          color: rarityColor(worn.rarity),
+          deltas: bonusCompareRows(item)
+            .filter((row) => row.delta !== 0)
+            .map((row) => ({ id: row.id, label: row.label, text: row.deltaText, delta: row.delta })),
+        }
+      : null,
+    sellPrice: itemSellPrice(item),
+    canUse: item.kind === 'consumable' && canUseConsumable(item),
+    useReason: item.kind === 'consumable' ? consumableDisableReason(item) : '',
+  }
+})
+
+function selectInventoryItem(itemId) {
+  inventorySelectedId.value = itemId
+  markInventoryItemSeen(itemId)
+}
+
+// Garde toujours une case sélectionnée : après une vente, la suivante prend sa place.
+let inventorySelectedIndex = 0
+watch(
+  () => [
+    inventoryModalOpen.value,
+    inventoryActiveGroup.value?.id ?? '',
+    (inventoryActiveGroup.value?.items ?? []).map((item) => item.id).join('|'),
+  ],
+  ([open, groupId], previous = []) => {
+    if (!open) return
+    const items = inventoryActiveGroup.value?.items ?? []
+    const index = items.findIndex((item) => item.id === inventorySelectedId.value)
+    if (index >= 0) {
+      inventorySelectedIndex = index
+      return
+    }
+    const sameGroup = groupId === previous[1]
+    if (sameGroup && previous[0] && inventoryWornItem(inventorySelectedId.value)) return
+    const next = items[Math.min(sameGroup ? inventorySelectedIndex : 0, items.length - 1)] ?? null
+    inventorySelectedId.value = next?.id ?? null
+  },
+)
+
 const KEY_HINTS = [
   { key: 'E', icon: '/assets/Icons/use_action.svg', label: 'Interagir' },
   { key: 'I', icon: '/assets/Icons/backpack.png', label: 'Inventaire' },
@@ -6255,100 +6373,24 @@ onBeforeUnmount(() => {
 
       <div v-if="inventoryModalOpen && run" class="overlay-meta" @click="inventoryModalOpen = false">
         <article class="meta-modal inventory-modal" @click.stop>
-          <header class="inventory-modal-head">
-            <h2>
-              <img src="/assets/Icons/backpack.png" alt="" />
-              Inventaire
-            </h2>
-            <p class="inventory-count">{{ run.player.inventory.length }} objet(s)</p>
-            <button class="modal-x-btn" @click="inventoryModalOpen = false">✕</button>
-          </header>
-          <div v-if="inventoryGroups.length" class="inventory-groups">
-            <div class="inventory-tabs">
-              <button v-for="group in inventoryGroups" :key="`group-tab-${group.id}`" class="inventory-tab"
-                :class="{ active: inventoryActiveGroup?.id === group.id }" @click="selectInventoryTab(group.id)">
-                <img :src="group.icon" alt="" />
-                <span>{{ group.label }}</span>
-                <small>{{ group.items.length }}</small>
-                <span v-if="inventoryGroupHasNew(group.id)" class="new-dot"></span>
-              </button>
-            </div>
-            <section v-if="inventoryActiveGroup" :key="`group-${inventoryActiveGroup.id}`" class="inventory-group">
-              <div class="inventory-group-head">
-                <h3>
-                  <img :src="inventoryActiveGroup.icon" alt="" />
-                  {{ inventoryActiveGroup.label }}
-                  <small>({{ inventoryActiveGroup.items.length }})</small>
-                </h3>
-                <button class="secondary inventory-sell-all-btn"
-                  :disabled="!(inventoryActiveGroup?.items?.length ?? 0)"
-                  @click="sellAllFromActiveCategory">
-                  Tout vendre <img src="/assets/Icons/gold_coin.png" alt="" class="gold-btn-icon" />
-                </button>
-              </div>
-              <ul>
-                <li v-for="item in inventoryActiveGroup.items" :key="`modal-${inventoryActiveGroup.id}-${item.id}`"
-                :class="{ 'item-perfect': item.quality === 'perfect' }"
-                  @mouseenter="showInventoryItemTooltip(item, $event)" @mousemove="moveInventoryItemTooltip($event)"
-                  @focusin="showInventoryItemTooltip(item, $event)" @mouseleave="hideInventoryItemTooltip"
-                  @focusout="hideInventoryItemTooltip"
-                  @touchstart="handleInventoryItemTouch(item, $event)">
-                  <img :data-rarity="(item)?.rarity" class="item-icon" :src="itemIcon(item)" alt="item" />
-                  <div class="item-main">
-                    <div class="item-name-row">
-                      <strong :style="{ color: rarityColor(item.rarity) }">{{ itemDisplayName(item) }}</strong>
-                      <span v-if="itemIsNew(item.id)" class="new-badge">Nouveau</span>
-                    </div>
-                    <p :class="item.rarity">{{ rarityLabel(item.rarity) }}</p>
-                    <p v-if="itemQuality(item)" class="item-quality-row">
-                      <img :src="itemQuality(item).icon" alt="" class="item-quality-icon" />
-                      {{ itemQuality(item).label }}
-                    </p>
-
-                    <p class="inventory-type">{{ inventoryTypeLabel(item) }}</p>
-                    <p v-if="item.kind === 'consumable'" class="inventory-qty">Quantite: {{ item.quantity ?? 0 }}</p>
-                    <p v-if="itemDescription(item)">{{ itemDescription(item) }}</p>
-                    <p v-for="bonus in itemAffixes(item)" :key="bonus" class="item-affix">{{ bonus }}</p>
-                    <div class="row-actions">
-                      <button v-if="item.kind === 'equipment'" @click="equipAction(item.id)">Equiper</button>
-                      <button v-if="item.kind === 'consumable'" :disabled="!canUseConsumable(item)"
-                        v-tip="consumableDisableReason(item)" @click="consumeItem(item.id)">
-                        <img src="/assets/Icons/use_action.svg" alt="" class="use-btn-icon" />Utiliser
-                      </button>
-                      <button v-if="item.kind === 'equipment'" class="secondary" @click="recycleAction(item.id)">
-                        <img src="/assets/Icons/recycle.png" alt="" class="recycle-btn-icon" />
-                        Recycler
-                      </button>
-                      <button @click="sellAction(item.id)">
-                        Vendre {{ itemSellPrice(item) }} <img src="/assets/Icons/gold_coin.png" alt=""
-                          class="gold-btn-icon" />
-                      </button>
-                    </div>
-                  </div>
-                </li>
-              </ul>
-              <div v-if="inventoryTooltip.visible && hoveredInventoryItem?.kind === 'equipment'"
-                class="item-compare-tooltip floating" :style="inventoryTooltipStyle">
-                <p class="compare-title">Comparaison equipement</p>
-                <p class="compare-equipped-name">{{ equippedComparisonLabel(hoveredInventoryItem) }}</p>
-                <div class="compare-head">
-                  <span>Stat</span>
-                  <span>Objet</span>
-                  <span>Equipe</span>
-                  <span>Delta</span>
-                </div>
-                <div v-for="row in equipmentCompareRows(hoveredInventoryItem)"
-                  :key="`cmp-${hoveredInventoryItem.id}-${row.id}`" class="compare-row">
-                  <span>{{ row.label }}</span>
-                  <span>{{ row.candidate }}</span>
-                  <span>{{ row.equipped }}</span>
-                  <strong :class="statDeltaClass(row.delta)">{{ statDeltaLabel(row.delta) }}</strong>
-                </div>
-              </div>
-            </section>
-          </div>
-          <p v-else>Inventaire vide.</p>
-          <button class="secondary modal-close-btn" @click="inventoryModalOpen = false">Fermer</button>
+          <InventoryPanel
+            :groups="inventoryGroupViews"
+            :active-group-id="inventoryActiveGroup?.id ?? ''"
+            :equipped="inventoryEquippedView"
+            :selected-id="inventorySelectedId"
+            :detail="inventoryDetailView"
+            :total="run.player.inventory.length"
+            @tab="selectInventoryTab"
+            @select="selectInventoryItem"
+            @seen="markInventoryItemSeen"
+            @equip="equipAction"
+            @unequip="unequipAction"
+            @use="consumeItem"
+            @recycle="recycleAction"
+            @sell="sellAction"
+            @sell-all="sellAllFromActiveCategory"
+            @close="inventoryModalOpen = false"
+          />
         </article>
       </div>
 
@@ -7523,39 +7565,6 @@ button.danger {
 }
 
 
-@keyframes new-badge-blink {
-
-  0%,
-  100% {
-    opacity: 1;
-    transform: scale(1);
-    filter: brightness(1);
-  }
-
-  50% {
-    opacity: 0.4;
-    transform: scale(1.15);
-    filter: brightness(1.4);
-  }
-}
-
-.new-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 20px;
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 212, 143, 0.65);
-  background: linear-gradient(140deg, rgba(181, 58, 47, 0.96), rgba(138, 36, 30, 0.96));
-  color: #fff5dd;
-  font-size: 0.68rem;
-  font-weight: 700;
-  letter-spacing: 0.02em;
-  animation: new-badge-blink 1.2s ease-in-out infinite;
-}
-
 
 .quest-panel {
   position: fixed;
@@ -7954,19 +7963,6 @@ button.danger {
 
 .item-main p {
   margin: 2px 0;
-}
-
-.item-name-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.item-name-row .new-badge {
-  min-width: 0;
-  height: 16px;
-  padding: 0 6px;
-  font-size: 0.62rem;
 }
 
 .item-affix {
@@ -9569,9 +9565,14 @@ img[data-rarity="mythic"] {
   width: min(90vw, 620px);
 }
 
-.inventory-modal {
-  width: min(600px, calc(100vw - 32px));
-  max-height: 70vh;
+.meta-modal.inventory-modal {
+  box-sizing: border-box;
+  width: min(960px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+}
+
+.overlay-meta:has(> .inventory-modal) {
+  padding: 8px;
 }
 
 .inventory-modal-head {
@@ -9592,110 +9593,6 @@ img[data-rarity="mythic"] {
   width: 22px;
   height: 22px;
   image-rendering: pixelated;
-}
-
-.inventory-head-actions {
-  display: grid;
-  justify-items: end;
-  gap: 4px;
-}
-
-.inventory-head-actions p {
-  margin: 0;
-}
-
-.inventory-groups {
-  margin: 10px 0;
-  display: grid;
-  gap: 10px;
-}
-
-.inventory-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.inventory-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  position: relative;
-}
-
-.inventory-tab img {
-  width: 16px;
-  height: 16px;
-  image-rendering: pixelated;
-}
-
-.inventory-tab.active {
-  border-color: rgba(252, 220, 150, 0.85);
-  background: linear-gradient(136deg, rgba(93, 60, 38, 0.92), rgba(65, 45, 31, 0.9));
-}
-
-.new-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: #ff8f7a;
-  box-shadow: 0 0 8px rgba(255, 143, 122, 0.7);
-  animation: new-badge-blink 1.2s ease-in-out infinite;
-}
-
-.inventory-group-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 7px;
-}
-
-.inventory-group h3 {
-  margin: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.inventory-sell-all-btn {
-  font-size: 0.78rem;
-  padding: 4px 10px;
-  flex-shrink: 0;
-}
-
-.inventory-count {
-  margin: 0;
-  font-size: 0.82rem;
-  opacity: 0.7;
-  flex: 1;
-  text-align: right;
-}
-
-.inventory-group h3 img {
-  width: 18px;
-  height: 18px;
-  image-rendering: pixelated;
-}
-
-.inventory-group small {
-  font-size: 0.78rem;
-  color: #d5c7a6;
-}
-
-.inventory-type {
-  font-size: 0.75rem;
-  color: #ffffff;
-}
-
-.inventory-qty {
-  font-size: 0.74rem;
-  color: #cfe8ff;
-}
-
-.inventory-price {
-  font-size: 0.75rem;
-  color: #ffd08f;
 }
 
 /* ----- Butin récupéré: refonte ----- */
@@ -11047,14 +10944,6 @@ img[data-rarity="mythic"] {
     top: 64%;
     width: 52px;
     height: 52px;
-  }
-
-  .inventory-tabs {
-    display: flex;
-    flex-wrap: nowrap;
-    gap: 8px;
-    overflow-x: auto;
-    padding-bottom: 4px;
   }
 
 
