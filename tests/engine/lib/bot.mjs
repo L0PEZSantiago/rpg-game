@@ -199,6 +199,18 @@ export function createBot({ session: S, data, rng }) {
   /* ── PNJ ── */
   function npcStep(npc) {
     const out = [npc.role]
+    if (npc.role === 'gambler') {
+      // une partie de 21 : coups au hasard jusqu'au bout, ou une table quittée en cours de route
+      const stake = pick(S.call('twentyOneStakes', npc.id))
+      const started = stake ? S.call('startTwentyOne', npc.id, stake) : null
+      out.push(stake ?? null, started?.ok ?? null)
+      for (let guard = 0; guard < 30 && started?.ok && rng() > 0.05; guard += 1) {
+        const played = S.call('playTwentyOne', pick(['one', 'two', 'stand']))
+        if (!played?.ok || played.game.turn === 'over') break
+      }
+      out.push(S.call('leaveTwentyOne'))
+      return ['npc', out]
+    }
     const r = rng()
     if (r < 0.2) out.push(S.call('healAtNpc'))
     else if (r < 0.4) {

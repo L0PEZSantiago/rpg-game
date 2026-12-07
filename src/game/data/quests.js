@@ -67,11 +67,10 @@ export const QUESTS = [
     npcId: 'npc_cartographer_apprentice',
     mapId: 'obsidian_citadel',
     name: 'Le Sanctuaire Baigné de Lune',
-    description: 'Tomas rêve de voir de ses propres yeux le sanctuaire lunaire dont parle Iria. Trouve le sanctuaire caché et reviens lui en parler.',
+    description: 'Tomas rêve de voir de ses propres yeux le sanctuaire lunaire dont parle Iria. Un autel lunaire se cache dans les zones secrètes, jamais au même endroit : trouves-en un et reviens lui en parler.',
     objective: {
-      type: 'discover_secret_room',
-      mapId: 'lunar_shrine',
-      targetLabel: 'Sanctuaire lunaire découvert',
+      type: 'find_shrine',
+      targetLabel: 'Autel lunaire trouvé',
     },
     rewards: {
       gold: 180,

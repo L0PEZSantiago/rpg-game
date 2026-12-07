@@ -36,6 +36,9 @@ import {
   TRINKET_STAT_RANGES,
   EQUIPMENT_RARITY_DROP_WEIGHTS,
   TRAP_TYPES,
+  TRAP_TIMING,
+  GATE_TILE,
+  flamePhaseAt,
   CLASS_WEAPON_TYPES,
   DROPPABLE_WEAPON_TYPES,
   WEAPON_TYPES,
@@ -68,9 +71,22 @@ const CHEST_TYPE_WEIGHTS = [
 ]
 const SECRET_ROOM_IDS = ['secret_room_vault', 'secret_room_hollow', 'secret_room_sanctum']
 const SECRET_DUNGEON_IDS = ['library_underweb', 'ember_cache', 'lunar_shrine', 'forgotten_foundry', 'echoing_vault']
+/*
+ * L'autel lunaire n'a pas de place attitrée : il se cache dans les zones secrètes, au hasard. Chaque
+ * zone secrète sans autel rend la suivante plus prometteuse, pour qu'on finisse par en trouver un.
+ */
+const SHRINE_SPAWN_CHANCE = 0.4
+const SHRINE_SPAWN_CHANCE_STEP = 0.25
 const CHALLENGER_NPC_SPAWN_CHANCE = 0.42
 const WANDERING_MERCHANT_SPAWN_CHANCE = 0.15
 const RANDOM_TRAP_SPAWN_CHANCE = 0.4
+const FLAME_TRAP_SPAWN_CHANCE = 0.55
+const GATE_TRAP_SPAWN_CHANCE = 0.5
+/** Une herse ne se pose que là où elle gêne : le détour pour revenir en arrière fait au moins ce nombre de pas. */
+const GATE_MIN_DETOUR = 6
+const GAMBLER_NPC_SPAWN_CHANCE = 0.35
+const GAMBLER_NAMES = ['Maud aux Dés', 'Le Borgne Chanceux', 'Dame Fortune', 'Tricheur Repenti', 'Vieux Flambeur']
+const GAMBLER_DIALOGUE = 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?'
 const CHALLENGER_NAMES = ['Mercenaire Borgne', 'Duelliste des Ombres', 'Champion Errant', 'Vétéran des Ruines', 'Gladiateur Exilé']
 const WANDERING_MERCHANT_NAMES = ['Caravane Spectrale', 'Marchand Sans Visage', 'Trafiquant des Ombres', 'Colporteur Maudit']
 const SPIRIT_SOCKETER_NAMES = ['Sertisseur Errant', 'Artisan des Châsses', 'Ancienne des Pierres']
@@ -562,8 +578,33 @@ function passHand(run, combat) {
     startTurn(run, next)
     // tombé dès le début de son tour : la main est déjà repartie (voir advanceTurn), ou repart ici
     if (!run.combats.includes(combat) || combat.turnOf !== next) return
-    if (!partyOf(combat)[next]?.down) return
+    if (partyOf(combat)[next]?.down) continue
+    if (combat.playerAp > 0) return
+    // étourdi, endormi, tétanisé : sans point d'action il ne peut rien faire, son tour passe tout seul
+    skipHelplessTurn(run, combat, next)
   }
+}
+
+/**
+ * Le joueur `pid`, au premier plan, commence son tour sans aucun point d'action : rien ne lui est
+ * possible (attaquer, boire, fuir, tout coûte). Son tour se ferme aussitôt, au lieu de faire attendre
+ * le groupe jusqu'à la fin de son temps. Chacun le lit dans son journal et dans le fil du combat.
+ */
+function skipHelplessTurn(run, combat, pid) {
+  const name = playerOf(run, pid).name
+  for (const member of combat.participants) {
+    writeLog(run, member, member === pid ? 'Tu ne peux pas agir ce tour-ci : la main passe.' : `${name} ne peut pas agir : la main passe.`)
+  }
+  combat.feedSeq = (combat.feedSeq ?? 0) + 1
+  combat.feed = [
+    ...(combat.feed ?? []),
+    { seq: combat.feedSeq, kind: 'skip', side: 'tick', pid, foe: { id: combat.enemyRefId, name: combat.enemyName }, label: `${name} ne peut pas agir`, effects: [] },
+  ].slice(-COMBAT_FEED_LENGTH)
+  // un tour passé d'office ne donne pas de tour bonus
+  combat.bonusTurnUsed = true
+  closePlayerTurn(run, pid, combat)
+  partyOf(combat)[pid].ready = true
+  combat.playerAp = 0
 }
 
 /** Après un tour fini, un départ ou une chute : la main passe si celui qui l'avait ne joue plus. */
@@ -716,6 +757,39 @@ function chooseVictim(combat) {
   if (standing.length <= 1) return standing[0] ?? null
   const ranked = [...standing].sort((a, b) => party[b].threat - party[a].threat)
   return chance(0.7) ? ranked[0] : randomChoice(standing)
+}
+
+/**
+ * À plusieurs, un monstre ne garde pas toujours la même victime pendant tout son tour : après une
+ * action, s'il lui reste de quoi agir, il se tourne parfois vers un autre joueur debout (trois points
+ * d'action sur l'un, les trois autres sur un allié). C'est la chance que cela arrive, à chaque action.
+ */
+export const ENEMY_RETARGET_CHANCE = 0.35
+
+/** Un autre joueur debout que `pid` : le plus menaçant d'entre eux le plus souvent ; null s'il n'y en a pas. */
+function otherVictim(combat, pid) {
+  const party = partyOf(combat)
+  const others = standingMembers(combat).filter((id) => id !== pid)
+  if (others.length <= 1) return others[0] ?? null
+  const ranked = [...others].sort((a, b) => party[b].threat - party[a].threat)
+  return chance(0.7) ? ranked[0] : randomChoice(others)
+}
+
+/**
+ * Entre deux actions de l'ennemi au premier plan : il garde sa victime `pid`, ou se tourne vers un
+ * autre joueur (qui passe alors au premier plan). Renvoie la victime de son action suivante.
+ * Une attaque en cours de charge reste pour le tour suivant : elle ne fait pas changer de cible.
+ */
+function retargetEnemy(run, pid, combat) {
+  if (!isGroupCombat(combat) || combat.enemyCharge || !chance(ENEMY_RETARGET_CHANCE)) return pid
+  const next = otherVictim(combat, pid)
+  if (!next) return pid
+  bringMemberForward(combat, next)
+  const name = run.players[next]?.name ?? 'un allié'
+  for (const member of combat.participants) {
+    writeLog(run, member, member === next ? `${combat.enemyName} se tourne vers toi !` : `${combat.enemyName} se tourne vers ${name}.`)
+  }
+  return next
 }
 
 /** La phase des ennemis d'un combat de groupe : chacun agit à son tour contre la victime qu'il choisit. */
@@ -1197,6 +1271,113 @@ function placeTrapGroups(map, tiles, trapDefs, pool, blockedSet, startCell) {
   return traps
 }
 
+/** Le sens du couloir dont `(x, y)` est une case : du sol devant et derrière, un mur de chaque côté. */
+function corridorAxis(map, tiles, x, y) {
+  const open = (dx, dy) => mapIsWalkable(map, x + dx, y + dy, tiles)
+  if (open(1, 0) && open(-1, 0) && !open(0, 1) && !open(0, -1)) return { dx: 1, dy: 0 }
+  if (open(0, 1) && open(0, -1) && !open(1, 0) && !open(-1, 0)) return { dx: 0, dy: 1 }
+  return null
+}
+
+/**
+ * Deux ou trois jets de flammes à la file. De préférence dans un couloir : on ne peut pas les
+ * contourner, il faut passer entre deux jets. Ils s'allument l'un après l'autre, comme une vague.
+ */
+function placeFlameJets(map, tiles, pool, blockedSet, startCell) {
+  const free = (x, y) => mapIsWalkable(map, x, y, tiles) && !blockedSet.has(toKey(x, y))
+  const wanted = randomInt(2, 3)
+  const origins = shuffled(
+    pool.filter((cell) => free(cell.x, cell.y) && manhattanDistance(cell, startCell) >= 3 && corridorAxis(map, tiles, cell.x, cell.y)),
+  )
+  let cells = null
+  for (const origin of origins.slice(0, 16)) {
+    const axis = corridorAxis(map, tiles, origin.x, origin.y)
+    const line = [origin]
+    for (const sign of [1, -1]) {
+      for (let step = 1; line.length < wanted; step += 1) {
+        const x = origin.x + axis.dx * step * sign
+        const y = origin.y + axis.dy * step * sign
+        if (!free(x, y) || !corridorAxis(map, tiles, x, y)) break
+        line.push({ x, y })
+      }
+    }
+    if (!cells || line.length > cells.length) cells = line
+    if (cells.length >= wanted) break
+  }
+  if (cells) {
+    for (const cell of cells) blockedSet.add(toKey(cell.x, cell.y))
+  } else {
+    // pas de couloir sur cette carte : une rangée en terrain ouvert, comme les chausse-trapes
+    cells = placeTrapCluster(map, tiles, { id: 'flame', type: 'flame', count: wanted }, pool, blockedSet, startCell)
+  }
+  cells = [...cells].sort((a, b) => a.x - b.x || a.y - b.y)
+  const id = uid('trap_flame')
+  const base = randomInt(0, TRAP_TIMING.flameCycle - 1)
+  return cells.map((cell, index) => ({
+    id: `${id}_${index}`,
+    type: 'flame',
+    x: cell.x,
+    y: cell.y,
+    triggered: false,
+    // décalage dans le cycle : les bouches voisines crachent l'une après l'autre
+    offset: base + index * TRAP_TIMING.flameStagger,
+    phase: 'idle',
+  }))
+}
+
+/** Nombre de pas depuis `from` jusqu'à chaque case, la case `closed` étant murée. */
+function stepsAvoiding(map, tiles, from, closed) {
+  const steps = new Map([[toKey(from.x, from.y), 0]])
+  const queue = [from]
+  for (let head = 0; head < queue.length; head += 1) {
+    const cell = queue[head]
+    const next = steps.get(toKey(cell.x, cell.y)) + 1
+    for (const [nx, ny] of mapNeighbors(cell.x, cell.y)) {
+      const key = toKey(nx, ny)
+      if (steps.has(key) || key === closed || !mapIsWalkable(map, nx, ny, tiles)) continue
+      steps.set(key, next)
+      queue.push({ x: nx, y: ny })
+    }
+  }
+  return steps
+}
+
+/**
+ * Une herse : dans un couloir, une dalle (`x`, `y`) et, juste avant elle en venant du départ, la
+ * case où le mur s'abat (`gate`). Elle n'est posée que là où elle force vraiment à avancer : le mur
+ * coupe la carte en deux, ou impose un long détour pour revenir sur ses pas. Null si aucun couloir
+ * ne s'y prête.
+ */
+function placeGateTrap(map, tiles, blockedSet, startCell) {
+  const free = (x, y) => mapIsWalkable(map, x, y, tiles) && !blockedSet.has(toKey(x, y))
+  const fromStart = stepsAvoiding(map, tiles, startCell, null)
+  const spots = []
+  for (const [key, steps] of fromStart) {
+    const [x, y] = key.split(',').map(Number)
+    const axis = steps >= 3 && free(x, y) ? corridorAxis(map, tiles, x, y) : null
+    if (!axis) continue
+    // la dalle : la voisine du couloir qui s'éloigne du départ
+    const plate = [1, -1]
+      .map((sign) => ({ x: x + axis.dx * sign, y: y + axis.dy * sign }))
+      .find((cell) => fromStart.get(toKey(cell.x, cell.y)) === steps + 1 && free(cell.x, cell.y))
+    if (!plate) continue
+    const walled = stepsAvoiding(map, tiles, startCell, key)
+    const back = walled.get(toKey(plate.x, plate.y))
+    if (back === undefined) {
+      // le mur coupe la carte : il faut de la place des deux côtés
+      const beyond = fromStart.size - 1 - walled.size
+      if (beyond >= 6 && walled.size >= 6) spots.push({ gate: { x, y }, plate, worth: 100 + Math.min(beyond, walled.size) })
+    } else if (back - (steps + 1) >= GATE_MIN_DETOUR) {
+      spots.push({ gate: { x, y }, plate, worth: back - (steps + 1) })
+    }
+  }
+  if (!spots.length) return null
+  const spot = randomChoice(spots.sort((a, b) => b.worth - a.worth).slice(0, 4))
+  blockedSet.add(toKey(spot.gate.x, spot.gate.y))
+  blockedSet.add(toKey(spot.plate.x, spot.plate.y))
+  return { id: uid('trap_gate'), type: 'gate', x: spot.plate.x, y: spot.plate.y, gate: spot.gate, triggered: false, closed: false }
+}
+
 function defaultBackPortalForMap(mapId, map) {
   const index = MAP_ORDER.indexOf(mapId)
   if (index <= 0 || !map || mapId === TUTORIAL_MAP_ID) {
@@ -1292,7 +1473,34 @@ function rollAuxiliaryNpcSpawns(map, mapId, pool, blocked, start, npcs, counters
   }
 }
 
-function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }) {
+/**
+ * L'autel lunaire : dans une zone secrète, au hasard, tant qu'un personnage de la campagne n'a pas
+ * encore reçu sa bénédiction (`wanted`). Une zone secrète sans autel augmente la chance de la suivante.
+ */
+function rollShrineSpawn(map, pool, blocked, start, npcs, counters, wanted) {
+  if (!map.isSecret || !wanted || npcs.some((npc) => npc.role === 'shrine')) {
+    return
+  }
+  const missed = counters.sinceShrine ?? 0
+  const cell = chance(Math.min(1, SHRINE_SPAWN_CHANCE + SHRINE_SPAWN_CHANCE_STEP * missed)) ? takeCellFromPool(pool, blocked, start, 3) : null
+  if (!cell) {
+    counters.sinceShrine = missed + 1
+    return
+  }
+  blocked.add(toKey(cell.x, cell.y))
+  counters.sinceShrine = 0
+  npcs.push({
+    id: uid('lunar_altar'),
+    name: 'Autel Lunaire',
+    role: 'shrine',
+    portrait: '/assets/Icons/lunar_altar.svg',
+    dialogue: 'Un autel de pierre baigné d\'une lumière argentée. Il semble attendre une présence.',
+    x: cell.x,
+    y: cell.y,
+  })
+}
+
+function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }, { shrineWanted = true } = {}) {
   const map = currentMapById(mapId)
   const layoutVariant = map.noVariants ? 'none' : (randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none')
   const tiles = transformTiles(map.tiles, layoutVariant, map.width, map.height)
@@ -1393,6 +1601,10 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     effectiveTrapDefs.push({ id: uid('trap_spike'), type: 'spike', fixed: false })
   }
   const traps = placeTrapGroups(map, tiles, effectiveTrapDefs, pool, blocked, start)
+  const livingTraps = !map.isSecret && !map.isSecretRoom && mapId !== TUTORIAL_MAP_ID
+  if (livingTraps && chance(FLAME_TRAP_SPAWN_CHANCE)) {
+    traps.push(...placeFlameJets(map, tiles, pool, blocked, start))
+  }
 
   const enemySpawns = [
     ...(map.enemies ?? []),
@@ -1418,6 +1630,12 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     bossDefeatedInitial = true
   }
 
+  // Une herse, là où un couloir s'y prête : après les monstres, pour ne pas en poser un dessus.
+  if (livingTraps && chance(GATE_TRAP_SPAWN_CHANCE)) {
+    const gate = placeGateTrap(map, tiles, blocked, start)
+    if (gate) traps.push(gate)
+  }
+
   // Spawn aléatoire : PNJ Défi + Marchand itinérant (hors maps secrètes et hors tutoriel)
   if (!map.isSecret && !map.isSecretRoom && mapId !== TUTORIAL_MAP_ID) {
     if (chance(CHALLENGER_NPC_SPAWN_CHANCE)) {
@@ -1431,6 +1649,21 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
           portrait: randomChoice([KNIGHT_ASSET, ROGUE_ASSET]),
           dialogue: 'Je défie tout aventurier qui croise mon chemin. As-tu le cran ?',
           completedBy: [],
+          x: cell.x,
+          y: cell.y,
+        })
+      }
+    }
+    if (!npcs.some((npc) => npc.role === 'gambler') && chance(GAMBLER_NPC_SPAWN_CHANCE)) {
+      const cell = takeCellFromPool(pool, blocked, start, 2)
+      if (cell) {
+        blocked.add(toKey(cell.x, cell.y))
+        npcs.push({
+          id: uid('gambler'),
+          name: randomChoice(GAMBLER_NAMES),
+          role: 'gambler',
+          portrait: ROGUE_ASSET,
+          dialogue: GAMBLER_DIALOGUE,
           x: cell.x,
           y: cell.y,
         })
@@ -1455,6 +1688,11 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   }
 
   rollAuxiliaryNpcSpawns(map, mapId, pool, blocked, start, npcs, spawnCounters)
+  for (const npc of npcs) {
+    // ce qu'un joueur de dés peut perdre : plus la carte est avancée, plus sa bourse est garnie
+    if (npc.role === 'gambler') npc.purse ??= 90 + Math.round(levelRangeMid(map) * 20) + randomInt(0, 60)
+  }
+  rollShrineSpawn(map, pool, blocked, start, npcs, spawnCounters, shrineWanted)
 
   const levers = Object.fromEntries((map.levers ?? []).map((l) => [l.id, false]))
 
@@ -1698,6 +1936,8 @@ function createCharacter(id, { name, classId }, difficulty) {
     discoveredSecretRooms: [],
     shrineBlessing: {},
     lunarBlessingReceived: false,
+    // a-t-il déjà trouvé un autel lunaire (la quête de Tomas)
+    shrineFound: false,
     // Où il se trouve et ce que son joueur voit : propre à chaque personnage.
     mapId: null,
     mapIndex: 0,
@@ -1727,7 +1967,7 @@ function createCharacter(id, { name, classId }, difficulty) {
  */
 const SHEET_FIELDS = [
   'name', 'classId', 'level', 'xp', 'gold', 'passivePoints', 'unlockedPassives', 'passiveResetsUsed',
-  'inventory', 'equipment', 'materials', 'deaths', 'quests', 'shrineBlessing', 'lunarBlessingReceived',
+  'inventory', 'equipment', 'materials', 'deaths', 'quests', 'shrineBlessing', 'lunarBlessingReceived', 'shrineFound',
 ]
 const SHEET_LIMITS = { items: 400, level: 99, gold: 9999999, points: 300, list: 500 }
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -1843,6 +2083,7 @@ function applySheet(character, sheet) {
     }
   }
   character.lunarBlessingReceived = sheet.lunarBlessingReceived === true
+  character.shrineFound = sheet.shrineFound === true || character.lunarBlessingReceived
   ensurePlayerState(character)
 }
 
@@ -1997,6 +2238,31 @@ function freeCellNear(run, mapId, origin) {
  * startCellFor) : chacun explore de son côté avant de se retrouver. Seul un joueur à terre est posé
  * tout près du meneur, pour pouvoir être relevé. Faux si la carte du meneur est inconnue.
  */
+/**
+ * `me` arrive dans une zone cachée : elle est notée parmi ses découvertes, par tous les chemins
+ * (portail, détour par le campement, arrivée auprès d'un allié). S'il s'y cache un autel lunaire, il
+ * le sent en entrant : c'est ce que demande la quête de Tomas.
+ */
+function noteHiddenArrival(run, me, map) {
+  if (!map?.isSecret && !map?.isSecretRoom) {
+    return
+  }
+  me.discoveredSecretRooms ??= []
+  for (const discoveredId of [map.id, map.originTemplateId].filter(Boolean)) {
+    if (!me.discoveredSecretRooms.includes(discoveredId)) {
+      me.discoveredSecretRooms.push(discoveredId)
+    }
+  }
+  const shrine = (run.world.maps?.[map.id]?.npcs ?? []).some((npc) => npc.role === 'shrine')
+  if (shrine && !me.shrineFound) {
+    me.shrineFound = true
+    const line = 'Une lueur argentée filtre entre les pierres : un autel lunaire se cache ici.'
+    // un nouveau venu n'est pas encore inscrit dans la campagne : la ligne va droit dans son journal
+    if (run.players?.[me.id] === me) appendLog(run, me.id, line)
+    else (me.eventLog ??= []).unshift(`[${timestamp()}] ${line}`)
+  }
+}
+
 function bringToMapOf(run, me, leader) {
   const mapId = leader.mapId
   const map = mapOf(run, mapId)
@@ -2009,17 +2275,10 @@ function bringToMapOf(run, me, leader) {
   me.mapIndex = leader.mapIndex ?? me.mapIndex ?? 0
   // dans une zone secrète, le portail de retour ramène là d'où vient le meneur
   me.returnMapId = hidden ? (leader.returnMapId ?? null) : null
-  if (hidden) {
-    me.discoveredSecretRooms ??= []
-    for (const discoveredId of [map.id, map.originTemplateId].filter(Boolean)) {
-      if (!me.discoveredSecretRooms.includes(discoveredId)) {
-        me.discoveredSecretRooms.push(discoveredId)
-      }
-    }
-  }
   me.hubReturnMapId = null
   me.phase = 'exploring'
   me.position = me.dead ? freeCellNear(run, mapId, leader.position ?? mapState.start) : startCellFor(run, mapId, me)
+  noteHiddenArrival(run, me, map)
   return true
 }
 
@@ -2126,7 +2385,9 @@ function ensureMapState(run, mapId) {
   run.world.maps ??= {}
   if (!run.world.maps[mapId]) {
     run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
-    run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters)
+    // un autel n'a de raison d'être que si quelqu'un peut encore y recevoir sa bénédiction
+    const shrineWanted = Object.values(run.players ?? {}).some((player) => !player.lunarBlessingReceived)
+    run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters, { shrineWanted })
     if (isGroupCampaign(run)) {
       widenMapState(run, mapId)
     }
@@ -2164,6 +2425,8 @@ function ensurePlayerState(player) {
   player.discoveredSecretRooms ??= []
   player.shrineBlessing ??= {}
   player.lunarBlessingReceived ??= false
+  // Avant, l'autel se tenait toujours dans le Sanctuaire Lunaire : y être entré, c'était l'avoir trouvé.
+  player.shrineFound ??= Boolean(player.lunarBlessingReceived || player.discoveredSecretRooms.includes('lunar_shrine'))
   // Migration : les objets créés avant l'introduction du système de qualité n'ont pas
   // de champ `quality` — on leur attribue "bonne facture" par défaut (ni le pire, ni
   // le meilleur), sans retoucher leurs stats déjà attribuées.
@@ -3023,6 +3286,9 @@ export function isCellFreeForEnemy(run, mapId, x, y, excludeEnemyId = null) {
   if (hasNpc) {
     return false
   }
+  if (gateHoldsCell(mapState, x, y)) {
+    return false
+  }
   const other = mapState.enemies.find(
     (e) => e.alive && e.x === x && e.y === y && (excludeEnemyId == null || e.id !== excludeEnemyId),
   )
@@ -3099,7 +3365,79 @@ function trapAtPosition(run, x, y, mapId) {
   return ensureMapState(run, mapId).traps?.find((trap) => !trap.triggered && trap.x === x && trap.y === y) ?? null
 }
 
-function triggerTrap(run, pid, trap) {
+/** Vrai si la case appartient à une herse (sa dalle ou son mur) : monstres et marchands n'y stationnent pas. */
+function gateHoldsCell(mapState, x, y) {
+  return (mapState.traps ?? []).some(
+    (trap) => trap.type === 'gate' && ((trap.x === x && trap.y === y) || (trap.gate?.x === x && trap.gate?.y === y)),
+  )
+}
+
+/** Le joueur `pid` est pris dans un jet de flammes : il y laisse des points de vie, jamais le dernier. */
+function flameBurn(run, pid, trap) {
+  const me = playerOf(run, pid)
+  const def = TRAP_TYPES.flame
+  const before = me.hp
+  me.hp = Math.max(1, me.hp - Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent)))
+  const hpLost = before - me.hp
+  appendLog(run, pid, `${def.label} ! ${def.triggerText} (−${hpLost} PV)`)
+  return { type: 'flame', label: def.label, icon: def.icon, hpLost, x: trap.x, y: trap.y }
+}
+
+/**
+ * `pid` pose le pied sur la dalle d'une herse en venant de `from`. S'il arrive par le passage, le
+ * mur s'abat sur la case qu'il vient de quitter — sauf si quelqu'un s'y tient encore : il attendra.
+ */
+function dropGate(run, pid, trap, from) {
+  const me = playerOf(run, pid)
+  const gate = trap.gate
+  if (trap.closed || !gate || !from || from.x !== gate.x || from.y !== gate.y) {
+    return null
+  }
+  const mapState = ensureMapState(run, me.mapId)
+  const here = (entry) => entry.x === gate.x && entry.y === gate.y
+  const occupied =
+    playerList(run).some((player) => player.mapId === me.mapId && player.phase !== 'hub' && !player.away && player.position && here(player.position)) ||
+    mapState.enemies.some((enemy) => enemy.alive && here(enemy)) ||
+    (mapState.npcs ?? []).some(here)
+  const row = mapState.tiles[gate.y]
+  if (occupied || row?.[gate.x] !== '.') {
+    return null
+  }
+  mapState.tiles[gate.y] = row.substring(0, gate.x) + GATE_TILE + row.substring(gate.x + 1)
+  trap.closed = true
+  trap.triggered = true
+  delete trap.opening
+  const mapClock = mapClockOf(run, me.mapId)
+  mapClock.gates ??= {}
+  mapClock.gates[trap.id] = clockOf(run).t + TRAP_TIMING.gateClosed
+  const def = TRAP_TYPES.gate
+  appendLog(run, pid, `${def.label} ! ${def.triggerText}`)
+  tellOthersHere(run, pid, `Un mur de pierre s’abat derrière ${me.name}.`)
+  return { type: 'gate', label: def.label, icon: def.icon, hpLost: 0, x: gate.x, y: gate.y }
+}
+
+/** Le mur d'une herse se relève : le passage est de nouveau libre, et le piège ne resservira pas. */
+function raiseGate(run, mapId, mapState, trap) {
+  const { x, y } = trap.gate
+  const row = mapState.tiles[y]
+  if (row?.[x] === GATE_TILE) {
+    mapState.tiles[y] = row.substring(0, x) + '.' + row.substring(x + 1)
+  }
+  trap.closed = false
+  delete trap.opening
+  for (const player of playersOnMap(run, mapId)) {
+    writeLog(run, player.id, 'Le mur de pierre se relève : le passage est libre.')
+  }
+}
+
+/** Ce qui arrive à `pid` en posant le pied sur le piège `trap` (il venait de la case `from`), ou null. */
+function triggerTrap(run, pid, trap, from = null) {
+  if (trap.type === 'flame') {
+    return flamePhaseAt(trap, clockOf(run).t) === 'fire' ? flameBurn(run, pid, trap) : null
+  }
+  if (trap.type === 'gate') {
+    return dropGate(run, pid, trap, from)
+  }
   const me = playerOf(run, pid)
   trap.triggered = true
   const def = TRAP_TYPES[trap.type] ?? TRAP_TYPES.spike
@@ -3359,6 +3697,10 @@ export function questProgress(run, pid, questId) {
     case 'discover_secret_room': {
       const found = me.discoveredSecretRooms.includes(objective.mapId)
       return { current: found ? 1 : 0, target: 1 }
+    }
+    case 'find_shrine': {
+      // un autel lunaire trouvé (ou sa bénédiction déjà reçue), où qu'il se soit caché
+      return { current: me.shrineFound || me.lunarBlessingReceived ? 1 : 0, target: 1 }
     }
     case 'defeat_boss': {
       const defeated = (me.quests.killCounts[objective.templateId] ?? 0) > 0
@@ -4105,21 +4447,21 @@ function endgameEnemyScale(level) {
 export const ENEMY_TUNING = {
   basic: {
     normal: {
-      hp: [1, 1.33, 1.65, 2.56, 3.16, 3.68, 3.91, 3.35, 3.28, 3.22, 3.21, 3.2, 3.54, 2.06, 1.81, 1.84, 1.65, 1.44],
-      attack: [1, 1.1, 0.87, 0.93, 0.97, 0.98, 1.16, 0.96, 1.05, 1, 1.08, 1.19, 1.23, 0.61, 0.46, 0.52, 0.44, 0.46],
+      hp: [1, 1.41, 1.67, 2.44, 2.87, 3.4, 3.72, 3.13, 3.13, 2.98, 2.99, 3.01, 3.35, 1.94, 1.67, 1.72, 1.48, 1.36],
+      attack: [1, 1.11, 0.81, 0.93, 0.96, 0.96, 1.17, 1.01, 1.08, 1, 1.08, 1.17, 1.25, 0.63, 0.48, 0.57, 0.46, 0.5],
     },
     hard: {
-      hp: [1, 1.3, 1.41, 2.22, 2.66, 2.84, 3.1, 2.65, 2.51, 2.5, 2.44, 2.5, 2.64, 1.54, 1.35, 1.37, 1.23, 1.08],
-      attack: [1, 1.06, 0.77, 0.81, 0.88, 1.04, 0.98, 1.08, 0.87, 0.96, 0.99, 1.05, 1.19, 0.46, 0.41, 0.46, 0.37, 0.38],
+      hp: [1, 1.24, 1.42, 1.98, 2.63, 2.75, 2.97, 2.5, 2.42, 2.36, 2.27, 2.33, 2.5, 1.45, 1.25, 1.29, 1.11, 1.02],
+      attack: [1, 1.03, 0.75, 0.82, 0.88, 1.03, 0.96, 1.1, 0.87, 0.93, 1.01, 1.06, 1.25, 0.49, 0.45, 0.49, 0.41, 0.44],
     },
     hardcore: {
-      hp: [1, 1.2, 1.25, 1.89, 2.16, 2.36, 2.49, 2.13, 2, 1.99, 1.99, 2.03, 2.16, 1.26, 1.11, 1.13, 1.02, 0.94],
-      attack: [1, 0.85, 0.66, 0.65, 0.63, 0.69, 0.72, 0.67, 0.67, 0.6, 0.62, 0.67, 0.66, 0.29, 0.23, 0.21, 0.23, 0.17],
+      hp: [1, 1.19, 1.26, 1.69, 2.13, 2.33, 2.47, 2.08, 1.99, 1.89, 1.89, 2, 2.11, 1.22, 1.06, 1.09, 0.94, 0.87],
+      attack: [1, 0.81, 0.66, 0.66, 0.65, 0.72, 0.74, 0.65, 0.69, 0.62, 0.68, 0.74, 0.69, 0.34, 0.28, 0.24, 0.26, 0.2],
     },
   },
   boss: {
-    hp: [1, 1, 1, 1.06, 1.44, 1.52, 1.79, 1.56, 1.29, 1.1, 1.03, 1, 1, 1, 1, 1, 1, 1],
-    attack: [1, 1, 1, 0.95, 0.71, 0.68, 0.58, 0.66, 0.79, 0.91, 0.98, 1, 1, 1, 1, 1, 1, 1],
+    hp: [1, 1, 1, 1.01, 1.31, 1.4, 1.7, 1.46, 1.23, 1.02, 1, 1, 1, 1, 1, 1, 1, 1],
+    attack: [1, 1, 1, 1, 0.77, 0.73, 0.6, 0.7, 0.82, 0.98, 1, 1, 1, 1, 1, 1, 1, 1],
   },
 }
 
@@ -4527,13 +4869,6 @@ function transitionToMap(run, pid, targetMapId) {
   if (nextIsHidden && !leavingIsHidden) {
     me.returnMapId = leavingMap.id
   }
-  if (nextIsHidden) {
-    for (const discoveredId of [nextMap.id, nextMap.originTemplateId].filter(Boolean)) {
-      if (!me.discoveredSecretRooms.includes(discoveredId)) {
-        me.discoveredSecretRooms.push(discoveredId)
-      }
-    }
-  }
   if (!nextIsHidden && targetMapId === 'return') {
     me.returnMapId = null
   }
@@ -4547,6 +4882,7 @@ function transitionToMap(run, pid, targetMapId) {
   noteArrival(run, nextMapId)
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Transition vers ${nextMap.name}.`)
+  noteHiddenArrival(run, me, nextMap)
   return { ok: true, mapId: nextMapId }
 }
 
@@ -4644,7 +4980,7 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
 
   const trap = trapAtPosition(run, nx, ny, map.id)
-  const trapEvent = trap ? triggerTrap(run, pid, trap) : null
+  const trapEvent = trap ? triggerTrap(run, pid, trap, { x: px, y: py }) : null
 
   const enemy = enemyAtPosition(run, nx, ny, map.id)
   if (enemy) {
@@ -6329,8 +6665,12 @@ export function runEnemyTurn(run, pid) {
   }
 }
 
-/** L'ennemi au premier plan agit contre le joueur `pid` (au premier plan lui aussi). */
-function enemyActs(run, pid, battle) {
+/**
+ * L'ennemi au premier plan agit contre le joueur `victim` (au premier plan lui aussi). À plusieurs,
+ * il peut changer de victime entre deux actions (voir retargetEnemy), y compris quand la sienne tombe.
+ */
+function enemyActs(run, victim, battle) {
+  let pid = victim
   const bossTemplate = currentEnemyTemplate(run, pid)
   if (battle.enemyCharge && battle.enemyAp <= 0) {
     battle.enemyCharge = null
@@ -6338,8 +6678,16 @@ function enemyActs(run, pid, battle) {
   }
 
   let safety = 10
-  while (combatOf(run, pid)?.actor === 'enemy' && !isDownInCombat(run, pid) && safety > 0) {
+  let acted = false
+  while (combatOf(run, pid)?.actor === 'enemy' && safety > 0) {
     safety -= 1
+    if (acted) {
+      // il lui reste de quoi agir : parfois, il s'en prend à quelqu'un d'autre
+      pid = retargetEnemy(run, pid, battle)
+    }
+    if (isDownInCombat(run, pid)) {
+      break
+    }
     const action = bossTemplate?.pattern ? patternEnemyAction(run, pid, bossTemplate) : { skill: bestEnemySkill(run, pid) }
     const skill = action.skill
     if (skill?.telegraph && !action.charged) {
@@ -6356,6 +6704,7 @@ function enemyActs(run, pid, battle) {
       if (battle.enemyAp <= 1) {
         break
       }
+      acted = true
       continue
     }
 
@@ -6367,6 +6716,7 @@ function enemyActs(run, pid, battle) {
       if (battle.enemyAp <= 1) {
         break
       }
+      acted = true
       continue
     }
 
@@ -7118,6 +7468,7 @@ export function stepWanderingNpcs(run, mapId) {
       if (mapState.enemies.some((e) => e.alive && e.x === nx && e.y === ny)) continue
       if (mapState.npcs.some((n) => n.id !== npc.id && n.x === nx && n.y === ny)) continue
       if (mapState.chests.some((c) => !c.opened && c.x === nx && c.y === ny)) continue
+      if (gateHoldsCell(mapState, nx, ny)) continue
       npc.x = nx
       npc.y = ny
       break
@@ -7173,6 +7524,8 @@ function mapClockOf(run, mapId) {
     steps: [],
     // marchand ambulant sur le départ : { npcId, leavesAt }
     merchant: null,
+    // murs de herse abattus : identifiant du piège → heure à laquelle il se relève
+    gates: {},
   }
   return clock.maps[mapId]
 }
@@ -7290,7 +7643,10 @@ function tickMap(run, mapId, events) {
     }
   }
 
-  // 4. Un ennemi libre se déplace, s'il y a quelqu'un en train d'explorer la carte.
+  // 4. Les pièges qui vivent : jets de flammes, murs de herse.
+  tickTraps(run, mapId, mapState, mapClock, now, events)
+
+  // 5. Un ennemi libre se déplace, s'il y a quelqu'un en train d'explorer la carte.
   if (now >= mapClock.enemyMoveAt) {
     mapClock.enemyMoveAt = now + WORLD_TIMING.enemyMoveEvery
     const free = mapState.enemies.filter((enemy) => enemy.alive && !enemyInCombat(run, mapId, enemy.id))
@@ -7310,6 +7666,38 @@ function tickMap(run, mapId, events) {
           to: { x: choice.nx, y: choice.ny },
           duration: WORLD_TIMING.enemyStep,
         })
+      }
+    }
+  }
+}
+
+/**
+ * Les pièges qui vivent. Un jet de flammes suit son cycle (`trap.phase`, que l'écran lit) et brûle
+ * ceux qui se tiennent dessus à l'instant où il s'allume. Un mur de herse abattu se relève au bout
+ * de son temps ; l'horloge ne survit pas à un chargement, il repart alors pour un tour entier.
+ */
+function tickTraps(run, mapId, mapState, mapClock, now, events) {
+  for (const trap of mapState.traps ?? []) {
+    if (trap.type === 'flame') {
+      const phase = flamePhaseAt(trap, now)
+      if (trap.phase === phase) continue
+      trap.phase = phase
+      if (phase !== 'fire') continue
+      for (const player of playersOnMap(run, mapId)) {
+        // en plein combat, on a d'autres soucis : le jet épargne ceux qui se battent
+        if (player.position.x !== trap.x || player.position.y !== trap.y || combatOf(run, player.id)) continue
+        events.push({ type: 'trapHit', mapId, pid: player.id, trap: flameBurn(run, player.id, trap) })
+      }
+    } else if (trap.type === 'gate' && trap.closed) {
+      mapClock.gates ??= {}
+      const opensAt = (mapClock.gates[trap.id] ??= now + TRAP_TIMING.gateClosed)
+      if (now >= opensAt) {
+        delete mapClock.gates[trap.id]
+        raiseGate(run, mapId, mapState, trap)
+        events.push({ type: 'gateOpened', mapId, trapId: trap.id, x: trap.gate.x, y: trap.gate.y })
+      } else if (!trap.opening && now >= opensAt - TRAP_TIMING.gateWarning) {
+        // il tremble avant de se relever : l'écran le montre
+        trap.opening = true
       }
     }
   }
@@ -7377,6 +7765,8 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'combatStarted', mapId, pid, combatId, enemyId }     un ennemi arrivé près d'un joueur l'engage
  *   { type: 'enemyTurn', mapId, pid, combatId, over }            l'ennemi a joué son tour ; `over` si le combat est fini
  *   { type: 'merchantLeft', mapId, npcId, npcName }              un marchand ambulant est reparti
+ *   { type: 'trapHit', mapId, pid, trap: { type, label, hpLost, x, y } }   un jet de flammes a brûlé un joueur
+ *   { type: 'gateOpened', mapId, trapId, x, y }                  le mur d'une herse s'est relevé
  * Seules les cartes où se trouve au moins un personnage présent sont simulées.
  */
 export function tickWorld(run, elapsedMs) {
@@ -7463,6 +7853,211 @@ export function performChallengeRoll(run, pid, npcId) {
     appendLog(run, pid, `Défi perdu. (${playerRoll} vs ${npcRoll}): −${penalty} or.`)
   }
   return { ok: true, won, playerRoll, npcRoll, playerDice, npcDice, gold, xp, penalty }
+}
+
+/*
+ * ── Le jeu du 21 ──────────────────────────────────────────────────────────────
+ * Contre un joueur de dés (PNJ `gambler`). On pose une mise, puis on lance chacun son tour : le
+ * joueur, le PNJ, le joueur… À son tour on lance un dé ou deux, qui s'ajoutent à son total, ou on
+ * s'arrête : on ne lancera plus. Dépasser 21, c'est perdre sur-le-champ. Quand les deux se sont
+ * arrêtés, le plus près de 21 l'emporte et prend la mise de l'autre ; à égalité, chacun reprend la
+ * sienne. Faire 21 arrête d'office.
+ *
+ * La partie de chaque joueur est dans sa fiche (`me.twentyOne`) : elle survit à la fenêtre fermée et
+ * à l'enregistrement. La mise est prise au début ; la bourse du PNJ (`npc.purse`) limite ce qu'on
+ * peut lui gagner — vide, il range ses dés.
+ *
+ *   me.twentyOne = { npcId, npcName, stake, turn: 'player' | 'npc' | 'over',
+ *                    player: { total, rolls: [[dés]…], stood, bust }, npc: { … },
+ *                    outcome: null | 'won' | 'lost' | 'draw', payout }
+ */
+export const TWENTY_ONE = Object.freeze({
+  target: 21,
+  stakes: [10, 25, 50, 100, 250],
+  /** Le PNJ ne s'arrête pas en dessous de ce total. */
+  npcStandsAt: 17,
+  /** Jusqu'à ce total, le PNJ lance deux dés d'un coup. */
+  npcTwoDiceUntil: 12,
+})
+
+function twentyOneNpc(run, pid, npcId) {
+  return currentMapState(run, pid).npcs.find((npc) => npc.id === npcId && npc.role === 'gambler') ?? null
+}
+
+/** Vrai tant que ce joueur de dés a de quoi suivre la plus petite mise. */
+export function gamblerCanPlay(npc) {
+  return (npc?.purse ?? 0) >= TWENTY_ONE.stakes[0]
+}
+
+/** Les mises que `pid` peut poser face à ce PNJ : ni plus que son or, ni plus que la bourse d'en face. */
+export function twentyOneStakes(run, pid, npcId) {
+  const npc = twentyOneNpc(run, pid, npcId)
+  const limit = Math.min(playerOf(run, pid).gold, npc?.purse ?? 0)
+  return TWENTY_ONE.stakes.filter((stake) => stake <= limit)
+}
+
+function newHand() {
+  return { total: 0, rolls: [], stood: false, bust: false }
+}
+
+/** Un lancer de `count` dés pour `hand` ; rend l'étape, telle que l'écran la rejoue. */
+function twentyOneRoll(hand, who, count) {
+  const dice = Array.from({ length: count }, () => randomInt(1, 6))
+  hand.total += dice.reduce((sum, value) => sum + value, 0)
+  hand.rolls.push(dice)
+  if (hand.total > TWENTY_ONE.target) hand.bust = true
+  else if (hand.total === TWENTY_ONE.target) hand.stood = true
+  return { who, move: count === 2 ? 'two' : 'one', dice, total: hand.total, bust: hand.bust, stood: hand.stood }
+}
+
+/**
+ * Ce que fait le PNJ à son tour : 'two', 'one' ou 'stand'. Il joue comme un croupier, et le joueur
+ * peut s'y fier : deux dés tant qu'il a 12 ou moins (c'est un flambeur : il lui arrive de dépasser),
+ * un dé ensuite, et il s'arrête dès 17 — même si le joueur, qui lance encore, est devant lui. Une
+ * fois le joueur arrêté, il sait ce qu'il doit battre : devant, il s'arrête ; derrière, il lance.
+ * (Réglé au simulateur : un joueur qui s'arrête à 18 ou 19 gagne à peu près autant qu'il perd.)
+ */
+function twentyOneNpcMove(game) {
+  const mine = game.npc.total
+  const theirs = game.player.total
+  if (game.player.stood && mine > theirs) return 'stand'
+  if (mine <= TWENTY_ONE.npcTwoDiceUntil) return 'two'
+  // un dé ne peut pas le faire dépasser
+  if (TWENTY_ONE.target - mine >= 6) return 'one'
+  if (game.player.stood) {
+    if (mine < theirs) return 'one'
+    // à égalité : il tente sa chance tant qu'il a deux chances sur trois d'y survivre
+    return TWENTY_ONE.target - mine >= 4 ? 'one' : 'stand'
+  }
+  return mine >= TWENTY_ONE.npcStandsAt ? 'stand' : 'one'
+}
+
+/** La partie est finie ? Si oui, règle les mises et note l'issue. */
+function settleTwentyOne(run, pid, npc) {
+  const me = playerOf(run, pid)
+  const game = me.twentyOne
+  if (game.turn === 'over') return true
+  const { player, npc: rival, stake } = game
+  let outcome = null
+  if (player.bust) outcome = 'lost'
+  else if (rival.bust) outcome = 'won'
+  else if (player.stood && rival.stood) outcome = player.total > rival.total ? 'won' : player.total < rival.total ? 'lost' : 'draw'
+  if (!outcome) return false
+  game.turn = 'over'
+  game.outcome = outcome
+  if (outcome === 'won') {
+    // sa mise lui revient, avec celle du PNJ (dans la limite de ce qu'il lui reste)
+    const gain = Math.min(stake, npc?.purse ?? stake)
+    if (npc) npc.purse = Math.max(0, (npc.purse ?? 0) - gain)
+    game.payout = stake + gain
+    me.gold += game.payout
+    appendLog(run, pid, `Vingt-et-un gagné contre ${game.npcName} (${player.total} contre ${rival.bust ? 'un total dépassé' : rival.total}) : +${gain} or.`)
+  } else if (outcome === 'draw') {
+    game.payout = stake
+    me.gold += stake
+    appendLog(run, pid, `Vingt-et-un : égalité avec ${game.npcName} (${player.total} partout). Chacun reprend sa mise.`)
+  } else {
+    game.payout = 0
+    if (npc) npc.purse = (npc.purse ?? 0) + stake
+    appendLog(run, pid, `Vingt-et-un perdu contre ${game.npcName} (${player.bust ? 'total dépassé' : `${player.total} contre ${rival.total}`}) : −${stake} or.`)
+  }
+  return true
+}
+
+/** `pid` pose sa mise devant le joueur de dés `npcId` : la partie commence, c'est à lui de lancer. */
+export function startTwentyOne(run, pid, npcId, stake) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const npc = twentyOneNpc(run, pid, npcId)
+  if (!npc) {
+    return { ok: false, reason: 'Ce joueur de dés n’est plus là.' }
+  }
+  if (me.twentyOne && me.twentyOne.turn !== 'over') {
+    if (me.twentyOne.npcId === npcId) {
+      // la fenêtre a été fermée en pleine partie : on la reprend où elle en était
+      return { ok: true, resumed: true, game: me.twentyOne }
+    }
+    return { ok: false, reason: `Tu as une partie en cours avec ${me.twentyOne.npcName}.` }
+  }
+  if (!TWENTY_ONE.stakes.includes(stake)) {
+    return { ok: false, reason: 'Mise inconnue.' }
+  }
+  if (!gamblerCanPlay(npc)) {
+    return { ok: false, reason: `${npc.name} n’a plus un sou : il a rangé ses dés.` }
+  }
+  if (me.gold < stake) {
+    return { ok: false, reason: 'Tu n’as pas assez d’or pour cette mise.' }
+  }
+  if ((npc.purse ?? 0) < stake) {
+    return { ok: false, reason: `${npc.name} ne peut pas suivre une telle mise.` }
+  }
+  me.gold -= stake
+  me.twentyOne = { npcId, npcName: npc.name, stake, turn: 'player', player: newHand(), npc: newHand(), outcome: null, payout: 0 }
+  appendLog(run, pid, `Vingt-et-un contre ${npc.name} : ${stake} or sur la table.`)
+  return { ok: true, game: me.twentyOne }
+}
+
+/**
+ * Le coup de `pid` : 'one' (un dé), 'two' (deux dés) ou 'stand' (il s'arrête). Le PNJ joue ensuite son
+ * coup — et tous les suivants si le joueur s'est arrêté. Rend `steps`, les coups dans l'ordre, pour
+ * que l'écran les rejoue un par un : { who, move, dice, total, bust, stood }.
+ */
+export function playTwentyOne(run, pid, move) {
+  const me = playerOf(run, pid)
+  const game = me.twentyOne
+  if (!game || game.turn !== 'player') {
+    return { ok: false, reason: 'Aucune partie en cours.' }
+  }
+  if (!['one', 'two', 'stand'].includes(move)) {
+    return { ok: false, reason: 'Coup inconnu.' }
+  }
+  const npc = twentyOneNpc(run, pid, game.npcId)
+  const steps = []
+  if (move === 'stand') {
+    game.player.stood = true
+    steps.push({ who: 'player', move, dice: [], total: game.player.total, bust: false, stood: true })
+  } else {
+    steps.push(twentyOneRoll(game.player, 'player', move === 'two' ? 2 : 1))
+  }
+  // au PNJ : un coup si le joueur lance encore, tous les siens s'il s'est arrêté
+  for (let guard = 0; guard < 24 && !settleTwentyOne(run, pid, npc); guard += 1) {
+    if (game.npc.stood) {
+      break
+    }
+    game.turn = 'npc'
+    const reply = twentyOneNpcMove(game)
+    if (reply === 'stand') {
+      game.npc.stood = true
+      steps.push({ who: 'npc', move: reply, dice: [], total: game.npc.total, bust: false, stood: true })
+    } else {
+      steps.push(twentyOneRoll(game.npc, 'npc', reply === 'two' ? 2 : 1))
+    }
+    if (!game.player.stood) {
+      break
+    }
+  }
+  if (!settleTwentyOne(run, pid, npc)) {
+    game.turn = 'player'
+  }
+  return { ok: true, steps, game }
+}
+
+/** `pid` quitte la table : une partie finie est rangée ; une partie en cours est perdue, mise comprise. */
+export function leaveTwentyOne(run, pid) {
+  const me = playerOf(run, pid)
+  const game = me.twentyOne
+  if (!game) {
+    return { ok: true }
+  }
+  if (game.turn !== 'over') {
+    const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === game.npcId) ?? null
+    if (npc) npc.purse = (npc.purse ?? 0) + game.stake
+    appendLog(run, pid, `Tu quittes la table de ${game.npcName} : ta mise de ${game.stake} or est perdue.`)
+  }
+  delete me.twentyOne
+  return { ok: true, forfeited: game.turn !== 'over' }
 }
 
 export function claimChallengeReward(run, pid, gold, xp) {
@@ -7595,6 +8190,8 @@ export function startNextLevel(run, pid) {
     noteArrival(run, targetMapId)
     revealAround(run, targetMapId, targetState.start.x, targetState.start.y, 2)
     appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
+    // entré dans la zone secrète après un détour par le campement : elle compte comme découverte
+    noteHiddenArrival(run, me, targetMap)
     return { ok: true, mapId: targetMapId }
   }
 
@@ -7687,13 +8284,14 @@ export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
   const currentLevel = item.enhancementLevel ?? 0
   if (currentLevel >= 5) return { ok: false, reason: 'Amélioration maximale (+5) atteinte.' }
 
-  const wantsShard = Boolean(useStabilityShard)
+  const cost = upgradeCostsForItem(item)[currentLevel]
+  // l'éclat protège d'un recul : là où l'amélioration ne peut pas échouer, il n'y a rien à protéger
+  const wantsShard = Boolean(useStabilityShard) && (cost.successRate ?? 1) < 1
   const shardCost = stabilityShardCostFor(item, currentLevel)
   if (wantsShard && (me.materials.stability_shard ?? 0) < shardCost) {
     return { ok: false, reason: `${shardCost}× Éclat de stabilité requis pour protéger cette tentative.` }
   }
 
-  const cost = upgradeCostsForItem(item)[currentLevel]
   if (me.gold < cost.goldCost) {
     return { ok: false, reason: `Or insuffisant — ${cost.goldCost} requis.` }
   }
@@ -7930,6 +8528,7 @@ export function activateLunarShrine(run, pid) {
   me.shrineBlessing ??= {}
   addBonuses(me.shrineBlessing, LUNAR_SHRINE_BLESSING)
   me.lunarBlessingReceived = true
+  me.shrineFound = true
   appendLog(run, pid, 'L\'autel lunaire répond à votre présence : une bénédiction permanente vous imprègne.')
   return {
     ok: true,

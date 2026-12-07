@@ -14,7 +14,7 @@ import {
   RECIPES,
   RESOURCE_TABLE,
 } from './game/data'
-import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
+import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
 import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
@@ -31,6 +31,8 @@ import CharacterSheet from './ui/screens/CharacterSheet.vue'
 import LevelUpPanel from './ui/screens/LevelUpPanel.vue'
 import NpcPanel from './ui/screens/NpcPanel.vue'
 import DiceDuel from './ui/screens/DiceDuel.vue'
+import TwentyOne from './ui/screens/TwentyOne.vue'
+import SpectatorPanel from './ui/screens/SpectatorPanel.vue'
 import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
 import HubScreen from './ui/screens/HubScreen.vue'
@@ -104,7 +106,7 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { SAVE_VERSION, adoptGeneratedMaps, alliesInReach, combatViewOf, isGroupCampaign, npcStateFor, setPlayerPresence } from './game/engine'
+import { SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -700,6 +702,11 @@ const portalConfirmModal = ref(null)
 const tutorialIntroModal = ref(false)
 const tutorialEndModal = ref(false)
 const shrineBlessingModal = ref(null)
+/** La table de 21 ouverte : { npcId, npcName }. La partie elle-même est dans la fiche du héros. */
+const twentyOneModal = ref(null)
+/** Les coups du dernier tour, que la table rejoue un par un. */
+const twentyOneSteps = ref([])
+const twentyOneBusy = ref(false)
 const itemDetailModal = ref(null)
 const locationToast = ref('')
 const locationToastLabel = ref('Vous êtes en')
@@ -902,6 +909,10 @@ function npcStatus(npc) {
   if (npc.role === 'shrine') {
     return hero.value.lunarBlessingReceived ? 'done' : 'todo'
   }
+  if (npc.role === 'gambler') {
+    // tant qu'il a de quoi suivre une mise (ou qu'une partie est en cours avec lui)
+    return gamblerCanPlay(npc) || hero.value.twentyOne?.npcId === npc.id ? 'todo' : 'done'
+  }
   if (npc.role === 'lore') {
     const riddle = heroRiddle(npc)
     if (riddle && !riddle.locked) return 'todo'
@@ -920,6 +931,7 @@ function npcStatus(npc) {
 const NPC_DONE_LINES = {
   challenger: (name) => `${name} a rangé ses dés : la partie est jouée.`,
   shrine: () => 'L’autel est apaisé : sa bénédiction est déjà en toi.',
+  gambler: (name) => `${name} n’a plus un sou : il a rangé ses dés.`,
   lore: (name) => `${name} n’a plus rien à t’apprendre.`,
   quest: (name) => `${name} n’a plus de travail pour toi.`,
 }
@@ -2031,6 +2043,8 @@ const combatFeedTimers = new Set()
 let combatFeedSeen = 0
 let combatFeedCombatId = null
 let combatFeedBusyUntil = 0
+/** L'instant où la main revient après les attaques ennemies : ce que d'autres actions rejouent ensuite ne le repousse pas. */
+let combatFeedHoldUntil = 0
 let combatMarkSeed = 0
 
 function feedTimer(callback, delayMs) {
@@ -2048,6 +2062,7 @@ function resetCombatFeed() {
   combatFeedHold.value = false
   for (const key of Object.keys(combatMarks)) delete combatMarks[key]
   combatFeedBusyUntil = 0
+  combatFeedHoldUntil = 0
 }
 
 function markOf(key) {
@@ -2192,11 +2207,18 @@ function enqueueFeed(entries) {
   combatFeedBusyUntil = at
   if (enemies) {
     combatFeedHold.value = true
-    // la main revient un instant après le dernier coup, le temps de le lire
-    feedTimer(() => {
-      if (performance.now() >= combatFeedBusyUntil - 20) combatFeedHold.value = false
-    }, at - now + 300)
+    // la main revient un instant après le dernier coup, le temps de le lire. L'échéance est celle de
+    // CE lot : si un allié agit pendant que les coups se rejouent, son action s'ajoute à la file sans
+    // repousser le retour de la main (sinon elle ne revenait jamais, et le tour se perdait au chrono).
+    combatFeedHoldUntil = at + 300
+    feedTimer(releaseFeedHold, at - now + 300)
+  } else if (combatFeedHold.value && now >= combatFeedHoldUntil) {
+    combatFeedHold.value = false
   }
+}
+
+function releaseFeedHold() {
+  if (performance.now() >= combatFeedHoldUntil - 20) combatFeedHold.value = false
 }
 
 watch(
@@ -2450,6 +2472,141 @@ async function giveUpAction() {
   syncMapPlayerToRun()
   persistRun()
 }
+
+/*
+ * Mode spectateur. À terre (et hors combat), le joueur n'a plus rien à faire : au lieu d'une fenêtre
+ * figée, il regarde un allié — sa carte, de son point de vue, sa vie, son combat et son journal. Il
+ * en change à volonté. Rien ici n'agit sur la partie : tout se lit dans la campagne.
+ */
+const spectatePid = ref(null)
+
+/** Les alliés qu'on peut regarder : présents et debout. */
+const spectateChoices = computed(() => {
+  if (!heroFallen.value) return []
+  return run.value.playerOrder.filter((pid) => pid !== heroId.value && !run.value.players[pid].away && !run.value.players[pid].dead)
+})
+
+/** Celui qu'on regarde : celui qu'on a choisi s'il est toujours là, sinon un allié de sa carte, sinon le premier. */
+const spectatedPid = computed(() => {
+  const list = spectateChoices.value
+  if (!list.length) return null
+  if (list.includes(spectatePid.value)) return spectatePid.value
+  return list.find((pid) => run.value.players[pid].mapId === hero.value.mapId && run.value.players[pid].phase !== 'hub') ?? list[0]
+})
+
+function cycleSpectate(step) {
+  const list = spectateChoices.value
+  if (list.length < 2) return
+  spectatePid.value = list[(list.indexOf(spectatedPid.value) + step + list.length) % list.length]
+  playSfx('tab')
+}
+
+const spectatorView = computed(() => {
+  const pid = spectatedPid.value
+  if (!pid || !run.value) return null
+  const players = run.value.players
+  const ally = players[pid]
+  const allyStats = derivedStats(run.value, pid)
+  const atCamp = ally.phase === 'hub'
+  const fight = combatViewOf(run.value, pid)
+  let combat = null
+  if (fight) {
+    const foes = fight.group ? fight.foes : [fight]
+    const labels = foeLabelsOf({ foes })
+    const turnOf = fight.group ? fight.turnOf : pid
+    combat = {
+      turn: fight.actor !== 'player' ? 'Tour des ennemis' : turnOf ? `${players[turnOf]?.name ?? ally.name} joue` : 'Tour des joueurs',
+      foes: foes.map((foe) => ({
+        id: foe.enemyRefId,
+        name: labels[foe.enemyRefId] ?? foe.enemyName,
+        hp: Math.max(0, foe.enemyHp ?? 0),
+        maxHp: foe.enemyStats?.maxHp ?? 1,
+        boss: Boolean(foe.enemyIsBoss),
+      })),
+      fighters: (fight.participants ?? [pid]).map((id) => ({
+        id,
+        name: players[id]?.name ?? '?',
+        hp: Math.max(0, players[id]?.hp ?? 0),
+        maxHp: derivedStats(run.value, id).maxHp,
+        down: Boolean(fight.party?.[id]?.down),
+      })),
+    }
+  }
+  const list = spectateChoices.value
+  return {
+    pid,
+    name: ally.name,
+    level: ally.level,
+    icon: `/assets/Icons/class_${ally.classId}.svg`,
+    className: CLASS_DEFINITIONS.find((entry) => entry.id === ally.classId)?.name ?? '',
+    hp: Math.max(0, ally.hp),
+    maxHp: allyStats.maxHp,
+    mana: Math.max(0, ally.mana),
+    maxMana: allyStats.maxMana,
+    where: atCamp ? 'Au campement' : (currentMap(run.value, pid)?.name ?? ''),
+    state: combat ? 'combat' : atCamp ? 'camp' : 'explore',
+    index: list.indexOf(pid) + 1,
+    total: list.length,
+    // son journal, sans l'heure : la ligne la plus récente d'abord
+    log: (ally.eventLog ?? []).slice(0, 5).map((line) => line.replace(/^\[[^\]]*\]\s*/, '')),
+    combat,
+  }
+})
+
+/** La carte de l'allié regardé, vue par lui ; null quand il est au campement. */
+const spectatorMap = computed(() => {
+  const pid = spectatedPid.value
+  if (!pid || !run.value) return null
+  const ally = run.value.players[pid]
+  const state = run.value.world.maps?.[ally.mapId]
+  const map = currentMap(run.value, pid)
+  if (ally.phase === 'hub' || !map || !state || !ally.position) return null
+  const others = run.value.playerOrder.filter((id) => id !== heroId.value)
+  return {
+    id: map.id,
+    name: map.name,
+    cols: map.width,
+    viewCols: map.viewWidth ?? map.width,
+    rows: map.height,
+    cells: buildMapCells(map, state, pid, { interactive: false }),
+    player: {
+      x: ally.position.x,
+      y: ally.position.y,
+      walking: Boolean(allyVisuals[pid]?.walking),
+      idleSrc: MAP_PLAYER_SPRITES.idle,
+      walkSrc: MAP_PLAYER_SPRITES.walk,
+    },
+    enemies: state.enemies
+      .filter((enemy) => enemy.alive && isTileDiscovered(run.value, pid, map.id, enemy.x, enemy.y))
+      .map((enemy) => {
+        const asset = ENEMY_TEMPLATES[enemy.templateId]?.asset ?? ''
+        return { id: enemy.id, src: asset, frames: spriteFrameCountForSource(asset, 4), x: enemy.x, y: enemy.y, walking: false }
+      }),
+    // les autres joueurs de sa carte — dont le corps du héros de cet appareil, s'il est tombé là
+    allies: run.value.playerOrder
+      .filter((id) => id !== pid)
+      .map((id) => ({ id, player: run.value.players[id] }))
+      .filter(({ player }) => !player.away && player.phase !== 'hub' && player.mapId === ally.mapId && player.position)
+      .map(({ id, player }) => ({
+        id,
+        name: id === heroId.value ? `${player.name} (toi)` : player.name,
+        x: allyVisuals[id]?.x ?? player.position.x,
+        y: allyVisuals[id]?.y ?? player.position.y,
+        walking: Boolean(allyVisuals[id]?.walking),
+        fighting: Boolean(combatOf(run.value, id)),
+        dead: Boolean(player.dead),
+        filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[Math.max(0, others.indexOf(id)) % ALLY_TINTS.length],
+      })),
+    lightRadius: run.value.metadata?.difficulty === 'hardcore' ? 1.9 : 3.1,
+    torchLit: (ally.visionBoostSteps ?? 0) > 0,
+  }
+})
+
+const spectatorHint = computed(() =>
+  run.value?.metadata?.difficulty === 'hardcore'
+    ? 'Un allié peut te relever en venant jusqu’à ton corps avec une pierre de résurrection (un guérisseur le fait de loin, par un sort). Si tout le groupe tombe, la campagne est perdue.'
+    : 'Un allié peut te relever en venant jusqu’à ton corps avec une pierre de résurrection (un guérisseur le fait de loin, par un sort).',
+)
 
 /** Les autres joueurs présents sur la carte du héros, debout et hors combat : ceux qu'un départ en groupe concerne. */
 const travelCompanions = computed(() => {
@@ -3882,6 +4039,20 @@ function animateEnemyStep(enemyId, from, to, duration) {
   requestAnimationFrame(frame)
 }
 
+/** Un piège vient de se refermer sur le héros : un mot, un son, et l'écran qui rougit s'il a mal. */
+function announceTrap(trap) {
+  if (trap.type === 'gate') {
+    setInfo('Herse ! Un mur de pierre s’abat derrière toi : il faut avancer.')
+    showSpeechBubble('Piégé !')
+    playSfx('slam')
+    return
+  }
+  setInfo(`${trap.label} ! −${trap.hpLost} PV`)
+  if (trap.type === 'flame') playSfx('burn')
+  playUiSound(UI_SOUND_BANK.hurt, 0.35)
+  triggerDamageFlash()
+}
+
 /** Ce que le moteur vient de faire tout seul : l'interface l'anime, l'annonce et enregistre. */
 function handleWorldEvents(events) {
   let worthSaving = false
@@ -3894,6 +4065,17 @@ function handleWorldEvents(events) {
     } else if (event.type === 'merchantLeft') {
       if (here) {
         announceMerchantDeparture(event.npcId, event.npcName)
+      }
+      worthSaving = true
+    } else if (event.type === 'trapHit') {
+      // un jet de flammes s'est allumé sous quelqu'un : s'il s'agit de moi, je le sens passer
+      if (event.pid === heroId.value) {
+        announceTrap(event.trap)
+      }
+    } else if (event.type === 'gateOpened') {
+      if (here && !heroCombat.value) {
+        playSfx('grind')
+        setInfo('Le mur de pierre se relève : le passage est libre.')
       }
       worthSaving = true
     } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver') {
@@ -4040,7 +4222,7 @@ function buildMapCellSprite(cell) {
       className: 'entity-resource',
     }
   }
-  if (cell.trap) {
+  if (cell.trap && cell.trap.type === 'spike') {
     return {
       src: TRAP_TYPES[cell.trap.type]?.icon ?? TRAP_TYPES.spike.icon,
       frames: 1,
@@ -4103,22 +4285,25 @@ function buildMapCellSprite(cell) {
   return null
 }
 
-const mapCells = computed(() => {
-  if (!run.value || !activeMap.value || !activeMapState.value) {
-    return []
-  }
-
-  const map = activeMap.value
-  const mapState = activeMapState.value
-  const px = hero.value.position.x
-  const py = hero.value.position.y
+/**
+ * Les cases de la carte `map` telles que les voit le personnage `viewerId` : sa position, ce qu'il a
+ * découvert. `interactive` : c'est la carte du héros de cet appareil, avec ses repères (cible choisie,
+ * PNJ encore à voir, coffre qui s'ouvre) ; faux pour la carte qu'un joueur à terre regarde par les
+ * yeux d'un allié.
+ */
+function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
+  const viewer = run.value.players[viewerId]
+  const px = viewer.position.x
+  const py = viewer.position.y
   const rows = []
-  const fx = openedChestFx.value
+  const fx = interactive ? openedChestFx.value : null
 
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
-      const tile = mapState.tiles?.[y]?.[x] ?? map.tiles[y]?.[x] ?? '#'
-      const discovered = isTileDiscovered(run.value, heroId.value, map.id, x, y)
+      const rawTile = mapState.tiles?.[y]?.[x] ?? map.tiles[y]?.[x] ?? '#'
+      // un mur de herse abattu : pour le décor c'est toujours du sol, le mur est dessiné par-dessus
+      const tile = rawTile === GATE_TILE ? '.' : rawTile
+      const discovered = isTileDiscovered(run.value, viewerId, map.id, x, y)
       const enemy = discovered ? enemyAtPosition(run.value, x, y, map.id) : null
       const npc = discovered ? mapState.npcs.find((entry) => entry.x === x && entry.y === y) : null
       const resource = discovered
@@ -4127,6 +4312,9 @@ const mapCells = computed(() => {
       const chest = discovered ? mapState.chests.find((entry) => !entry.opened && entry.x === x && entry.y === y) : null
       const lootBag = discovered && (mapState.lootBags ?? []).some((bag) => bag.x === x && bag.y === y)
       const trap = discovered ? mapState.traps?.find((entry) => !entry.triggered && entry.x === x && entry.y === y) : null
+      // la case où tombe le mur d'une herse : 'armed' (pas encore tombé), 'closed', 'opening' (il tremble), 'spent'
+      const gateTrap = discovered ? mapState.traps?.find((entry) => entry.type === 'gate' && entry.gate?.x === x && entry.gate?.y === y) : null
+      const gate = !gateTrap ? null : gateTrap.closed ? (gateTrap.opening ? 'opening' : 'closed') : gateTrap.triggered ? 'spent' : 'armed'
       const isExit = discovered && mapState.exit?.x === x && mapState.exit?.y === y
       const hasPortal =
         discovered &&
@@ -4150,7 +4338,7 @@ const mapCells = computed(() => {
         tile === '.' &&
         mapState.enemies.some((e) => {
           if (!e.alive) return false
-          if (!isTileDiscovered(run.value, heroId.value, map.id, e.x, e.y)) return false
+          if (!isTileDiscovered(run.value, viewerId, map.id, e.x, e.y)) return false
           const adx = Math.abs(x - e.x)
           const ady = Math.abs(y - e.y)
           return adx + ady === 1
@@ -4160,7 +4348,7 @@ const mapCells = computed(() => {
         ? (map?.levers ?? []).find((l) => l.x === x && l.y === y) ?? null
         : null
       const leverActivated = lever ? (mapState.levers?.[lever.id] ?? false) : false
-      const justOpened = leverOpenedWalls.has(`${x},${y}`)
+      const justOpened = interactive && leverOpenedWalls.has(`${x},${y}`)
 
       const cell = {
         id: toKey(x, y),
@@ -4170,11 +4358,16 @@ const mapCells = computed(() => {
         discovered,
         enemy,
         npc,
-        npcMark: npc ? npcStatus(npc) : null,
-        targeted: targetedCellKey.value === toKey(x, y),
+        npcMark: npc && interactive ? npcStatus(npc) : null,
+        targeted: interactive && targetedCellKey.value === toKey(x, y),
         resource,
         chest,
         trap,
+        // jet de flammes : 'idle', 'warn' (il rougeoie) ou 'fire' ; dalle de herse ; mur de herse
+        flame: trap?.type === 'flame' ? (trap.phase ?? 'idle') : null,
+        plate: trap?.type === 'gate',
+        gate,
+        blocked: rawTile === GATE_TILE,
         isExit,
         hasPortal,
         hasBackPortal,
@@ -4193,6 +4386,34 @@ const mapCells = computed(() => {
   }
 
   return rows
+}
+
+const mapCells = computed(() => (run.value && activeMap.value && activeMapState.value ? buildMapCells(activeMap.value, activeMapState.value, heroId.value) : []))
+
+/*
+ * Les pièges s'entendent quand on est près : le souffle d'un jet de flammes qui s'allume à quatre
+ * cases ou moins, le fracas d'un mur de herse qui tombe sur la carte (déclenché par un allié aussi).
+ */
+const trapSoundKey = computed(() => {
+  if (!run.value || !hero.value || heroCombat.value || hero.value.phase === 'hub') return ''
+  const { x, y } = hero.value.position
+  const parts = []
+  for (const trap of activeMapState.value?.traps ?? []) {
+    if (trap.type === 'flame' && trap.phase === 'fire' && Math.abs(trap.x - x) + Math.abs(trap.y - y) <= 4) parts.push(`f:${trap.id}`)
+    if (trap.type === 'gate' && trap.closed) parts.push(`g:${trap.id}`)
+  }
+  return `${hero.value.mapId}|${parts.join(',')}`
+})
+
+watch(trapSoundKey, (key, before) => {
+  const [mapId, list = ''] = key.split('|')
+  const [mapBefore, listBefore = ''] = (before ?? '').split('|')
+  if (!key || mapId !== mapBefore) return
+  const old = new Set(listBefore.split(','))
+  const fresh = list.split(',').filter((part) => part && !old.has(part))
+  if (fresh.some((part) => part.startsWith('f:'))) playSfx('flame')
+  // le mur qu'on vient de faire tomber soi-même a déjà fait son bruit (announceTrap)
+  if (fresh.some((part) => part.startsWith('g:')) && !infoMessage.value.startsWith('Herse')) playSfx('slam')
 })
 
 function itemIcon(item) {
@@ -4576,6 +4797,7 @@ function startNewGame() {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
@@ -4860,6 +5082,7 @@ function startTutorial() {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
@@ -4891,6 +5114,7 @@ function startGameFromTutorial() {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   closeMetaModals()
   passivesModalOpen.value = true
   announceMerchantOnMap(false)
@@ -4937,6 +5161,7 @@ async function chooseExitNextLevel() {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   closeMetaModals()
   playUiSound(UI_SOUND_BANK.portal, 0.3)
@@ -4958,6 +5183,7 @@ async function handleGoToNextLevel() {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   closeMetaModals()
   announceMerchantOnMap(false)
@@ -4968,7 +5194,9 @@ async function handleGoToNextLevel() {
 async function handleForgeUpgrade() {
   if (!run.value || !forgeSelectedItemId.value) return
   clearTimeout(forgeResultTimer)
-  const result = await act('upgradeItem', forgeSelectedItemId.value, forgeUseStabilityShard.value)
+  // la protection ne part que si elle est cochée ET possible : sinon la forge serait refusée faute d'éclat
+  const useShard = forgeUseStabilityShard.value && Boolean(forgeUpgradeView.value?.shard?.enabled)
+  const result = await act('upgradeItem', forgeSelectedItemId.value, useShard)
   forgeResult.value = result
   if (result.ok && result.success) {
     playUiSound(UI_SOUND_BANK.craft, 0.35)
@@ -5118,6 +5346,7 @@ function continueSavedGame(campaignId = null) {
   syncMapPlayerToRun()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
@@ -5133,6 +5362,7 @@ function abandonAndDeleteSave() {
   stopMapPlayerMotion()
   npcOpen.value = false
   challengeModal.value = null
+  twentyOneModal.value = null
   wanderingMerchantModal.value = null
   merchantArrivalModal.value = null
   merchantDepartedModal.value = null
@@ -5434,9 +5664,7 @@ async function stepHero(dx, dy) {
       setInfo('Sortie verrouillee: boss encore vivant.')
     }
     if (result.trapEvent) {
-      setInfo(`${result.trapEvent.label} ! −${result.trapEvent.hpLost} PV`)
-      playUiSound(UI_SOUND_BANK.hurt, 0.35)
-      triggerDamageFlash()
+      announceTrap(result.trapEvent)
     }
     if (!heroCombat.value && !movedToAnotherMap && !result.portalPrompt) {
       const px = hero.value.position.x
@@ -5600,6 +5828,13 @@ async function openNpcPanel() {
     persistRun()
     return
   }
+  if (npc.role === 'gambler') {
+    twentyOneSteps.value = []
+    twentyOneModal.value = { npcId: npc.id, npcName: npc.name }
+    if (firstMeeting) await act('appendLog', `${npc.name}: ${npc.dialogue}`)
+    persistRun()
+    return
+  }
   if (npc.role === 'wandering_merchant') {
     // le stock est tiré par l'hôte, pour que tous voient le même
     await act('getWanderingMerchantStock', npc.id)
@@ -5702,6 +5937,73 @@ async function closeChallengeModal() {
     persistRun()
   }
   challengeModal.value = null
+}
+
+/*
+ * Le jeu du 21. La partie vit dans la fiche du héros (hero.twentyOne) : la table affiche celle qu'il
+ * a avec ce PNJ, envoie ses coups au moteur et rejoue les lancers que le moteur rend.
+ */
+const twentyOneView = computed(() => {
+  const modal = twentyOneModal.value
+  if (!modal || !run.value || !hero.value) return null
+  const npc = activeMapState.value?.npcs.find((entry) => entry.id === modal.npcId) ?? null
+  const game = hero.value.twentyOne?.npcId === modal.npcId ? hero.value.twentyOne : null
+  return {
+    npcName: modal.npcName,
+    game,
+    purse: npc?.purse ?? 0,
+    stakes: npc ? twentyOneStakes(run.value, heroId.value, modal.npcId) : [],
+    // une partie en cours ailleurs : il faut d'abord la finir (ou y renoncer)
+    elsewhere: hero.value.twentyOne && !game && hero.value.twentyOne.turn !== 'over' ? hero.value.twentyOne.npcName : '',
+  }
+})
+
+async function startTwentyOneGame(stake) {
+  if (!run.value || !twentyOneModal.value || twentyOneBusy.value) return
+  twentyOneBusy.value = true
+  // une ancienne partie finie (contre lui ou un autre) est rangée avant de remiser
+  if (hero.value.twentyOne?.turn === 'over') await act('leaveTwentyOne')
+  twentyOneSteps.value = []
+  const result = await act('startTwentyOne', twentyOneModal.value.npcId, stake)
+  twentyOneBusy.value = false
+  if (!result.ok) {
+    setInfo(result.reason ?? 'Impossible de jouer maintenant.')
+    return
+  }
+  playUiSound(UI_SOUND_BANK.sellOrBuy, 0.25)
+  persistRun()
+}
+
+async function playTwentyOneMove(move) {
+  if (!run.value || !twentyOneModal.value || twentyOneBusy.value) return
+  twentyOneBusy.value = true
+  const result = await act('playTwentyOne', move)
+  // les lancers d'abord : la table les rejoue avant de montrer où en est la partie
+  if (result.ok) twentyOneSteps.value = result.steps ?? []
+  twentyOneBusy.value = false
+  if (!result.ok) {
+    setInfo(result.reason ?? 'Ce coup n’est pas possible.')
+    return
+  }
+  persistRun()
+}
+
+/** « Rejouer » : la partie finie est rangée, la table revient au choix de la mise. */
+async function resetTwentyOne() {
+  twentyOneSteps.value = []
+  await act('leaveTwentyOne')
+  persistRun()
+}
+
+/** Ferme la table. Une partie finie est rangée ; une partie en cours reste où elle en est. */
+async function closeTwentyOne() {
+  const over = hero.value?.twentyOne?.turn === 'over'
+  twentyOneModal.value = null
+  twentyOneSteps.value = []
+  if (over && run.value) {
+    await act('leaveTwentyOne')
+    persistRun()
+  }
 }
 
 /** Le moteur tire les dés tout de suite ; DiceDuel les met en scène puis appelle settleChallengeGame. */
@@ -6630,6 +6932,15 @@ const forgeUpgradeView = computed(() => {
   }
 })
 
+// La case « protéger du recul » ne reste pas cochée dans le dos du joueur : elle se décoche quand on
+// change d'objet, quand il n'a plus assez d'éclats, ou quand l'amélioration ne peut pas échouer.
+watch(
+  () => [forgeSelectedItemId.value, Boolean(forgeUpgradeView.value?.shard?.enabled)],
+  ([itemId, enabled], [itemBefore] = []) => {
+    if (!enabled || itemId !== itemBefore) forgeUseStabilityShard.value = false
+  },
+)
+
 const forgeAscendView = computed(() => {
   const cost = forgeRarityUpgradeCost.value
   if (!cost || !run.value) return null
@@ -7553,7 +7864,7 @@ onBeforeUnmount(() => {
             :allies="caveAllies"
             :light-radius="caveLightRadius"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
-            :paused="Boolean(heroCombat)"
+            :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
             :speech="playerSpeechBubble"
             :label="`Carte : ${activeMap.name}`"
             @cell-click="clickCell"
@@ -7795,7 +8106,21 @@ onBeforeUnmount(() => {
         </div>
       </RpgModal>
 
-      <RpgModal :open="heroFallen" title="Tu es tombé" width="520px" :closable="false">
+      <!-- à terre avec un allié debout : on le regarde jouer ; seul debout nulle part, l'ancienne fenêtre -->
+      <div v-if="heroFallen && spectatorView" class="spec-overlay">
+        <SpectatorPanel
+          :view="spectatorView"
+          :map="spectatorMap"
+          :can-give-up="run?.metadata?.difficulty !== 'hardcore'"
+          :hint="spectatorHint"
+          @prev="cycleSpectate(-1)"
+          @next="cycleSpectate(1)"
+          @give-up="giveUpAction"
+          @menu="openSystemMenu"
+        />
+      </div>
+
+      <RpgModal :open="heroFallen && !spectatorView" title="Tu es tombé" width="520px" :closable="false">
         <div class="gs-fallen">
           <p v-if="run?.metadata?.difficulty === 'hardcore'">
             Ton corps reste là où tu es tombé. Un allié peut te relever avec une pierre de résurrection, en venant jusqu’à toi.
@@ -8087,6 +8412,28 @@ onBeforeUnmount(() => {
             @settled="settleChallengeGame"
             @claim="claimChallengeRewardAction"
             @close="closeChallengeModal"
+          />
+        </article>
+      </div>
+
+      <div v-if="twentyOneView" class="overlay-meta" @click="closeTwentyOne">
+        <article class="meta-modal rpg-win twentyone-modal" @click.stop>
+          <TwentyOne
+            :npc-name="twentyOneView.npcName"
+            :player-name="hero.name"
+            :gold="hero.gold"
+            :purse="twentyOneView.purse"
+            :stakes="twentyOneView.elsewhere ? [] : twentyOneView.stakes"
+            :all-stakes="TWENTY_ONE.stakes"
+            :game="twentyOneView.game"
+            :steps="twentyOneSteps"
+            :busy="twentyOneBusy"
+            :elsewhere="twentyOneView.elsewhere"
+            @start="startTwentyOneGame"
+            @play="playTwentyOneMove"
+            @again="resetTwentyOne"
+            @leave="closeTwentyOne"
+            @close="closeTwentyOne"
           />
         </article>
       </div>
@@ -9488,6 +9835,10 @@ img[data-rarity="mythic"] {
 
 .sell-confirm-modal {
   --win-w: 27.5rem;
+}
+
+.twentyone-modal {
+  --win-w: 38rem;
 }
 
 .challenge-modal,

@@ -20,6 +20,16 @@ export const MAPS = {
     backPortal: null,
     npcs: [
       {
+        id: 'npc_gambler_rolan',
+        name: 'Rolan le Flambeur',
+        role: 'gambler',
+        spawnChance: 1.0,
+        x: 5,
+        y: 1,
+        portrait: ROGUE_ASSET,
+        dialogue: 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?',
+      },
+      {
         id: 'npc_cartographer',
         name: 'Iria la Cartographe',
         role: 'lore',
@@ -2279,7 +2289,7 @@ export const MAPS = {
   },
   lunar_shrine: {
     id: 'lunar_shrine',
-    name: 'Sanctuaire Lunaire (Secret)',
+    name: 'Bassins Lunaires (Secret)',
     levelRange: '7-9',
     isSecret: true,
     background: '/assets/Environment/Tilesets/Water_tiles.png',
@@ -2298,15 +2308,6 @@ export const MAPS = {
         y: 2,
         portrait: WIZZARD_ASSET,
         dialogue: 'Tu as trouvé une zone secrete. Ici, chaque erreur coûte cher.',
-      },
-      {
-        id: 'npc_lunar_altar',
-        name: 'Autel Lunaire',
-        role: 'shrine',
-        x: 8,
-        y: 6,
-        portrait: '/assets/Icons/lunar_altar.svg',
-        dialogue: 'Un autel de pierre baigné d\'une lumière argentée. Il semble attendre une présence.',
       },
     ],
     resources: [

@@ -120,10 +120,28 @@ export function campaignProblems(engine, run) {
     if (!Array.isArray(player.eventLog)) fail(`${id} : pas de journal`)
     if (!Array.isArray(player.inventory)) fail(`${id} : pas de sac`)
     if (!(player.hp >= 0)) fail(`${id} : ${player.hp} PV`)
+    if (!Number.isFinite(player.gold) || player.gold < 0) fail(`${id} : ${player.gold} or`)
+    const table = player.twentyOne
+    if (table) {
+      // une partie de 21 : des totaux qui sont la somme des dés, une issue seulement quand elle est finie
+      if (!['player', 'npc', 'over'].includes(table.turn)) fail(`${id} : partie de 21 dans l'état ${table.turn}`)
+      for (const hand of [table.player, table.npc]) {
+        const total = (hand?.rolls ?? []).flat().reduce((sum, value) => sum + value, 0)
+        if (!hand || hand.total !== total) fail(`${id} : partie de 21, total ${hand?.total} pour ${total} aux dés`)
+      }
+      if ((table.turn === 'over') !== Boolean(table.outcome)) fail(`${id} : partie de 21 ${table.turn} avec l'issue ${table.outcome}`)
+      if (!(table.stake > 0)) fail(`${id} : partie de 21 sans mise`)
+    }
     for (const item of [...(player.inventory ?? []), player.equipment?.weapon, ...(player.pendingLootModal?.items ?? [])]) {
       if (item?.kind === 'equipment' && item.slot === 'weapon' && !WEAPON_TYPES.includes(item.weaponType)) {
         fail(`${id} : ${item.name} a un type d'arme inconnu (${item.weaponType})`)
       }
+    }
+  }
+
+  for (const [mapId, state] of Object.entries(run.world.maps ?? {})) {
+    for (const npc of state.npcs ?? []) {
+      if (npc.role === 'gambler' && !(npc.purse >= 0)) fail(`${mapId} : le joueur de dés ${npc.name} a une bourse de ${npc.purse}`)
     }
   }
 

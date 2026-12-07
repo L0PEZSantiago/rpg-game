@@ -732,3 +732,43 @@ test('venir avec son personnage : en retard sur le groupe, il est rattrapé ; en
   host.close()
 })
 
+
+test('21 chez un invité : il mise et joue par l’hôte, qui tire les dés ; sa copie suit', async () => {
+  await modules()
+  const { engine } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder, actions } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const npc = holder.run.world.maps[me().mapId].npcs.find((entry) => entry.role === 'gambler')
+  assert.ok(npc, 'le joueur de dés de la première carte')
+  me().gold = 200
+  npc.purse = 200
+  host.flush()
+  // une mise inventée, un coup sans partie : refusés par l'hôte
+  assert.equal((await guest.act('startTwentyOne', [npc.id, 9999])).ok, false)
+  assert.equal((await guest.act('playTwentyOne', ['two'])).ok, false)
+  assert.equal(me().gold, 200)
+  const started = await guest.act('startTwentyOne', [npc.id, 25])
+  assert.equal(started.ok, true)
+  assert.equal(me().gold, 175)
+  assert.equal(mirror.run.players.p2.twentyOne.stake, 25, 'la copie de l’invité a la partie')
+  assert.equal(holder.run.players.p1.twentyOne, undefined, 'la partie est la sienne, pas celle de l’hôte')
+  let last = null
+  for (let guard = 0; guard < 30 && me().twentyOne.turn !== 'over'; guard += 1) {
+    last = await guest.act('playTwentyOne', [me().twentyOne.player.total >= 17 ? 'stand' : 'one'])
+    assert.equal(last.ok, true)
+    assert.ok(last.steps.length >= 1 && last.steps[0].who === 'player', 'les lancers reviennent à l’invité, à rejouer')
+    assert.deepEqual(mirror.run.players.p2.twentyOne, me().twentyOne, 'sa copie est à jour quand le résultat arrive')
+  }
+  assert.equal(me().twentyOne.turn, 'over')
+  assert.equal(me().gold + npc.purse, 400, 'l’or reste entre eux deux')
+  assert.equal(mirror.run.players.p2.gold, me().gold)
+  await guest.act('leaveTwentyOne', [])
+  assert.equal(me().twentyOne, undefined)
+  assert.equal(mirror.run.players.p2.twentyOne, undefined)
+  assert.ok(actions.every((entry) => entry.pid === 'p2'))
+  guest.leave?.()
+  host.close?.()
+})

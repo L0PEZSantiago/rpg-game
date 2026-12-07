@@ -145,6 +145,28 @@ const RECIPES = {
   },
   /** coup dans le vide */
   whoosh: () => noise({ from: 900, to: 2800, dur: 0.16, gain: 0.07, q: 2 }),
+  /** jet de flammes qui s'allume : un souffle qui gronde */
+  flame: () => {
+    noise({ from: 420, to: 1500, dur: 0.38, gain: 0.07, q: 0.7 })
+    noise({ from: 2600, to: 900, at: 0.05, dur: 0.3, gain: 0.03, q: 1.4 })
+  },
+  /** brûlure : crépitement sec */
+  burn: () => {
+    noise({ from: 3200, to: 700, dur: 0.22, gain: 0.09, q: 1.2 })
+    tone({ type: 'sawtooth', from: 260, to: 90, dur: 0.16, gain: 0.05 })
+  },
+  /** mur de pierre qui s'abat : choc sourd, puis la poussière */
+  slam: () => {
+    tone({ type: 'sine', from: 120, to: 38, dur: 0.32, gain: 0.3 })
+    tone({ type: 'square', from: 70, to: 40, dur: 0.12, gain: 0.08 })
+    noise({ from: 260, to: 90, dur: 0.3, gain: 0.16, q: 0.6 })
+    noise({ from: 1800, to: 500, at: 0.08, dur: 0.35, gain: 0.04, q: 0.9 })
+  },
+  /** mur de pierre qui se relève : la pierre frotte la pierre */
+  grind: () => {
+    noise({ from: 180, to: 320, dur: 0.5, gain: 0.1, q: 1.6 })
+    tone({ type: 'sine', from: 55, to: 80, dur: 0.45, gain: 0.12 })
+  },
   /** étincelles : gain, récompense */
   sparkle: () => {
     ;[783.99, 987.77, 1174.66, 1567.98].forEach((freq, index) => tone({ from: freq, at: index * 0.055, dur: 0.2, gain: 0.06 }))

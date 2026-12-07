@@ -55,6 +55,16 @@ const SPRITE_FILTERS = {
 const MARK_TODO = ['.ooo.', 'ohhmo', 'ohmmo', 'ohmmo', 'ohmmo', '.omo.', '.ooo.', 'ohmmo', '.ooo.']
 const MARK_DONE = ['.......oo', '......ohmo', '.....ohmo.', 'oo..ohmo..', 'ohmoohmo..', '.ohmhmo...', '..ohmo....', '...oo.....'].map((row) => row.padEnd(10, '.'))
 
+/** Pièges : durées des transitions, en millisecondes. */
+const FLAME_RISE_MS = 150
+const FLAME_FALL_MS = 220
+const GATE_DROP_MS = 170
+const GATE_RISE_MS = 460
+const SHAKE_MS = 300
+
+/** Silhouette d'un jet de flammes : hauteur de chacune de ses huit colonnes, en pixels d'art. */
+const FLAME_PROFILE = [6, 10, 14, 17, 17, 14, 10, 6]
+
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v)
 
 export function createCaveRenderer(canvas) {
@@ -93,6 +103,12 @@ export function createCaveRenderer(canvas) {
   const embers = []
   let emberDebt = 0
   const flashes = new Map()
+  /** Où en est l'animation de chaque piège vu : « case:nature » → { state, prev, since }. */
+  const trapFx = new Map()
+  /** Poussière, fumée, étincelles des pièges : positions en cases. */
+  const puffs = []
+  /** Secousse de l'écran quand un mur s'abat : { start, power }. */
+  let shake = null
   const stats = { frameMs: 0, frames: 0 }
 
   let hover = null
@@ -379,6 +395,9 @@ export function createCaveRenderer(canvas) {
       else if (cell.lever) glow(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
       else if (cell.resource) glow(cx, cy, unit, [200, 220, 180], 0.22)
       if (cell.enemy) glow(cx, cy, unit * 1.05, [255, 90, 70], 0.2)
+      // un jet de flammes éclaire le couloir ; juste avant, sa grille rougeoie
+      if (cell.flame === 'fire') glow(cx, cy - unit * 0.35, unit * (2.7 + (scene.reducedMotion ? 0 : Math.sin(now / 60 + cell.x) * 0.15)), [255, 160, 70], 0.95)
+      else if (cell.flame === 'warn') glow(cx, cy, unit * 1.2, [255, 110, 40], scene.reducedMotion ? 0.4 : 0.3 + 0.25 * Math.sin(now / 55))
       // l'eau (ou la lave) renvoie un peu de lumière
       if (cell.tile === '~') glow(cx, cy, unit * 1.3, waterGlow, 0.3)
     }
@@ -612,6 +631,217 @@ export function createCaveRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over'
   }
 
+  /* ───────── Pièges qui vivent ───────── */
+  /** Note l'état d'un piège et l'instant où il a changé : c'est ce qui rythme ses animations. */
+  function fxState(key, state, now) {
+    let entry = trapFx.get(key)
+    if (!entry) {
+      // vu pour la première fois : il est déjà dans cet état, pas de transition à jouer
+      entry = { state, prev: state, since: -1e9 }
+      trapFx.set(key, entry)
+    } else if (entry.state !== state) {
+      entry.prev = entry.state
+      entry.state = state
+      entry.since = now
+      entry.done = false
+    }
+    return entry
+  }
+
+  /** Un rectangle en pixels d'art dans la case dont le coin est (x0, y0). */
+  function art(x0, y0, ax, ay, aw, ah, color) {
+    const u = tile / ART
+    ctx.fillStyle = color
+    ctx.fillRect(Math.round(x0 + ax * u), Math.round(y0 + ay * u), Math.max(1, Math.round((ax + aw) * u) - Math.round(ax * u)), Math.max(1, Math.round((ay + ah) * u) - Math.round(ay * u)))
+  }
+
+  function puff(x, y, { vx = 0, vy = 0, span = 0.6, color = [200, 190, 170], size = 1, gravity = 0 }) {
+    if (puffs.length < 160) puffs.push({ x, y, vx, vy, life: 0, span, color, size, gravity })
+  }
+
+  /** Au sol, sous les personnages : la bouche d'un jet de flammes, la dalle et les dents d'une herse. */
+  function drawTrapFloor(scene, now) {
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      if (cell.flame) {
+        // une grille de fer sur une fosse, la pierre noircie autour : elle rougeoie avant de cracher
+        const blink = scene.reducedMotion ? 0.7 : 0.5 + 0.5 * Math.sin(now / 55)
+        const pit = cell.flame === 'fire' ? '#fff2c0' : cell.flame === 'warn' ? `rgba(255, ${Math.round(110 + blink * 70)}, 40, ${0.6 + blink * 0.4})` : '#050302'
+        const iron = cell.flame === 'fire' ? '#ffb060' : cell.flame === 'warn' ? '#c8743a' : '#4d3f34'
+        art(x, y, 2, 6, 12, 9, 'rgba(0, 0, 0, 0.3)')
+        art(x, y, 3, 7, 10, 7, 'rgba(0, 0, 0, 0.28)')
+        art(x, y, 4, 7, 8, 7, '#1b1410')
+        art(x, y, 4, 7, 8, 1, '#5a493c')
+        art(x, y, 5, 8, 6, 5, pit)
+        // deux barreaux en travers : trois fentes
+        art(x, y, 5, 9, 6, 1, iron)
+        art(x, y, 5, 11, 6, 1, iron)
+        if (cell.flame === 'idle') {
+          // une braise au fond : on sait ce qui dort là-dessous
+          const ember = scene.reducedMotion ? 0.5 : 0.35 + 0.25 * Math.sin(now / 420 + cell.x * 2.1)
+          art(x, y, 7, 10, 2, 1, `rgba(214, 74, 26, ${ember})`)
+          art(x, y, 6, 12, 1, 1, `rgba(214, 74, 26, ${ember * 0.7})`)
+        }
+      }
+      if (cell.plate) {
+        // une dalle à peine plus claire que le sol, sertie d'un clou de bronze : on la voit si on regarde
+        art(x, y, 3, 5, 10, 9, 'rgba(13, 9, 6, 0.6)')
+        art(x, y, 4, 6, 8, 7, 'rgba(150, 138, 120, 0.5)')
+        art(x, y, 4, 6, 8, 1, 'rgba(226, 210, 176, 0.5)')
+        art(x, y, 4, 6, 1, 7, 'rgba(226, 210, 176, 0.35)')
+        art(x, y, 4, 12, 8, 1, 'rgba(0, 0, 0, 0.42)')
+        art(x, y, 11, 6, 1, 7, 'rgba(0, 0, 0, 0.3)')
+        art(x, y, 7, 9, 2, 2, 'rgba(196, 146, 54, 0.85)')
+      }
+      if (cell.gate === 'armed') {
+        // là où le mur tombera : une rainure au sol, et ses dents de fer qui dépassent du plafond
+        art(x, y, 1, 14, 14, 1, 'rgba(8, 5, 3, 0.55)')
+        for (let tooth = 0; tooth < 5; tooth += 1) {
+          art(x, y, 1 + tooth * 3, 0, 2, 2, '#2a221c')
+          art(x, y, 1 + tooth * 3, 2, 1, 1, '#2a221c')
+          art(x, y, 1 + tooth * 3, 0, 2, 1, '#5a4c40')
+        }
+      }
+    }
+  }
+
+  /** Le mur d'une herse : un bloc de pierre cerclé de fer, qui tombe d'un coup, tremble, puis remonte. */
+  function drawGates(scene, now, alpha) {
+    for (const cell of scene.cells) {
+      if (!cell.gate || !cell.discovered) continue
+      const entry = fxState(`${cell.x},${cell.y}:gate`, cell.gate, now)
+      const age = now - entry.since
+      const down = cell.gate === 'closed' || cell.gate === 'opening'
+      const quick = scene.reducedMotion
+      let lift = 0
+      let opacity = 1
+      if (down) {
+        if (entry.prev === 'armed' && !quick && age < GATE_DROP_MS) {
+          const t = age / GATE_DROP_MS
+          lift = (1 - t * t) * tile
+          opacity = Math.min(1, t * 3)
+        } else if (entry.prev === 'armed' && !entry.done) {
+          // il touche le sol : la poussière vole, l'écran tremble
+          entry.done = true
+          if (!quick) {
+            shake = { start: now, power: tile * 0.07 }
+            for (let n = 0; n < 16; n += 1) {
+              const side = n % 2 ? 1 : -1
+              puff(cell.x + 0.5 + side * Math.random() * 0.5, cell.y + 0.92, { vx: side * (0.5 + Math.random() * 1.4), vy: -0.2 - Math.random() * 0.9, span: 0.5 + Math.random() * 0.5, color: [196, 184, 160], size: Math.random() < 0.3 ? 2 : 1 })
+            }
+          }
+        }
+        if (cell.gate === 'opening' && !quick) {
+          // il tremble avant de remonter, et s'effrite
+          if (Math.random() < 0.25) puff(cell.x + Math.random(), cell.y + 0.1 + Math.random() * 0.5, { vy: 0.6 + Math.random(), span: 0.5, color: [170, 160, 140], gravity: 2 })
+        }
+      } else if (cell.gate === 'spent' && entry.prev !== 'spent' && entry.prev !== 'armed' && !quick && age < GATE_RISE_MS) {
+        const t = age / GATE_RISE_MS
+        lift = t * t * tile
+        opacity = 1 - t * t
+      } else {
+        continue
+      }
+      const jitter = cell.gate === 'opening' && !quick ? Math.round(Math.sin(now / 28) * (tile / ART)) : 0
+      const x = cell.x * tile + jitter
+      const y = cell.y * tile - lift
+      ctx.globalAlpha = opacity * alpha
+      // dessus du bloc, puis sa face en moellons
+      art(x, y, 0, 0, 16, 16, '#120e0b')
+      art(x, y, 1, 1, 14, 6, '#6e665a')
+      art(x, y, 1, 1, 14, 1, '#93897a')
+      art(x, y, 1, 7, 14, 8, '#3f3932')
+      art(x, y, 1, 7, 14, 1, '#57503f')
+      art(x, y, 1, 10, 14, 1, '#262019')
+      art(x, y, 1, 13, 14, 1, '#262019')
+      for (const [ax, ay] of [[6, 8], [11, 8], [4, 11], [9, 11], [6, 14], [11, 14]]) art(x, y, ax, ay, 1, ay === 14 ? 1 : 2, '#262019')
+      // cerclages de fer et rivets
+      for (const ax of [3, 12]) {
+        art(x, y, ax, 1, 1, 14, '#1c1917')
+        for (const ay of [2, 8, 13]) art(x, y, ax, ay, 1, 1, '#9a9488')
+      }
+      ctx.globalAlpha = 1
+    }
+  }
+
+  /** Le feu lui-même, par-dessus la pénombre : il éclaire, il ne se laisse pas assombrir. */
+  function drawFlames(scene, now) {
+    const u = tile / ART
+    for (const cell of scene.cells) {
+      if (!cell.flame || !cell.discovered) continue
+      const entry = fxState(`${cell.x},${cell.y}:flame`, cell.flame, now)
+      const age = now - entry.since
+      const quick = scene.reducedMotion
+      let power = 0
+      if (cell.flame === 'fire') power = quick ? 1 : clamp01(age / FLAME_RISE_MS)
+      else if (entry.prev === 'fire' && !quick && age < FLAME_FALL_MS) power = 1 - age / FLAME_FALL_MS
+      if (cell.flame !== 'fire' && entry.prev === 'fire' && !entry.done) {
+        // il s'éteint : un peu de fumée
+        entry.done = true
+        if (!quick) for (let n = 0; n < 7; n += 1) puff(cell.x + 0.35 + Math.random() * 0.3, cell.y + 0.4 - Math.random() * 0.4, { vx: (Math.random() - 0.5) * 0.3, vy: -0.5 - Math.random() * 0.6, span: 0.7 + Math.random() * 0.5, color: [120, 112, 104], size: 2 })
+      }
+      const x = cell.x * tile
+      const y = cell.y * tile
+      if (cell.flame === 'warn' && !quick) {
+        // étincelles qui sautent de la grille
+        for (let n = 0; n < 3; n += 1) {
+          const cycle = (now / 260 + hash2(cell.x, cell.y, n + 31)) % 1
+          const ax = 5 + hash2(cell.x + n, cell.y, Math.floor(now / 260) + n) * 6
+          ctx.fillStyle = `rgba(255, ${Math.round(200 - cycle * 120)}, 80, ${1 - cycle})`
+          ctx.fillRect(Math.round(x + ax * u), Math.round(y + (8 - cycle * 7) * u), Math.max(1, Math.round(u)), Math.max(1, Math.round(u)))
+        }
+      }
+      if (power <= 0) continue
+      const t = quick ? 0 : now / 1000
+      const base = y + 12 * u
+      for (let col = 0; col < 8; col += 1) {
+        const flicker = quick ? 0 : Math.sin(t * 19 + col * 1.9 + cell.x) * 1.6 + Math.sin(t * 31 + col * 0.7) * 1.1 + (hash2(col, Math.floor(now / 70), cell.x * 7 + cell.y) - 0.5) * 2.4
+        const height = Math.max(0, (FLAME_PROFILE[col] + flicker) * power)
+        const cx = x + (4 + col) * u
+        const w = Math.max(1, Math.round(x + (5 + col) * u) - Math.round(cx))
+        // trois peaux : rouge sombre dehors, orange, cœur clair
+        ctx.globalCompositeOperation = 'source-over'
+        ctx.fillStyle = 'rgba(214, 62, 22, 0.88)'
+        ctx.fillRect(Math.round(cx), Math.round(base - height * u), w, Math.round(height * u))
+        ctx.globalCompositeOperation = 'lighter'
+        ctx.fillStyle = 'rgba(255, 150, 38, 0.9)'
+        ctx.fillRect(Math.round(cx), Math.round(base - height * 0.72 * u), w, Math.round(height * 0.72 * u))
+        if (col >= 2 && col <= 5) {
+          ctx.fillStyle = 'rgba(255, 238, 170, 0.85)'
+          ctx.fillRect(Math.round(cx), Math.round(base - height * 0.42 * u), w, Math.round(height * 0.42 * u))
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over'
+      if (!quick && cell.flame === 'fire') {
+        // langues de feu qui se détachent, braises qui montent
+        if (Math.random() < 0.5) puff(cell.x + 0.3 + Math.random() * 0.4, cell.y - 0.2 + Math.random() * 0.3, { vx: (Math.random() - 0.5) * 0.5, vy: -1.4 - Math.random() * 1.2, span: 0.35 + Math.random() * 0.3, color: [255, 170 + Math.round(Math.random() * 60), 60], size: Math.random() < 0.4 ? 2 : 1 })
+      }
+    }
+  }
+
+  function drawPuffs(scene, dt) {
+    if (!puffs.length) return
+    const px = Math.max(1, Math.round(tile / ART))
+    for (let i = puffs.length - 1; i >= 0; i -= 1) {
+      const p = puffs[i]
+      p.life += dt
+      if (p.life >= p.span || scene.reducedMotion) {
+        puffs.splice(i, 1)
+        continue
+      }
+      p.vy += p.gravity * dt
+      p.x += p.vx * dt
+      p.y += p.vy * dt
+      p.vx *= 1 - dt * 2.2
+      const t = p.life / p.span
+      const [r, g, b] = p.color
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${(1 - t) * 0.9})`
+      ctx.fillRect(Math.round(p.x * tile), Math.round(p.y * tile), px * p.size, px * p.size)
+    }
+  }
+
   function drawVignette() {
     const cx = canvas.width / 2
     const cy = canvas.height / 2
@@ -633,20 +863,27 @@ export function createCaveRenderer(canvas) {
     ctx.imageSmoothingEnabled = false
     ctx.drawImage(terrain, 0, 0, canvas.width, canvas.height)
     drawWater(scene, now)
+    drawTrapFloor(scene, now)
 
     const sprites = []
     cellSprites(sprites, scene, now)
     actorSprites(sprites, scene, now, withHero)
     drawSprites(sprites, 1, true)
+    drawGates(scene, now, 1)
 
     drawLight(scene, now)
 
     // rappel non éclairé : entités et héros restent lisibles hors du halo
     ctx.globalCompositeOperation = 'source-over'
     drawSprites(sprites, 0.42, false)
+    drawGates(scene, now, 0.5)
+    drawFlames(scene, now)
     drawMarkers(scene, now)
     drawAllyNames(scene)
-    if (withParticles) drawParticles(scene, now, dt)
+    if (withParticles) {
+      drawPuffs(scene, dt)
+      drawParticles(scene, now, dt)
+    }
   }
 
   function frame(scene, now) {
@@ -660,6 +897,12 @@ export function createCaveRenderer(canvas) {
     const part = scene.part ?? 0
     const moved = view.mapId === scene.mapId && view.part !== part
     if (view.mapId !== scene.mapId) slide = null
+    if (view.mapId !== scene.mapId || moved) {
+      // d'autres cases : les pièges qu'on y voit n'ont pas de transition en cours
+      trapFx.clear()
+      puffs.length = 0
+      shake = null
+    }
     if (moved) {
       slide = null
       if (lastScene && lastScene.cells.length === cols * rows && !scene.reducedMotion) {
@@ -686,7 +929,24 @@ export function createCaveRenderer(canvas) {
       hero.start = now
     }
 
+    // un mur qui s'abat secoue l'écran un instant
+    let jolt = null
+    if (shake && !slide && !scene.reducedMotion) {
+      const t = (now - shake.start) / SHAKE_MS
+      if (t >= 1) shake = null
+      else if (t >= 0) {
+        const fade = (1 - t) * shake.power
+        jolt = { x: Math.round(Math.sin(now / 17) * fade), y: Math.round(Math.cos(now / 13) * fade) }
+      }
+    }
+    if (jolt) {
+      ctx.fillStyle = '#000'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.save()
+      ctx.translate(jolt.x, jolt.y)
+    }
     drawScene(scene, now, dt, !slide, true)
+    if (jolt) ctx.restore()
 
     if (slide) {
       const t = clamp01((now - slide.start) / SLIDE_MS)

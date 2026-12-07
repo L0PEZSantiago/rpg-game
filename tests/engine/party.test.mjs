@@ -18,10 +18,12 @@ function sharedFight({ difficulty = 'normal', withReinforcement = true } = {}) {
   const mapId = data.MAP_ORDER[0]
   const state = run.world.maps[mapId]
   const map = engine.mapOf(run, mapId)
-  const basics = state.enemies.filter((enemy) => enemy.alive && !enemy.isBoss)
-  const target = basics[0]
   const free = (x, y) => data.mapIsWalkable(map, x, y, state.tiles) && !engine.enemyAtPosition(run, x, y, mapId)
   const around = (cell) => [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: cell.x + dx, y: cell.y + dy })).filter((c) => free(c.x, c.y))
+  const all = state.enemies.filter((enemy) => enemy.alive && !enemy.isBoss)
+  // l'ennemi engagé : le premier qui a de la place autour de lui (deux joueurs, et un renfort)
+  const target = all.find((enemy) => around(enemy).length >= 3) ?? all.find((enemy) => around(enemy).length >= 2) ?? all[0]
+  const basics = [target, ...all.filter((enemy) => enemy !== target)]
   // un second monstre tout près, pour le renfort ; les autres loin
   for (const other of basics.slice(1)) {
     other.x = -50
@@ -400,10 +402,13 @@ test('en solo, rien ne change : le butin arrive dans le sac, pas de bourse sur l
     assert.equal(engine.isGroupCombat(combat), false)
     assert.equal(combat.party, undefined)
     assert.equal(engine.combatViewOf(run, 'p1'), combat, 'en duel, la vue est le combat lui-même')
-    combat.enemyHp = 1
-    combat.actor = 'player'
-    combat.playerAp = 6
-    engine.playerNormalAttack(run, 'p1')
+    // un coup peut être esquivé : on frappe jusqu'à ce qu'il porte
+    for (let guard = 0; guard < 20 && enemy.alive; guard += 1) {
+      combat.enemyHp = 1
+      combat.actor = 'player'
+      combat.playerAp = 6
+      engine.playerNormalAttack(run, 'p1')
+    }
     assert.equal(enemy.alive, false)
     assert.equal(state.lootBags, undefined)
     assert.equal(run.players.p1.pendingLootModal.bag, undefined)
@@ -432,6 +437,8 @@ test('en solo, rien ne change : le butin arrive dans le sac, pas de bourse sur l
 
 test('les ennemis s’en prennent surtout au plus menaçant', () => {
   const { engine } = game
+  let firstOnAna = 0
+  let firstOnBo = 0
   let hitsOnAna = 0
   let hitsOnBo = 0
   for (let seed = 10; seed < 40; seed += 1) {
@@ -440,13 +447,75 @@ test('les ennemis s’en prennent surtout au plus menaçant', () => {
       combat.party.p1.threat = 500
       combat.party.p2.threat = 0
       const hp = { p1: run.players.p1.hp, p2: run.players.p2.hp }
+      const seq = combat.feedSeq ?? 0
       engine.endPlayerTurn(run, 'p1')
       enemyPhase(run)
+      // la première victime du monstre (il peut se tourner vers l'autre ensuite)
+      const first = (combat.feed ?? []).find((entry) => entry.seq > seq && entry.side === 'enemy')
+      if (first?.pid === 'p1') firstOnAna += 1
+      if (first?.pid === 'p2') firstOnBo += 1
       if (run.players.p1.hp < hp.p1) hitsOnAna += 1
       if (run.players.p2.hp < hp.p2) hitsOnBo += 1
     })
   }
-  assert.ok(hitsOnAna > hitsOnBo * 1.5, `Ana (menaçante) touchée ${hitsOnAna} fois, Bo ${hitsOnBo}`)
+  assert.ok(firstOnAna > firstOnBo * 1.5, `Ana (menaçante) visée d’abord ${firstOnAna} fois, Bo ${firstOnBo}`)
+  assert.ok(hitsOnAna > hitsOnBo, `Ana (menaçante) touchée ${hitsOnAna} fois, Bo ${hitsOnBo}`)
+})
+
+test('un monstre répartit parfois ses actions d’un même tour sur plusieurs joueurs', () => {
+  const { engine } = game
+  let phases = 0
+  let split = 0
+  let announced = 0
+  for (let seed = 100; seed < 220; seed += 1) {
+    seeded(seed, () => {
+      const { run, combat, target } = sharedFight({ withReinforcement: false })
+      // deux joueurs solides : personne ne tombe pendant la phase
+      for (const pid of ['p1', 'p2']) run.players[pid].hp = 9999
+      const seq = combat.feedSeq ?? 0
+      const logs = { p1: run.players.p1.eventLog.length, p2: run.players.p2.eventLog.length }
+      engine.endPlayerTurn(run, 'p1')
+      enemyPhase(run)
+      const lines = (combat.feed ?? []).filter((entry) => entry.seq > seq && entry.side === 'enemy')
+      if (lines.length < 2) return
+      assert.ok(lines.every((entry) => entry.foe.id === target.id), 'un seul monstre agit')
+      phases += 1
+      const victims = new Set(lines.map((entry) => entry.pid))
+      const turned = [...run.players.p1.eventLog, ...run.players.p2.eventLog].some((line) => /se tourne vers/.test(line))
+      if (victims.size > 1) {
+        split += 1
+        // chacun le lit dans son journal
+        assert.ok(turned, 'le changement de cible est annoncé')
+        assert.ok(run.players.p1.eventLog.length > logs.p1 && run.players.p2.eventLog.length > logs.p2)
+      }
+      if (turned) announced += 1
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+  assert.ok(phases >= 40, `assez de tours à deux actions pour juger (${phases})`)
+  const share = split / phases
+  assert.ok(share > 0.15 && share < 0.6, `le monstre change de cible dans ${Math.round(share * 100)} % des tours à plusieurs actions`)
+  assert.ok(announced >= split)
+})
+
+test('en duel, ou face à un seul joueur debout, un monstre ne change pas de cible', () => {
+  const { engine } = game
+  for (let seed = 300; seed < 330; seed += 1) {
+    seeded(seed, () => {
+      const { run, combat } = sharedFight({ withReinforcement: false })
+      run.players.p1.hp = 9999
+      // Bo est à terre : il ne reste qu'Ana à frapper
+      run.players.p2.hp = 0
+      run.players.p2.dead = true
+      combat.party.p2.down = true
+      const seq = combat.feedSeq ?? 0
+      engine.endPlayerTurn(run, 'p1')
+      enemyPhase(run)
+      const lines = (combat.feed ?? []).filter((entry) => entry.seq > seq && entry.side === 'enemy')
+      assert.ok(lines.every((entry) => entry.pid === 'p1'), 'seule Ana est visée')
+      assert.ok(!run.players.p1.eventLog.some((line) => /se tourne vers/.test(line)))
+    })
+  }
 })
 
 test('un joueur qui tombe reste à terre ; un allié le relève avec une pierre ; tous à terre, le combat est perdu', () => {
@@ -857,6 +926,69 @@ test('un joueur qui tombe au début de son tour (poison) passe la main au suivan
     assert.equal(engine.playerNormalAttack(run, second).ok, true)
     // le poison n'a mordu qu'une fois : le suivant n'a pas commencé deux fois son tour
     assert.equal(combat.feed.filter((entry) => entry.side === 'tick' && entry.pid === second).length, 0)
+  })
+})
+
+test('un joueur étourdi ou endormi ne fait attendre personne : son tour passe tout seul', () => {
+  const { engine } = game
+  for (const stat of ['stun', 'sleep']) {
+    seeded(93, () => {
+      const { run, combat } = sharedFight({ withReinforcement: false })
+      combat.enemyStats.attack = 1
+      // un tour complet, pour connaître l'ordre : le premier à jouer sera incapable d'agir au tour suivant
+      engine.endPlayerTurn(run, 'p1')
+      enemyPhase(run)
+      const [first, second] = combat.order
+      const sheet = combat.participants[0] === first ? combat : combat.allies[first]
+      sheet.playerEffects.push({ id: 'ko', type: 'debuff', stat, value: 1, turns: 2 })
+      allEndTurn(run, combat)
+      const turnBefore = combat.turn
+      const logs = { [first]: run.players[first].eventLog.length, [second]: run.players[second].eventLog.length }
+      const seq = combat.feedSeq ?? 0
+      enemyPhase(run)
+      assert.equal(combat.actor, 'player', `${stat} : c’est le tour des joueurs`)
+      assert.equal(combat.turn, turnBefore + 1, 'un seul tour est passé')
+      assert.equal(combat.turnOf, second, `${stat} : la main est déjà au suivant, sans attendre le chrono`)
+      assert.equal(combat.party[first].ready, true, 'son tour est compté comme joué')
+      assert.ok(!run.players[first].dead)
+      assert.ok(run.players[first].eventLog.length > logs[first] && run.players[first].eventLog.some((line) => /Tu ne peux pas agir/.test(line)))
+      assert.ok(run.players[second].eventLog.some((line) => /ne peut pas agir : la main passe/.test(line)), 'son allié le lit aussi')
+      const skip = combat.feed.find((entry) => entry.seq > seq && entry.kind === 'skip')
+      assert.deepEqual([skip?.side, skip?.pid], ['tick', first], 'le fil du combat le dit')
+      // le suivant joue normalement, puis les ennemis : personne n'a rien attendu
+      assert.ok(engine.combatViewOf(run, second).playerAp > 0)
+      assert.equal(engine.playerNormalAttack(run, second).ok, true)
+      endTurnOf(run, combat, second)
+      assert.equal(combat.actor, 'enemy')
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+})
+
+test('tous les joueurs incapables d’agir : le tour va droit aux ennemis, le combat ne se fige pas', () => {
+  const { engine } = game
+  seeded(94, () => {
+    const { run, combat } = sharedFight({ withReinforcement: false })
+    combat.enemyStats.attack = 1
+    engine.endPlayerTurn(run, 'p1')
+    enemyPhase(run)
+    for (const pid of combat.participants) {
+      const sheet = combat.participants[0] === pid ? combat : combat.allies[pid]
+      // deux tours : le premier s'use en finissant le tour en cours, le second les prend au tour suivant
+      sheet.playerEffects.push({ id: `ko_${pid}`, type: 'debuff', stat: 'stun', value: 1, turns: 2 })
+    }
+    allEndTurn(run, combat)
+    const turnBefore = combat.turn
+    // la phase des ennemis, puis le tour des joueurs qui passe tout seul, puis de nouveau les ennemis
+    engine.tickWorld(run, 1000)
+    engine.tickWorld(run, 1000)
+    assert.ok(run.combats.includes(combat))
+    assert.equal(combat.actor, 'enemy', 'les deux joueurs ont passé : c’est déjà aux ennemis')
+    assert.ok(combat.turn >= turnBefore + 2)
+    // l'étourdissement est tombé : au tour suivant, chacun rejoue
+    enemyPhase(run)
+    assert.equal(combat.actor, 'player')
+    assert.ok(engine.combatViewOf(run, combat.turnOf).playerAp > 0)
   })
 })
 

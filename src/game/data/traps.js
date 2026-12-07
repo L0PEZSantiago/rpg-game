@@ -1,7 +1,13 @@
 // Pièges de terrain : contrairement aux coffres piégés (surprise, invisibles), ce sont
 // des dangers visibles sur la carte, placés par le design de chaque map, que le joueur
-// peut repérer et contourner. Ils infligent des dégâts à celui qui marche dessus, et
-// sont à usage unique (désamorcés après un premier déclenchement).
+// peut repérer et contourner.
+//
+//   spike  chausse-trape : blesse celui qui marche dessus, une seule fois (désamorcée ensuite).
+//   flame  jet de flammes : une bouche dans le sol qui crache le feu à intervalles réguliers ; elle
+//          rougeoie juste avant. On passe entre deux jets. Elle ne s'épuise jamais.
+//   gate   herse : une dalle dans un couloir ; quand on marche dessus en venant de l'entrée, un mur
+//          de pierre s'abat sur la case qu'on vient de quitter. Il faut avancer (ou faire le tour) :
+//          il ne se relève qu'au bout d'un moment. Une seule fois.
 
 export const TRAP_TYPES = {
   spike: {
@@ -12,4 +18,42 @@ export const TRAP_TYPES = {
     triggerText: 'Des pointes acérées transpercent vos appuis !',
     debuff: { stat: 'defensePercent', value: 0.15, turns: 2 },
   },
+  flame: {
+    id: 'flame',
+    label: 'Jet de flammes',
+    icon: '/assets/Icons/trap_spike.svg',
+    damagePercent: 0.1,
+    triggerText: 'Une gerbe de feu jaillit du sol !',
+  },
+  gate: {
+    id: 'gate',
+    label: 'Herse',
+    icon: '/assets/Icons/trap_spike.svg',
+    triggerText: 'Un mur de pierre s’abat derrière toi : impossible de reculer !',
+  },
+}
+
+/** La case d'un mur de herse abattu, dans les cases d'une carte : ni sol, ni mur du décor. */
+export const GATE_TILE = '='
+
+/** Durées des pièges qui vivent, en millisecondes. */
+export const TRAP_TIMING = Object.freeze({
+  /** Un jet de flammes recommence à ce rythme : il brûle `flameFire`, après avoir rougeoyé `flameWarn`. */
+  flameCycle: 3600,
+  flameFire: 1000,
+  flameWarn: 700,
+  /** Les bouches d'une même rangée s'allument l'une après l'autre, à cet écart. */
+  flameStagger: 500,
+  /** Un mur de herse reste abattu ce temps ; il tremble pendant les dernières `gateWarning`. */
+  gateClosed: 20000,
+  gateWarning: 3000,
+})
+
+/** Où en est un jet de flammes à l'heure `now` du monde : 'fire' (il brûle), 'warn' (il va brûler) ou 'idle'. */
+export function flamePhaseAt(trap, now) {
+  const cycle = TRAP_TIMING.flameCycle
+  const t = (((now - (trap.offset ?? 0)) % cycle) + cycle) % cycle
+  if (t < TRAP_TIMING.flameFire) return 'fire'
+  if (t >= cycle - TRAP_TIMING.flameWarn) return 'warn'
+  return 'idle'
 }
