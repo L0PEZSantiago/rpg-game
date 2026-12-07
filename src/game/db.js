@@ -316,6 +316,12 @@ export function loadCampaign(id) {
  * Elle est tout de suite dans la base en mémoire ; son écriture sur l'appareil suit de peu
  * (voir WRITE_DELAY) et son issue est annoncée par onCampaignWritten.
  */
+/** La campagne telle qu'on l'écrit : sans la discussion du groupe, qui ne dure que le temps de la session. */
+function payloadOf(run) {
+  const { chat: _chat, ...kept } = run
+  return JSON.stringify(kept)
+}
+
 export function saveCampaign(id, run) {
   const now = new Date().toISOString()
   db.run(
@@ -330,7 +336,7 @@ export function saveCampaign(id, run) {
     `,
     {
       $id: id,
-      $payload: JSON.stringify(run),
+      $payload: payloadOf(run),
       $summary: JSON.stringify(campaignSummary(run)),
       $now: now,
     },
@@ -359,7 +365,7 @@ export function importCampaign({ id, run, saveCount = 0 }) {
     `,
     {
       $id: id,
-      $payload: JSON.stringify(run),
+      $payload: payloadOf(run),
       $summary: JSON.stringify(summary),
       $saveCount: saveCount,
       $createdAt: summary.createdAt ?? now,

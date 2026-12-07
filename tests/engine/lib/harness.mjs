@@ -143,6 +143,10 @@ export function campaignProblems(engine, run) {
     for (const npc of state.npcs ?? []) {
       if (npc.role === 'gambler' && !(npc.purse >= 0)) fail(`${mapId} : le joueur de dés ${npc.name} a une bourse de ${npc.purse}`)
     }
+    // un boss par carte ; deux seulement là où le second a été posé, dans une campagne à plusieurs
+    const bosses = (state.enemies ?? []).filter((enemy) => enemy.isBoss)
+    if (bosses.length > (state.twinBoss ? 2 : 1)) fail(`${mapId} : ${bosses.length} boss`)
+    if (state.twinBoss && run.playerOrder.length < 2) fail(`${mapId} : second boss dans une campagne solo`)
   }
 
   const fighters = new Set()

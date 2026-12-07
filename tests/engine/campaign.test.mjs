@@ -152,8 +152,8 @@ test('une campagne exportée puis importée est exactement la même', async () =
     assert.equal(read.campaignId, 'c0ffee00-1234-4abc-8def-0000000000aa')
     assert.equal(read.saveCount, 42)
     assert.equal(read.exportedAt, '2026-12-04T18:00:00.000Z')
-    const { clock: _clock, ...expected } = snapshot
-    assert.deepEqual(read.snapshot, expected, 'tout y est, sauf les minuteurs')
+    const { clock: _clock, chat: _chat, ...expected } = snapshot
+    assert.deepEqual(read.snapshot, expected, 'tout y est, sauf les minuteurs et la discussion du groupe')
 
     const imported = engine.hydrateRun(read.snapshot)
     const local = engine.hydrateRun(snapshot)

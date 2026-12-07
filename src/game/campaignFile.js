@@ -102,7 +102,8 @@ function outsideLinkIn(value, depth = 0) {
  * `snapshot` est la campagne telle qu'enregistrée ; ses minuteurs (clock) ne voyagent pas.
  */
 export async function encodeCampaignFile({ campaignId, saveCount = 0, snapshot, exportedAt = new Date().toISOString() }) {
-  const { clock: _clock, ...campaign } = snapshot
+  // ni les minuteurs, ni la discussion du groupe : elle ne quitte pas la session
+  const { clock: _clock, chat: _chat, ...campaign } = snapshot
   const json = JSON.stringify({
     format: CAMPAIGN_FILE_FORMAT,
     formatVersion: CAMPAIGN_FILE_VERSION,

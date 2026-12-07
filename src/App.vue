@@ -33,6 +33,7 @@ import NpcPanel from './ui/screens/NpcPanel.vue'
 import DiceDuel from './ui/screens/DiceDuel.vue'
 import TwentyOne from './ui/screens/TwentyOne.vue'
 import SpectatorPanel from './ui/screens/SpectatorPanel.vue'
+import ChatWidget from './ui/screens/ChatWidget.vue'
 import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
 import HubScreen from './ui/screens/HubScreen.vue'
@@ -106,7 +107,7 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -200,6 +201,23 @@ const heroWaiting = computed(() => {
 })
 /** La campagne compte plusieurs personnages (absents compris) : règles du jeu à plusieurs. */
 const groupCampaign = computed(() => Boolean(run.value && isGroupCampaign(run.value)))
+
+/*
+ * La discussion du groupe : dès qu'un salon est ouvert (chez l'hôte) ou rejoint (chez un invité). Les
+ * messages sont dans la partie, donc les mêmes chez tous ; on écrit par le moteur, comme pour agir.
+ */
+const chatOpen = ref(false)
+const chatAvailable = computed(() => Boolean(run.value) && coop.role !== 'solo')
+const chatMessages = computed(() => run.value?.chat ?? [])
+
+async function sendChatMessage(text) {
+  const result = await act('sendChat', text)
+  if (result && result.ok === false && result.reason) setInfo(result.reason)
+}
+
+watch(chatAvailable, (available) => {
+  if (!available) chatOpen.value = false
+})
 
 /**
  * Une action du joueur de cet appareil : une fonction du moteur, jouée pour son personnage. Chez un
@@ -1183,6 +1201,20 @@ const COMBAT_CONSUMABLE_GROUP_DEFS = [
 
 
 const isInHub = computed(() => hero.value?.phase === 'hub')
+
+/*
+ * À plusieurs, les cartes avancées sont gardées par deux boss (voir addTwinBoss dans le moteur). On le
+ * dit en arrivant sur une telle carte, et quand le second boss arrive sur celle où l'on se trouve
+ * (ancienne sauvegarde), en plus de la ligne du journal.
+ */
+const bossesHere = computed(() => (activeMapState.value?.enemies ?? []).filter((enemy) => enemy.isBoss && enemy.alive).length)
+watch(
+  () => [hero.value?.mapId ?? null, hero.value?.phase ?? null, bossesHere.value],
+  ([mapId, phase, left], [oldMapId, oldPhase, oldLeft] = []) => {
+    if (left < 2 || phase !== 'exploring') return
+    if (mapId !== oldMapId || phase !== oldPhase || (oldLeft ?? 0) < 2) setInfo('Deux boss à vaincre dans cette zone.')
+  },
+)
 const hubNextLevel = computed(() => (run.value ? nextLevelInfo(run.value, heroId.value) : null))
 const forgeSelectedItem = computed(() => {
   if (!run.value || !forgeSelectedItemId.value) return null
@@ -5609,7 +5641,7 @@ async function usePortalHere() {
       setInfo(result.reason)
     }
   } else if (result.blockedExit) {
-    setInfo('Sortie verrouillee: boss encore vivant.')
+    setInfo(result.bossesLeft > 1 ? `Sortie verrouillée : ${result.bossesLeft} boss encore en vie.` : 'Sortie verrouillée : boss encore en vie.')
   } else if (result.exitChoice) {
     exitChoiceModal.value = {
       portalType: result.portalType,
@@ -5685,7 +5717,7 @@ async function stepHero(dx, dy) {
       }
     }
     if (result.blockedExit) {
-      setInfo('Sortie verrouillee: boss encore vivant.')
+      setInfo(result.bossesLeft > 1 ? `Sortie verrouillée : ${result.bossesLeft} boss encore en vie.` : 'Sortie verrouillée : boss encore en vie.')
     }
     if (result.trapEvent) {
       announceTrap(result.trapEvent)
@@ -6385,20 +6417,58 @@ async function doSellItem(itemId) {
   persistRun()
 }
 
+/*
+ * Au campement, ce qu'un recyclage vient de rapporter : un bandeau en bas de l'écran, qui ne bloque
+ * rien. La fenêtre de butin et la ligne de message n'existent que sur l'écran d'exploration : sans ce
+ * bandeau on recyclait à l'aveugle. On recycle souvent plusieurs objets d'affilée : tant qu'il est
+ * affiché, les gains s'additionnent.
+ *   { count, name, gained: [{ material, quantity }] }
+ */
+const recycleToast = ref(null)
+let recycleToastTimer = null
+
+function showRecycleToast(name, gained) {
+  const current = recycleToast.value
+  const totals = new Map((current?.gained ?? []).map((entry) => [entry.material, entry.quantity]))
+  for (const entry of gained ?? []) {
+    totals.set(entry.material, (totals.get(entry.material) ?? 0) + entry.quantity)
+  }
+  recycleToast.value = {
+    count: (current?.count ?? 0) + 1,
+    name,
+    gained: [...totals].map(([material, quantity]) => ({ material, quantity })),
+  }
+  clearTimeout(recycleToastTimer)
+  recycleToastTimer = setTimeout(() => {
+    recycleToast.value = null
+  }, 4500)
+}
+
+function dismissRecycleToast() {
+  clearTimeout(recycleToastTimer)
+  recycleToast.value = null
+}
+
 async function doRecycleItem(itemId) {
   if (!run.value) return
+  const recycled = hero.value.inventory.find((item) => item.id === itemId)
+  const name = recycled ? itemDisplayName(recycled) : 'Objet'
   const result = await act('recycleItem', itemId)
   if (!result.ok) {
     setInfo(result.reason)
   } else {
-    lootModal.value = {
-      enemyName: 'Objet recyclé',
-      xp: 0,
-      gold: 0,
-      materials: result.gained,
-      items: [],
+    if (isInHub.value) {
+      showRecycleToast(name, result.gained)
+    } else {
+      lootModal.value = {
+        enemyName: 'Objet recyclé',
+        xp: 0,
+        gold: 0,
+        materials: result.gained,
+        items: [],
+      }
+      setInfo(`Recycle: ${materialGainsLabel(result.gained) || 'rien de notable'}.`)
     }
-    setInfo(`Recycle: ${materialGainsLabel(result.gained) || 'rien de notable'}.`)
     playUiSound(UI_SOUND_BANK.craft, 0.28)
   }
   persistRun()
@@ -6953,6 +7023,8 @@ const forgeUpgradeView = computed(() => {
     rate: cost.successRate ?? 1,
     affordable: Boolean(cost.canAfford),
     shard: (cost.successRate ?? 1) < 1 ? { cost: shardCost, stock, style: materialIconStyle('stability_shard'), enabled: stock >= shardCost } : null,
+    // les éclats de boss qu'un échec rendrait
+    bossShardsBack: cost.bossShardsBack ?? 0,
   }
 })
 
@@ -6985,9 +7057,11 @@ const forgeResultView = computed(() => {
     if (result.newRarity) return { tone: 'good', text: `Transcendé : ${rarityLabel(result.newRarity)}`, sub: (result.affixes ?? []).join(' · ') }
     return { tone: 'good', text: 'Amélioration réussie !' }
   }
-  if (result.protectedByShard) return { tone: 'bad', text: 'Échec', sub: 'L’éclat de stabilité a évité le recul.' }
   if (result.newRarity !== undefined) return { tone: 'bad', text: 'Transcendance échouée', sub: 'La rareté est conservée.' }
-  return { tone: 'bad', text: 'Échec', sub: 'La pièce perd un niveau.' }
+  // une amélioration ratée rend ses éclats de boss
+  const back = result.bossShardsBack > 0 ? ` ${result.bossShardsBack} éclat${result.bossShardsBack > 1 ? 's' : ''} de boss rendu${result.bossShardsBack > 1 ? 's' : ''}.` : ''
+  if (result.protectedByShard) return { tone: 'bad', text: 'Échec', sub: `L’éclat de stabilité a évité le recul.${back}` }
+  return { tone: 'bad', text: 'Échec', sub: `La pièce perd un niveau.${back}` }
 })
 
 const benchAddSocketView = computed(() => {
@@ -7516,8 +7590,18 @@ function keyHandler(event) {
     }
     return
   }
+  // Entrée : ouvrir la discussion du groupe (le curseur va dans le champ ; Échap la referme)
+  if (key === 'enter' && chatAvailable.value && !chatOpen.value && !event.defaultPrevented && !event.target?.closest?.('button, a, [role="button"]')) {
+    event.preventDefault()
+    chatOpen.value = true
+    return
+  }
   if (key === 'escape') {
     if (event.defaultPrevented) return
+    if (chatOpen.value) {
+      chatOpen.value = false
+      return
+    }
     const overlay = topOverlay()
     if (dockGroupOpen.value) closeDockGroup()
     else if (questPanelOpen.value) questPanelOpen.value = false
@@ -8238,8 +8322,8 @@ onBeforeUnmount(() => {
           <section class="gs-progress" aria-label="Progression">
             <div v-for="entry in progress.maps" :key="entry.mapId" class="gs-progress__row">
               <strong>{{ MAPS[entry.mapId].name }}</strong>
-              <span v-tip="entry.bossDefeated ? 'Boss vaincu' : 'Boss en vie'" class="rpg-chip" :class="{ 'is-done': entry.bossDefeated }">
-                <img :src="entry.bossDefeated ? '/assets/Icons/quality_perfect.svg' : '/assets/Icons/ui/skull_red.png'" alt="" />
+              <span v-tip="entry.bossDefeated ? 'Boss vaincu' : entry.bossesLeft > 1 ? `${entry.bossesLeft} boss en vie` : 'Boss en vie'" class="rpg-chip" :class="{ 'is-done': entry.bossDefeated }">
+                <img :src="entry.bossDefeated ? '/assets/Icons/quality_perfect.svg' : '/assets/Icons/ui/skull_red.png'" alt="" />{{ !entry.bossDefeated && entry.bossesLeft > 1 ? entry.bossesLeft : '' }}
               </span>
               <span v-tip="'Ennemis restants'" class="rpg-chip"><img src="/assets/Icons/ui/skull.png" alt="" />{{ entry.remainingEnemies }}</span>
               <span v-tip="'Coffres ouverts'" class="rpg-chip"><img src="/assets/Icons/ui/key.png" alt="" />{{ entry.openedChests }}/{{ entry.totalChests }}</span>
@@ -8765,6 +8849,38 @@ onBeforeUnmount(() => {
         </WinFrame>
       </article>
     </div>
+
+    <!-- La discussion du groupe : sur tous les écrans du jeu, combat compris -->
+    <ChatWidget
+      v-if="chatAvailable"
+      v-model:open="chatOpen"
+      :messages="chatMessages"
+      :me="heroId ?? ''"
+      :order="run.playerOrder"
+      :max-length="CHAT_LIMITS.length"
+      @send="sendChatMessage"
+    />
+
+    <!-- Au campement : ce qu'un recyclage vient de rapporter, ou le message du moment (l'écran du campement n'a pas de ligne de message) -->
+    <Transition name="camp-toast">
+      <div v-if="isInHub && (recycleToast || infoMessage)" class="camp-toast" role="status" aria-live="polite" @click="dismissRecycleToast">
+        <template v-if="recycleToast">
+          <p class="camp-toast__title">
+            <img src="/assets/Icons/recycle.png" alt="" />
+            {{ recycleToast.count > 1 ? `Recyclage : ${recycleToast.count} objets` : `Recyclage : ${recycleToast.name}` }}
+          </p>
+          <div v-if="recycleToast.gained.length" class="rpg-gains camp-toast__gains">
+            <span v-for="entry in recycleToast.gained" :key="`${entry.material}-${entry.quantity}`" class="rpg-gain">
+              <i class="rpg-mat" :style="materialIconStyle(entry.material)"></i>
+              {{ MATERIAL_LABELS[entry.material] ?? entry.material }}
+              <strong>+{{ entry.quantity }}</strong>
+            </span>
+          </div>
+          <p v-else class="camp-toast__none">Rien de récupérable.</p>
+        </template>
+        <p v-else class="camp-toast__title">{{ infoMessage }}</p>
+      </div>
+    </Transition>
 
     <!-- Tutorial NPC welcome dialogue (typewriter) -->
     <div v-if="tutorialIntroModal" class="overlay-meta tuto-welcome-overlay">
@@ -9856,6 +9972,83 @@ img[data-rarity="mythic"] {
 .shrine-modal,
 .end-modal {
   --win-w: 32.5rem;
+}
+
+/* le bandeau du campement : ce qu'on vient de récupérer, en bas de l'écran, sans rien bloquer */
+.camp-toast {
+  position: fixed;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  z-index: 52;
+  display: grid;
+  justify-items: center;
+  gap: calc(var(--px-ui) * 3);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(680px, calc(100vw - 20px));
+  padding: calc(var(--px-ui) * 4) calc(var(--px-ui) * 7);
+  background: rgba(14, 9, 5, 0.96);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-lo), 0 0 0 calc(var(--px-ui) * 2) #000, 0 calc(var(--px-ui) * 5) 0 rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-family: var(--font-ui);
+  text-align: center;
+  cursor: pointer;
+  translate: -50% 0;
+}
+
+.camp-toast .camp-toast__title {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 4);
+  margin: 0;
+  color: var(--gold-hi);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.camp-toast__title img {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  image-rendering: pixelated;
+}
+
+.camp-toast .camp-toast__none {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.92rem;
+}
+
+.camp-toast-enter-active,
+.camp-toast-leave-active {
+  transition: opacity 180ms steps(4), translate 180ms steps(4);
+}
+
+.camp-toast-enter-from,
+.camp-toast-leave-to {
+  opacity: 0;
+  translate: -50% 12px;
+}
+
+@media (max-width: 760px) {
+  .camp-toast {
+    bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+    padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 4);
+  }
+
+  .camp-toast .rpg-gain {
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4);
+    font-size: 0.92rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .camp-toast-enter-active,
+  .camp-toast-leave-active {
+    transition: none;
+  }
 }
 
 .sell-confirm-modal {

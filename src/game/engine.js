@@ -83,6 +83,11 @@ const RANDOM_TRAP_SPAWN_CHANCE = 0.4
 const FLAME_TRAP_SPAWN_CHANCE = 0.55
 const GATE_TRAP_SPAWN_CHANCE = 0.5
 const BOULDER_TRAP_SPAWN_CHANCE = 0.45
+/**
+ * À plusieurs, à partir de cette carte du parcours (rang compté de zéro : la quatrième), deux boss
+ * gardent la sortie au lieu d'un.
+ */
+export const TWIN_BOSS_FROM_MAP_INDEX = 3
 /** Le rocher tombe à cette distance de la dalle, en cases (l'une ou l'autre, au hasard). */
 const BOULDER_RUN_UPS = [3, 4]
 /** Une herse ne se pose que là où elle gêne : le détour pour revenir en arrière fait au moins ce nombre de pas. */
@@ -853,6 +858,42 @@ function groupEndTurn(run, pid, combat) {
   // son tour est fini : les points d'action qu'il n'a pas dépensés ne se gardent pas
   combat.playerAp = 0
   passHand(run, combat)
+}
+
+/*
+ * La discussion du groupe. Les derniers messages vivent dans la campagne (`run.chat`) : tous les
+ * joueurs les ont, y compris celui qui arrive en cours de route. Ils ne sont jamais enregistrés (la
+ * sauvegarde les laisse de côté, un chargement repart d'une discussion vide) et ne voyagent que
+ * d'un joueur à l'autre, comme le reste de la partie — jamais par le service de mise en relation.
+ *   run.chat = [{ seq, pid, name, text, at }]   du plus ancien au plus récent
+ */
+export const CHAT_LIMITS = Object.freeze({
+  /** Longueur maximale d'un message, en caractères. */
+  length: 200,
+  /** Nombre de messages gardés. */
+  kept: 60,
+})
+
+/** `pid` écrit au groupe. Le texte est nettoyé (une seule ligne, sans caractères de contrôle) et borné. */
+export function sendChat(run, pid, text) {
+  const me = playerOf(run, pid)
+  if (typeof text !== 'string') {
+    return { ok: false, reason: 'Message illisible.' }
+  }
+  // une seule ligne : retours à la ligne, tabulations et caractères de contrôle deviennent des espaces
+  const clean = [...text]
+    .map((char) => (char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127 ? ' ' : char))
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim()
+  // coupé par caractères entiers : un émoji en fin de message n'est pas tranché en deux
+  const kept = Array.from(clean).slice(0, CHAT_LIMITS.length).join('').trim()
+  if (!kept) {
+    return { ok: false, reason: 'Message vide.' }
+  }
+  run.chatSeq = (run.chatSeq ?? 0) + 1
+  run.chat = [...(run.chat ?? []), { seq: run.chatSeq, pid, name: me.name, text: kept, at: timestamp() }].slice(-CHAT_LIMITS.kept)
+  return { ok: true, seq: run.chatSeq }
 }
 
 /** Écrit dans le journal de `pid`, et de lui seul. */
@@ -1969,13 +2010,82 @@ function scatterNpcs(run, mapId, part) {
   return moved
 }
 
+/** Ce que lit dans son journal celui qui se trouve sur une carte gardée par deux boss. */
+const TWIN_BOSS_LINE = 'Deux boss gardent cette zone : il faut les vaincre tous les deux pour ouvrir la sortie.'
+
+/** Les boss encore en vie sur une carte. */
+function bossesAlive(mapState) {
+  return (mapState?.enemies ?? []).filter((enemy) => enemy.isBoss && enemy.alive)
+}
+
+/**
+ * À plusieurs, à partir de la quatrième carte du parcours, un second boss — le même que celui de la
+ * carte — garde la sortie avec lui : il faut vaincre les deux. Il se tient dans une autre partie de
+ * la carte que le premier, loin des joueurs et des passages. Posé une seule fois par carte, et
+ * seulement tant que son boss vit (une carte dont la sortie est ouverte le reste).
+ * Rend true s'il vient d'être ajouté.
+ */
+function addTwinBoss(run, mapId) {
+  const map = currentMapById(mapId)
+  const state = run.world?.maps?.[mapId]
+  if (!state || !map?.boss || state.twinBoss || state.bossDefeated || MAP_ORDER.indexOf(mapId) < TWIN_BOSS_FROM_MAP_INDEX) {
+    return false
+  }
+  const first = bossesAlive(state)[0]
+  if (!first) {
+    return false
+  }
+  const wide = mapOf(run, mapId)
+  const start = state.start ?? map.start
+  const reachable = walkingDistances(wide, state.tiles, [start])
+  const taken = new Set()
+  const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
+  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...(map.levers ?? [])]) {
+    hold(entity)
+  }
+  for (const trap of state.traps ?? []) {
+    hold(trap)
+    hold(trap.gate)
+    hold(trap.from)
+  }
+  markNoSpawnZones(wide, state.tiles, taken, state.noSpawnZones ?? [])
+  const players = playerList(run).filter((player) => player.mapId === mapId && player.position)
+  const parts = mapParts(state, map)
+  const firstPart = Math.floor(first.x / map.width)
+  const cells = []
+  for (const key of reachable.keys()) {
+    const [x, y] = key.split(',').map(Number)
+    const local = x % map.width
+    if (taken.has(key) || local < 2 || local > map.width - 3) continue
+    if (players.some((player) => manhattanDistance(player.position, { x, y }) < 5)) continue
+    const part = Math.floor(x / map.width)
+    // une autre partie que celle du premier boss, la plus éloignée de lui de préférence
+    cells.push({ x, y, apart: parts > 1 ? Math.abs(part - firstPart) : 0, far: manhattanDistance(first, { x, y }) })
+  }
+  if (!cells.length) {
+    return false
+  }
+  const apart = Math.max(...cells.map((cell) => cell.apart))
+  const choice = cells.filter((cell) => cell.apart === apart).sort((a, b) => b.far - a.far)
+  // parmi les cases les plus éloignées du premier boss, une au hasard : il n'est pas toujours dans le même coin
+  const cell = randomChoice(choice.slice(0, Math.max(1, Math.ceil(choice.length / 3))))
+  state.enemies.push(createEnemyInstance({ id: `${map.boss.id ?? 'boss'}_bis_${uid('b')}`, templateId: map.boss.templateId }, cell, true))
+  state.twinBoss = true
+  // ceux qui sont déjà sur la carte (ancienne sauvegarde, campagne qui devient une campagne à plusieurs) l'apprennent
+  for (const player of players) {
+    if (run.players?.[player.id] === player && player.phase !== 'hub' && Array.isArray(player.eventLog)) writeLog(run, player.id, TWIN_BOSS_LINE)
+  }
+  return true
+}
+
 /**
  * La carte grandit avec le groupe : une partie par joueur présent — deux à deux, trois à trois, quatre
  * à quatre. La deuxième vient dès que la campagne compte plusieurs personnages ; la troisième et la
  * quatrième s'ajoutent quand un joueur de plus est là, tant que le boss de la carte vit encore. Une
  * carte ne rétrécit jamais : les parties restent si le groupe diminue ensuite. À chaque partie
  * ajoutée, une part des PNJ que personne n'a encore rencontrés y déménage (voir scatterNpcs). `extra` : un joueur en train d'arriver, pas encore inscrit dans la campagne ;
- * `fresh` : la carte vient d'être créée. Rend le nombre de parties ajoutées.
+ * `fresh` : la carte vient d'être créée. À partir de la quatrième carte du parcours, elle reçoit aussi
+ * son second boss (voir addTwinBoss). Rend le nombre de parties ajoutées.
  */
 export function growMapForParty(run, mapId, { extra = 0, fresh = false } = {}) {
   const map = currentMapById(mapId)
@@ -1987,16 +2097,18 @@ export function growMapForParty(run, mapId, { extra = 0, fresh = false } = {}) {
   // largeur enregistrée a été écartée au chargement (cases incohérentes) : on n'y touche plus. La
   // deuxième partie ne vient qu'à la création (`fresh`) ou quand la campagne devient une campagne à
   // plusieurs (voir addPlayer).
-  if (!state.width && !fresh) {
-    return 0
-  }
-  const wanted = partsWanted(run, extra)
+  const wanted = state.width || fresh ? partsWanted(run, extra) : 1
   let added = 0
   while (mapParts(state, map) < wanted) {
     if (mapParts(state, map) >= 2 && state.bossDefeated) break
     if (!addMapPart(run, mapId)) break
     added += 1
     scatterNpcs(run, mapId, mapParts(state, map) - 1)
+  }
+  // à plusieurs, les cartes avancées ont deux boss : le second se place une fois la carte à sa taille
+  // (même sur une carte restée d'une seule partie)
+  if (run.playerOrder.length + extra >= 2) {
+    addTwinBoss(run, mapId)
   }
   return added
 }
@@ -2420,6 +2532,16 @@ function noteHiddenArrival(run, me, map) {
   }
 }
 
+/** `me` arrive sur une carte que deux boss gardent : son journal le dit (une ligne, à chaque arrivée). */
+function noteBossesOnArrival(run, me, mapId) {
+  // (pas deux fois de suite : le second boss vient peut-être d'arriver avec lui, voir addTwinBoss)
+  if (bossesAlive(run.world.maps?.[mapId]).length < 2 || (me.eventLog ?? []).slice(0, 4).some((entry) => entry.endsWith(TWIN_BOSS_LINE))) {
+    return
+  }
+  if (run.players?.[me.id] === me) writeLog(run, me.id, TWIN_BOSS_LINE)
+  else (me.eventLog ??= []).unshift(`[${timestamp()}] ${TWIN_BOSS_LINE}`)
+}
+
 function bringToMapOf(run, me, leader) {
   const mapId = leader.mapId
   const map = mapOf(run, mapId)
@@ -2438,6 +2560,7 @@ function bringToMapOf(run, me, leader) {
   growMapForParty(run, mapId, { extra: run.players?.[me.id] === me ? 0 : 1 })
   me.position = me.dead ? freeCellNear(run, mapId, leader.position ?? mapState.start) : startCellFor(run, mapId, me)
   noteHiddenArrival(run, me, map)
+  noteBossesOnArrival(run, me, mapId)
   return true
 }
 
@@ -2476,6 +2599,7 @@ export function addPlayer(run, { name, classId, device = null, join = null, shee
     // deuxième partie, et le nouveau venu peut y commencer, loin des autres.
     for (const visited of Object.keys(run.world.maps ?? {})) {
       if (widenMapState(run, visited)) scatterNpcs(run, visited, 1)
+      addTwinBoss(run, visited)
     }
   }
   character.mapId = mapId
@@ -2535,6 +2659,9 @@ export function createRun({ name, classId, difficulty }) {
     combats: [],
     combatSeq: 0,
     clock: createClock(),
+    // la discussion du groupe (voir sendChat) : jamais enregistrée
+    chat: [],
+    chatSeq: 0,
     gameOver: false,
     hardcoreDeath: false,
     victory: false,
@@ -2799,6 +2926,10 @@ export function hydrateRun(rawSnapshot) {
   // Les minuteurs ne survivent pas à un chargement : tout repart comme à une arrivée
   // (le marchand ambulant reste encore un moment, un combat en cours est ré-annoncé).
   run.clock = createClock()
+  // La discussion non plus : elle n'est pas enregistrée (voir sendChat). Son compteur continue, pour
+  // que les écrans encore ouverts chez les invités reconnaissent les nouveaux messages.
+  run.chat = []
+  run.chatSeq = Number.isInteger(run.chatSeq) && run.chatSeq > 0 ? run.chatSeq : 0
   for (const player of playerList(run)) {
     // S'assure que la carte de chaque personnage est toujours présente
     ensureMapState(run, player.mapId)
@@ -4814,9 +4945,10 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
   })
 
   if (enemy.isBoss) {
-    mapState.bossDefeated = true
+    const left = bossesAlive(mapState).length
+    if (!left) mapState.bossDefeated = true
     for (const member of members) {
-      writeLog(run, member, `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
+      writeLog(run, member, left ? `${name} vaincu. Un autre boss garde encore ${currentMap(run, pid).name} : la sortie reste verrouillée.` : `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
     }
   }
 }
@@ -5056,8 +5188,9 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   appendLog(run, pid, `${template?.name ?? 'Ennemi'} vaincu: +${xp} XP, +${gold} or, ${lootLine}.`)
 
   if (enemy.isBoss) {
-    mapState.bossDefeated = true
-    appendLog(run, pid, `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
+    const left = bossesAlive(mapState).length
+    if (!left) mapState.bossDefeated = true
+    appendLog(run, pid, left ? `${template?.name ?? 'Boss'} vaincu. Un autre boss garde encore ${currentMap(run, pid).name} : la sortie reste verrouillée.` : `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
   }
   noteMapCleared(run, me.mapId)
 }
@@ -5102,7 +5235,15 @@ function transitionToMap(run, pid, targetMapId) {
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Transition vers ${nextMap.name}.`)
   noteHiddenArrival(run, me, nextMap)
+  noteBossesOnArrival(run, me, nextMapId)
   return { ok: true, mapId: nextMapId }
+}
+
+/** Ce qu'on lit devant la sortie verrouillée : combien de boss la gardent encore. */
+function lockedExitLine(mapState) {
+  const left = bossesAlive(mapState).length
+  if (left > 1) return `Sortie verrouillée : ${left} boss gardent encore cette zone.`
+  return mapState.twinBoss ? 'Sortie verrouillée : il reste un boss à vaincre.' : 'Sortie verrouillee: le boss de la zone est encore vivant.'
 }
 
 function portalAtPosition(run, mapState, x, y) {
@@ -5156,8 +5297,8 @@ export function usePortalAtPosition(run, pid) {
     return { ok: false, reason: 'Aucun portail sur cette case.' }
   }
   if (portal.type === 'exit' && !mapState.bossDefeated) {
-    appendLog(run, pid, 'Sortie verrouillee: le boss de la zone est encore vivant.')
-    return { ok: true, blockedExit: true }
+    appendLog(run, pid, lockedExitLine(mapState))
+    return { ok: true, blockedExit: true, bossesLeft: bossesAlive(mapState).length }
   }
   return resolvePortal(run, pid, portal, mapState)
 }
@@ -5228,8 +5369,8 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   const portal = portalAtPosition(run, mapState, nx, ny)
   if (portal) {
     if (portal.type === 'exit' && !mapState.bossDefeated) {
-      appendLog(run, pid, 'Sortie verrouillee: le boss de la zone est encore vivant.')
-      return { ok: true, blockedExit: true, trapEvent }
+      appendLog(run, pid, lockedExitLine(mapState))
+      return { ok: true, blockedExit: true, bossesLeft: bossesAlive(mapState).length, trapEvent }
     }
     if (deferPortalTransition) {
       return { ok: true, portalPrompt: portal, trapEvent }
@@ -7654,6 +7795,7 @@ export function progressSummary(run, pid) {
   const maps = Object.entries(run.world.maps).map(([mapId, state]) => ({
     mapId,
     bossDefeated: state.bossDefeated,
+    bossesLeft: bossesAlive(state).length,
     remainingEnemies: state.enemies.filter((enemy) => enemy.alive).length,
     openedChests: state.chests.filter((chest) => chest.opened).length,
     totalChests: state.chests.length,
@@ -8406,6 +8548,7 @@ export function startNextLevel(run, pid) {
     appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
     // entré dans la zone secrète après un détour par le campement : elle compte comme découverte
     noteHiddenArrival(run, me, targetMap)
+    noteBossesOnArrival(run, me, targetMapId)
     return { ok: true, mapId: targetMapId }
   }
 
@@ -8429,6 +8572,7 @@ export function startNextLevel(run, pid) {
   noteArrival(run, nextMapId)
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Arrivée dans ${MAPS[nextMapId].name}.`)
+  noteBossesOnArrival(run, me, nextMapId)
   return { ok: true, mapId: nextMapId }
 }
 
@@ -8490,6 +8634,19 @@ function stabilityShardCostFor(item, currentLevel) {
   return item.rarity === 'legendary' && currentLevel === 4 ? 2 : 1
 }
 
+/**
+ * Une amélioration ratée à l'enclume rend les éclats de boss qu'elle demandait : on n'y perd que l'or,
+ * les autres matériaux et, sans protection, un niveau. Part rendue (1 = tous, 0.5 = la moitié,
+ * arrondie à l'éclat supérieur). La transcendance n'est pas concernée : son échec garde les matériaux
+ * (elle ne coûte pas d'or, un échec remboursé ne coûterait plus rien).
+ */
+export const FORGE_FAIL_BOSS_SHARD_REFUND = 1
+
+/** Le nombre d'éclats de boss qu'un échec de cette amélioration rend. */
+function bossShardsBackOnFail(cost) {
+  return Math.ceil((cost?.materials?.boss_shard ?? 0) * FORGE_FAIL_BOSS_SHARD_REFUND)
+}
+
 export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
   const me = playerOf(run, pid)
   const item = findItemAnywhere(run, pid, itemId)
@@ -8531,19 +8688,25 @@ export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
     const name = itemDisplayName(item)
     appendLog(run, pid, `Forge réussie ! ${name} obtenu.`)
     return { ok: true, success: true, newLevel: item.enhancementLevel }
-  } else if (wantsShard) {
+  }
+  // raté : les éclats de boss reviennent (voir FORGE_FAIL_BOSS_SHARD_REFUND)
+  const bossShardsBack = bossShardsBackOnFail(cost)
+  if (bossShardsBack > 0) {
+    me.materials.boss_shard = (me.materials.boss_shard ?? 0) + bossShardsBack
+  }
+  const back = bossShardsBack > 0 ? ` ${bossShardsBack}× ${MATERIAL_LABELS.boss_shard} rendu${bossShardsBack > 1 ? 's' : ''}.` : ''
+  if (wantsShard) {
     me.materials.stability_shard -= shardCost
     applyEnhancementStats(item)
     const name = itemDisplayName(item)
-    appendLog(run, pid, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).`)
-    return { ok: true, success: false, protectedByShard: true, newLevel: item.enhancementLevel }
-  } else {
-    item.enhancementLevel = Math.max(0, currentLevel - 1)
-    applyEnhancementStats(item)
-    const name = itemDisplayName(item)
-    appendLog(run, pid, `Forge échouée — rétrogradé à ${name}.`)
-    return { ok: true, success: false, newLevel: item.enhancementLevel }
+    appendLog(run, pid, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).${back}`)
+    return { ok: true, success: false, protectedByShard: true, newLevel: item.enhancementLevel, bossShardsBack }
   }
+  item.enhancementLevel = Math.max(0, currentLevel - 1)
+  applyEnhancementStats(item)
+  const name = itemDisplayName(item)
+  appendLog(run, pid, `Forge échouée — rétrogradé à ${name}.${back}`)
+  return { ok: true, success: false, newLevel: item.enhancementLevel, bossShardsBack }
 }
 
 // Taux de réussite de la transcendance de rareté, par palier de destination.
@@ -8633,7 +8796,8 @@ export function upgradeCostInfo(run, pid, itemId) {
   const cost = upgradeCostsForItem(item)[level]
   const canAfford = me.gold >= cost.goldCost &&
     Object.entries(cost.materials).every(([mat, qty]) => (me.materials[mat] ?? 0) >= qty)
-  return { ...cost, canAfford }
+  // ce qu'un échec rendrait (rien là où l'amélioration ne peut pas échouer)
+  return { ...cost, canAfford, bossShardsBack: (cost.successRate ?? 1) < 1 ? bossShardsBackOnFail(cost) : 0 }
 }
 
 export function rarityUpgradeCostInfo(run, pid, itemId) {

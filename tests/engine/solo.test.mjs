@@ -162,3 +162,95 @@ test('forge : l’éclat de stabilité n’est exigé que là où un recul est p
     assert.ok(levelBefore >= 1)
   })
 })
+
+test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, ni les autres matériaux, ni le niveau', () => {
+  const { engine } = game
+  assert.equal(engine.FORGE_FAIL_BOSS_SHARD_REFUND, 1, 'tous les éclats de boss sont rendus')
+  const piece = (rarity, level) => ({ id: `essai_${rarity}_${level}`, kind: 'equipment', slot: 'armor', name: 'Plastron d’essai', rarity, quality: 'good', attack: 0, defense: 20, baseAttack: 0, baseDefense: 20, value: 100, enhancementLevel: level })
+  const stock = (me) => {
+    me.gold = 100000
+    Object.assign(me.materials, { boss_shard: 10, obsidian_fragment: 10, ore: 10, stability_shard: 10 })
+  }
+  // [rareté, niveau de départ, éclats de boss demandés, obsidienne demandée]
+  for (const [rarity, level, shards, obsidian] of [['epic', 3, 1, 0], ['epic', 4, 2, 1], ['legendary', 3, 2, 0], ['legendary', 4, 3, 2], ['mythic', 3, 3, 0], ['mythic', 4, 4, 3]]) {
+    for (const protect of [false, true]) {
+      seeded(21, () => {
+        const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+        const me = run.players.p1
+        const item = piece(rarity, level)
+        me.inventory.push(item)
+        stock(me)
+        const label = `${rarity} +${level}${protect ? ', protégé' : ''}`
+        const info = engine.upgradeCostInfo(run, 'p1', item.id)
+        assert.equal(info.materials.boss_shard, shards, `${label} : éclats demandés`)
+        assert.equal(info.bossShardsBack, shards, `${label} : éclats annoncés comme rendus`)
+        let failed = 0
+        let succeeded = 0
+        for (let guard = 0; guard < 600 && (failed < 3 || succeeded < 1); guard += 1) {
+          item.enhancementLevel = level
+          stock(me)
+          const result = engine.upgradeItem(run, 'p1', item.id, protect)
+          assert.equal(result.ok, true, result.reason)
+          assert.equal(me.gold, 100000 - info.goldCost, `${label} : l’or est dépensé dans tous les cas`)
+          assert.equal(me.materials.obsidian_fragment, 10 - obsidian, `${label} : les autres matériaux sont dépensés dans tous les cas`)
+          if (result.success) {
+            succeeded += 1
+            assert.equal(me.materials.boss_shard, 10 - shards, `${label} : réussite, les éclats sont consommés`)
+            assert.equal(result.bossShardsBack, undefined)
+            assert.equal(item.enhancementLevel, level + 1)
+            continue
+          }
+          failed += 1
+          assert.equal(me.materials.boss_shard, 10, `${label} : échec, les éclats de boss sont rendus`)
+          assert.equal(result.bossShardsBack, shards)
+          assert.equal(item.enhancementLevel, protect ? level : level - 1, `${label} : le niveau`)
+          assert.equal(Boolean(result.protectedByShard), protect)
+          assert.ok(protect ? me.materials.stability_shard < 10 : me.materials.stability_shard === 10, `${label} : éclat de stabilité`)
+          assert.match(me.eventLog[0], new RegExp(`${shards}× Eclat de boss rendu${shards > 1 ? 's' : ''}\.`), `${label} : le journal le dit`)
+        }
+        assert.ok(failed >= 3 && succeeded >= 1, `${label} : ${failed} échec(s), ${succeeded} réussite(s)`)
+      })
+    }
+  }
+  seeded(22, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const me = run.players.p1
+    // un cran risqué sans éclat de boss : rien à rendre, rien d'annoncé
+    const rare = piece('rare', 4)
+    me.inventory.push(rare)
+    stock(me)
+    assert.equal(engine.upgradeCostInfo(run, 'p1', rare.id).bossShardsBack, 0)
+    let seen = false
+    for (let guard = 0; guard < 200 && !seen; guard += 1) {
+      rare.enhancementLevel = 4
+      stock(me)
+      const result = engine.upgradeItem(run, 'p1', rare.id, false)
+      if (result.success) continue
+      seen = true
+      assert.equal(result.bossShardsBack, 0)
+      assert.equal(me.materials.boss_shard, 10)
+      assert.doesNotMatch(me.eventLog[0], /rendu/)
+    }
+    assert.ok(seen, 'un échec sans éclat de boss a été vu')
+    // un cran sûr n'annonce rien
+    const sure = piece('epic', 0)
+    sure.id = 'essai_sur'
+    me.inventory.push(sure)
+    assert.equal(engine.upgradeCostInfo(run, 'p1', sure.id).bossShardsBack, 0)
+    // la transcendance n'est pas concernée : ratée, elle garde ses éclats de boss
+    let lost = false
+    for (let guard = 0; guard < 200 && !lost; guard += 1) {
+      const epic = piece('epic', 5)
+      epic.id = `essai_transcendance_${guard}`
+      me.inventory.push(epic)
+      stock(me)
+      const result = engine.upgradeItemRarity(run, 'p1', epic.id)
+      assert.equal(result.ok, true, result.reason)
+      if (result.success) continue
+      lost = true
+      assert.equal(epic.rarity, 'epic')
+      assert.equal(me.materials.boss_shard, 9, 'transcendance ratée : l’éclat de boss est perdu')
+    }
+    assert.ok(lost, 'une transcendance ratée a été vue')
+  })
+})

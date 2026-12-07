@@ -162,7 +162,10 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         assert.deepEqual(saved(state.resources.slice(0, before.resources.length)), before.resources, `${label} : ressources de la première partie`)
 
         // peuplement de la deuxième partie
-        const newEnemies = state.enemies.slice(before.enemies.length)
+        // (à partir de la quatrième carte, le second boss vient en plus : voir twinboss.test.mjs)
+        const arrived = state.enemies.slice(before.enemies.length)
+        const newEnemies = arrived.filter((enemy) => !enemy.isBoss)
+        assert.equal(arrived.length - newEnemies.length, data.MAP_ORDER.indexOf(mapId) >= engine.TWIN_BOSS_FROM_MAP_INDEX ? 1 : 0, `${label} : second boss`)
         const expected = Math.min(6, Math.max(2, data.MAPS[mapId].enemies.length))
         assert.equal(newEnemies.length, data.MAPS[mapId].enemies.length ? expected : 0, `${label} : monstres de la deuxième partie`)
         const templates = data.MAPS[mapId].enemies.map((spawn) => spawn.templateId)
@@ -258,7 +261,8 @@ test('une partie par joueur présent : trois à trois, quatre à quatre, chacune
           assert.ok(floor >= 90, `${label} : ${floor} cases de sol dans la partie ${parts}`)
           // elle est peuplée comme les autres : ses monstres, un coffre, de quoi récolter
           const fresh = (list, old) => list.slice(old.length)
-          const enemies = fresh(state.enemies, before.enemies)
+          // (le second boss des cartes avancées, posé à la première arrivée, se compte à part)
+          const enemies = fresh(state.enemies, before.enemies).filter((enemy) => !enemy.isBoss)
           const wanted = data.MAPS[mapId].enemies.length ? Math.min(6, Math.max(2, data.MAPS[mapId].enemies.length)) : 0
           assert.equal(enemies.length, wanted, `${label} : monstres de la partie ${parts}`)
           assert.ok(enemies.every((enemy) => partOf(enemy) === parts - 1 && enemy.alive && !enemy.isBoss && state.tiles[enemy.y][enemy.x] === '.'))

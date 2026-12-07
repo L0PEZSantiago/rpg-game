@@ -772,3 +772,40 @@ test('21 chez un invité : il mise et joue par l’hôte, qui tire les dés ; sa
   guest.leave?.()
   host.close?.()
 })
+
+test('discussion à plusieurs : chacun écrit par l’hôte, tous lisent la même chose, un arrivant aussi', async () => {
+  await modules()
+  const { engine } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder, actions } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  // l'hôte écrit chez lui ; l'invité le lit
+  engine.sendChat(holder.run, 'p1', 'Bienvenue !')
+  host.flush()
+  await until(() => mirror.run.chat?.length === 1, 'le message de l’hôte arrive')
+  assert.deepEqual([mirror.run.chat[0].name, mirror.run.chat[0].text], ['Ana', 'Bienvenue !'])
+  // l'invité répond : c'est l'hôte qui l'inscrit, à son nom à lui
+  const sent = await guest.act('sendChat', ['Merci, on commence par où ?'])
+  assert.deepEqual(sent, { ok: true, seq: 2 })
+  assert.deepEqual(holder.run.chat.map((message) => [message.pid, message.name, message.text]), [['p1', 'Ana', 'Bienvenue !'], ['p2', 'Bo', 'Merci, on commence par où ?']])
+  assert.deepEqual(mirror.run.chat, sharedView(holder.run).chat, 'sa copie est à jour quand le résultat arrive')
+  // il ne peut ni se faire passer pour un autre, ni envoyer autre chose qu'un texte, ni dépasser la longueur
+  await guest.act('sendChat', ['x'.repeat(5000)])
+  assert.equal(holder.run.chat.at(-1).text.length, engine.CHAT_LIMITS.length)
+  assert.equal(holder.run.chat.at(-1).pid, 'p2')
+  assert.equal((await guest.act('sendChat', [{ pid: 'p1', text: 'faux' }])).ok, false)
+  assert.equal((await guest.act('sendChat', ['   '])).ok, false)
+  assert.equal(holder.run.chat.length, 3)
+  assert.ok(actions.every((entry) => entry.pid === 'p2' && entry.name === 'sendChat'))
+  // un troisième joueur arrive en cours de route : il lit ce qui s'est dit
+  const late = await guestJoin(network, code, { device: 'appareil-cy', name: 'Cy', choose: { create: { name: 'Cy', classId: 'archer' } } })
+  await until(() => late.mirror.run, 'arrivée de Cy')
+  assert.deepEqual(late.mirror.run.chat.map((message) => message.seq), [1, 2, 3])
+  await late.guest.act('sendChat', ['Salut tout le monde'])
+  host.flush()
+  await until(() => mirror.run.chat.length === 4, 'Bo lit Cy')
+  assert.deepEqual([mirror.run.chat.at(-1).name, mirror.run.chat.at(-1).text], ['Cy', 'Salut tout le monde'])
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})

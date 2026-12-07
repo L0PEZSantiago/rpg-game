@@ -100,6 +100,7 @@ export const GUEST_ACTIONS = new Set([
   'answerGroupTravel',
   'cancelGroupTravel',
   'giveToAlly',
+  'sendChat',
 ])
 
 /** Ce qui désigne une chose de la carte voyage par ses coordonnées : l'hôte retrouve la sienne. */
