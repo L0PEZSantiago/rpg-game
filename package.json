@@ -22,7 +22,7 @@
     "format": "oxfmt src/"
   },
   "dependencies": {
-    "@fontsource/almendra": "^5.3.0",
+    "@fontsource/cinzel": "^5.3.1",
     "@fontsource/jacquard-24": "^5.3.0",
     "@fontsource/literata": "^5.3.0",
     "sql.js": "^1.13.0",

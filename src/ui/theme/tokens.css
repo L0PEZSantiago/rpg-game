@@ -63,8 +63,8 @@
   /* Typographie */
   /* display : gothique, réservée à la lettrine de la légende ; heading : titres calligraphiés lisibles ;
      ui : serif de lecture à grand œil et chiffres alignés, pour tout le reste */
-  --font-display: 'Jacquard 24', 'Almendra', 'Palatino Linotype', serif;
-  --font-heading: 'Almendra', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-display: 'Jacquard 24', 'Cinzel', 'Palatino Linotype', serif;
+  --font-heading: 'Cinzel', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
   --font-ui: 'Literata', Georgia, 'Times New Roman', serif;
 
   /* Ombres « pixel » (décalages nets, pas de flou) */

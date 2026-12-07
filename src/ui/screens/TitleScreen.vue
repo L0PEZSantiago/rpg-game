@@ -1029,7 +1029,8 @@ watch(preview, (now, before) => {
 
 .title-screen--compact .title-logo__name {
   max-width: none;
-  font-size: clamp(1.2rem, 6.5vw, 2.1rem);
+  /* Cinzel est large : le titre tient sur une ligne sans toucher les bords d'un petit téléphone */
+  font-size: clamp(1.05rem, 5.6vw, 2.1rem);
   line-height: 1;
   white-space: nowrap;
 }
