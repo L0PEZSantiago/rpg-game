@@ -184,6 +184,19 @@ function useItem(item) {
   })
 }
 
+/*
+ * À la victoire ou à la défaite, la barre d'actions laisse place à une phrase : elle garde la hauteur
+ * qu'elle avait, pour que la scène ne s'agrandisse pas d'un coup sous les yeux du joueur.
+ */
+const outroBarHeight = ref(0)
+watch(
+  () => props.live,
+  (live) => {
+    // ce guetteur passe avant le nouveau rendu : la barre d'actions est encore à l'écran
+    if (!live) outroBarHeight.value = root.value?.querySelector('.cb__bar')?.getBoundingClientRect().height ?? 0
+  },
+)
+
 // hors de son tour, on referme le sac
 watch(
   () => props.canAct,
@@ -509,7 +522,7 @@ watch(itemCount, (count) => {
       </div>
     </section>
 
-    <section v-else class="cb__bar cb__bar--outro">
+    <section v-else class="cb__bar cb__bar--outro" :style="outroBarHeight ? { minHeight: `${outroBarHeight}px` } : null">
       <p>{{ outro === 'victory' ? 'Victoire ! Le butin arrive…' : 'Défaite… repli en cours.' }}</p>
     </section>
   </article>
@@ -612,8 +625,11 @@ watch(itemCount, (count) => {
 
 .cb__order-item {
   --coin: 34px;
+  /* la ligne garde la hauteur du médaillon de celui qui joue : le ruban ne bouge pas quand la main passe */
+  --coin-max: 46px;
   position: relative;
   display: grid;
+  grid-template-rows: var(--coin-max) auto;
   grid-template-columns: auto auto;
   grid-template-areas:
     'sep coin'
@@ -1323,6 +1339,7 @@ watch(itemCount, (count) => {
 
   .cb__order-item {
     --coin: 30px;
+    --coin-max: 40px;
   }
 
   .cb__order-item.is-play {
@@ -1419,6 +1436,7 @@ watch(itemCount, (count) => {
 
   .cb.is-group .cb__order-item {
     --coin: 24px;
+    --coin-max: 30px;
   }
 
   .cb.is-group .cb__order-item.is-play {
@@ -2235,7 +2253,11 @@ watch(itemCount, (count) => {
 }
 
 .cb__bar--outro {
-  display: block;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: none;
+  place-content: center;
+  box-sizing: border-box;
   padding: calc(var(--px-ui) * 6);
   text-align: center;
 }
@@ -2470,33 +2492,121 @@ watch(itemCount, (count) => {
     word-spacing: -0.2em;
   }
 
+  /*
+   * Rien ne bouge quand un état arrive ou s'en va : les états ont leur ligne, de hauteur fixe, toujours
+   * réservée ; ils s'y suivent sans passer à la ligne (on la fait glisser du doigt s'il y en a trop).
+   * Ma plaque : nom et points d'action, vie et mana, états. Celle de l'ennemi : nom, vie et mana,
+   * points d'action et états.
+   */
+  .cb__plate {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto 20px;
+    grid-template-areas:
+      'name aps'
+      'bars bars'
+      'fx fx';
+    column-gap: 6px;
+  }
+
+  .cb__plate--enemy {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      'name name'
+      'bars bars'
+      'aps fx';
+  }
+
+  .cb__name {
+    grid-area: name;
+  }
+
+  .cb__bars {
+    grid-area: bars;
+  }
+
   .cb__status {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 3px 8px;
-    min-height: 18px;
-  }
-
-  .cb__aps {
-    flex-wrap: nowrap;
-    gap: 3px;
-    padding-top: 0;
-  }
-
-  /* les états se rangent à la suite des points d'action */
-  .cb__effects {
     display: contents;
   }
 
-  .cb__effect {
-    font-size: 0.8rem;
-    line-height: 1.3;
+  .cb__aps {
+    grid-area: aps;
+    align-self: center;
+    flex-wrap: nowrap;
+    gap: 2px;
+    padding-top: 0;
   }
 
-  /* la cible n'affiche ni mana ni points d'action à plusieurs : son nom peut prendre deux lignes */
-  .cb.is-group .cb__plate--enemy .cb__status {
-    min-height: 0;
+  /* les points d'action rapetissent un peu sur les écrans étroits : mon nom garde sa place à côté */
+  .cb__ap {
+    width: clamp(9px, 2.9vw, 12px);
+    height: clamp(9px, 2.9vw, 12px);
+  }
+
+  /* mon nom tient sur une ligne ; trop long, il est coupé plutôt que cassé au milieu d'un mot */
+  .cb__plate--player .cb__name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cb__effects {
+    grid-area: fx;
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 5px;
+    box-sizing: border-box;
+    min-width: 0;
+    height: 100%;
+    overflow: auto hidden;
+    padding: 0 2px;
+    scrollbar-width: none;
+  }
+
+  .cb__effects::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cb__effect {
+    flex: none;
+    font-size: 0.8rem;
+    line-height: 1.15;
+    white-space: nowrap;
+  }
+
+  /* la plaque de gauche, c'est moi : pas besoin de l'écrire à côté de mes points d'action */
+  .cb__plate--player .cb__me {
+    display: none;
+  }
+
+  /* à plusieurs, le nom de la cible change quand on vise un autre ennemi : toujours une seule ligne */
+  .cb.is-group .cb__plate--enemy .cb__name {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* ── l'alerte « attaque puissante » se pose sur le haut de la scène au lieu de la pousser ── */
+  .cb__turn {
+    position: relative;
+  }
+
+  .cb.cb .cb__warning {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    left: 0;
+    z-index: 4;
+    justify-content: center;
+  }
+
+  /* le rappel du tutoriel change de phrase : deux lignes toujours réservées */
+  .cb.cb .cb__hint {
+    align-items: center;
+    box-sizing: border-box;
+    min-height: calc(0.9rem * 1.25 * 2 + 8px);
   }
 }
 
@@ -2528,13 +2638,12 @@ watch(itemCount, (count) => {
     line-height: 1.35;
   }
 
-  .cb.cb .cb__warning,
   .cb.cb .cb__hint {
     flex: 1 1 100%;
     justify-content: center;
   }
 
-  .cb.cb.is-group .cb__phase:not(.is-down) {
+  .cb.cb.is-group .cb__phase {
     padding: 0;
     background: none;
     box-shadow: none;
@@ -2550,8 +2659,16 @@ watch(itemCount, (count) => {
     white-space: nowrap;
   }
 
-  .cb.cb.is-group .cb__phase.is-down {
-    flex: 1 1 100%;
+  /* à terre : la phrase qui dit comment être relevé se pose sur le haut de la scène, sans la pousser */
+  .cb.is-group .cb__phase.is-down > span {
+    position: absolute;
+    top: calc(100% + 4px);
+    right: 0;
+    left: 0;
+    z-index: 4;
+    padding: 3px 8px;
+    background: rgba(8, 5, 3, 0.9);
+    box-shadow: 0 0 0 var(--px-ui) var(--wood-900);
   }
 
   .cb__clock {
@@ -2567,6 +2684,7 @@ watch(itemCount, (count) => {
 
   .cb__order-item {
     --coin: 28px;
+    --coin-max: 36px;
     flex: 0 1 auto;
     grid-template-columns: auto minmax(0, 1fr);
     min-width: 0;
@@ -2727,23 +2845,9 @@ watch(itemCount, (count) => {
     font-size: 1.4rem;
   }
 
-  /* ── la réplique : deux lignes au plus, le bandeau dit déjà qui fait quoi ── */
+  /* ── le bouton du journal tient dans la réplique (voir plus bas pour sa taille fixe) ── */
   .cb.is-group .cb__say {
-    align-content: center;
-    min-height: 2.5rem;
-    padding: 1px calc(var(--px-ui) * 24) 1px calc(var(--px-ui) * 4);
-  }
-
-  .cb.cb.is-group .cb__line--old:not(:last-child) {
-    display: none;
-  }
-
-  .cb.cb.is-group .cb__line {
-    display: -webkit-box;
-    overflow: hidden;
-    line-height: 1.25;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    padding-inline: calc(var(--px-ui) * 4) calc(var(--px-ui) * 24);
   }
 
   .cb.is-group .cb__log-btn {
@@ -2756,88 +2860,6 @@ watch(itemCount, (count) => {
   /* ── la barre d'actions ── */
   .cb__bar {
     gap: 4px;
-  }
-
-  /* l'action choisie : nom et coûts sur une ligne, l'explication dessous, « Lancer » à droite */
-  .cb__info {
-    display: grid;
-    /* les coûts ne sont jamais coupés : c'est le nom qui cède la place s'il est long */
-    grid-template-columns: fit-content(100%) max-content auto;
-    grid-template-areas:
-      'name chips go'
-      'why why go'
-      'desc desc go';
-    align-items: center;
-    gap: 0 8px;
-    min-height: 0;
-    padding: 3px 8px;
-  }
-
-  .cb__info-text {
-    display: contents;
-  }
-
-  .cb__info-text strong {
-    grid-area: name;
-    min-width: 0;
-    overflow: hidden;
-    font-size: 1rem;
-    line-height: 1.3;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  /* deux lignes toujours réservées : la scène ne bouge pas quand on change d'action */
-  .cb__info-text small {
-    grid-area: desc;
-    display: -webkit-box;
-    /* ne pèse pas sur la largeur des colonnes, mais remplit sa ligne */
-    width: 0;
-    min-width: 100%;
-    min-height: 2.5em;
-    overflow: hidden;
-    font-size: 0.88rem;
-    line-height: 1.25;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-  }
-
-  .cb__info-chips {
-    grid-area: chips;
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    gap: 4px;
-  }
-
-  .cb__info-chips .rpg-chip {
-    padding-inline: calc(var(--px-ui) * 3);
-  }
-
-  /* pourquoi l'action est bloquée : une ligne à elle, prise sur l'explication */
-  .cb__info > .cb__blocked.rpg-chip {
-    grid-area: why;
-    display: block;
-    width: 0;
-    min-width: 100%;
-    overflow: hidden;
-    padding: 0;
-    background: none;
-    box-shadow: none;
-    font-size: 0.88rem;
-    font-weight: 700;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .cb__info:has(> .cb__blocked) .cb__info-text small {
-    min-height: 1.25em;
-    -webkit-line-clamp: 1;
-  }
-
-  .cb__go {
-    grid-area: go;
-    justify-self: end;
   }
 
   /* les actions sur un seul rang, même à six */
@@ -2894,6 +2916,102 @@ watch(itemCount, (count) => {
     padding-inline: 4px;
     font-size: 1rem;
     white-space: nowrap;
+  }
+}
+
+/*
+ * ══════════ téléphone : le détail de l'action choisie garde toujours la même taille ══════════
+ * Nom et coûts sur une ligne, deux lignes dessous (l'explication ; ou la raison d'un blocage, puis
+ * l'explication), « Lancer » à droite. Les lignes ont une hauteur fixe : rien ne bouge quand on change
+ * d'action, quand une action se bloque ou quand la main passe.
+ */
+@media (max-width: 760px), (max-height: 520px) and (min-width: 600px) {
+  .cb__info {
+    --info-line: calc(0.88rem * 1.25);
+    display: grid;
+    /* les coûts ne sont jamais coupés : c'est le nom qui cède la place s'il est long ; l'explication
+       prend toute la largeur à gauche du bouton */
+    grid-template-columns: fit-content(100%) max-content minmax(0, 1fr) auto;
+    grid-template-rows: 1.3rem var(--info-line) var(--info-line);
+    align-items: center;
+    gap: 0 8px;
+    box-sizing: border-box;
+    height: calc(1.3rem + var(--info-line) * 2 + 6px);
+    min-height: 0;
+    overflow: hidden;
+    padding: 3px 8px;
+  }
+
+  .cb__info-text {
+    display: contents;
+  }
+
+  .cb__info-text strong {
+    grid-area: 1 / 1 / 2 / 2;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 1rem;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cb__info-chips {
+    grid-area: 1 / 2 / 2 / 3;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+
+  .cb__info-chips .rpg-chip {
+    padding-inline: calc(var(--px-ui) * 3);
+  }
+
+  .cb__go {
+    grid-area: 1 / 4 / -1 / 5;
+    justify-self: end;
+  }
+
+  .cb__info-text small {
+    grid-area: 2 / 1 / 4 / 4;
+    align-self: start;
+    display: -webkit-box;
+    /* ne pèse pas sur la largeur des colonnes, mais remplit ses lignes */
+    width: 0;
+    min-width: 100%;
+    overflow: hidden;
+    font-size: 0.88rem;
+    line-height: 1.25;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  /* pourquoi l'action est bloquée : la première des deux lignes, l'explication garde la seconde */
+  .cb__info > .cb__blocked.rpg-chip {
+    display: none;
+  }
+
+  @supports selector(:has(a)) {
+    .cb__info > .cb__blocked.rpg-chip {
+      grid-area: 2 / 1 / 3 / 4;
+      display: block;
+      width: 0;
+      min-width: 100%;
+      overflow: hidden;
+      padding: 0;
+      background: none;
+      box-shadow: none;
+      font-size: 0.88rem;
+      font-weight: 700;
+      line-height: 1.25;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .cb__info:has(> .cb__blocked) .cb__info-text small {
+      grid-row: 3 / 4;
+      -webkit-line-clamp: 1;
+    }
   }
 }
 
@@ -2959,12 +3077,26 @@ watch(itemCount, (count) => {
     padding-top: 3px;
   }
 
+  /* moi : vie et mana, puis points d'action et états ; la cible : nom et états, puis sa vie */
+  .cb.is-group .cb__plate--player {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto 20px;
+    grid-template-areas:
+      'bars bars'
+      'aps fx';
+  }
+
+  .cb.is-group .cb__plate--enemy {
+    grid-template-columns: minmax(34%, 1fr) fit-content(66%);
+    grid-template-rows: 20px auto;
+    grid-template-areas:
+      'name fx'
+      'bars bars';
+  }
+
   .cb.is-group .cb__plate--enemy .cb__name {
-    display: block;
-    overflow: hidden;
+    align-self: center;
     font-size: 0.86rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
 }
 
@@ -2992,8 +3124,13 @@ watch(itemCount, (count) => {
   }
 
   /* l'explication sur une ligne ; la raison d'un blocage la remplace */
+  .cb__info {
+    grid-template-rows: 1.3rem var(--info-line);
+    height: calc(1.3rem + var(--info-line) + 6px);
+  }
+
   .cb__info-text small {
-    min-height: 1.25em;
+    grid-area: 2 / 1 / 3 / 4;
     -webkit-line-clamp: 1;
   }
 
@@ -3035,16 +3172,72 @@ watch(itemCount, (count) => {
     display: none;
   }
 
-  .cb.is-group .cb__say {
-    padding-block: 1px;
+}
+
+/*
+ * ══════════ téléphone : le journal garde toujours la même taille ══════════
+ * La réplique en cours a sa place réservée, que le texte tienne en un mot ou en trois lignes : la scène
+ * au-dessus ne grandit ni ne rétrécit plus à chaque message. Le texte commence toujours au même endroit
+ * (il s'écrit lettre à lettre). La réplique d'avant n'est plus affichée ici : sa ligne sert à celle en
+ * cours, et tout l'historique est derrière le bouton du journal.
+ */
+@media (max-width: 760px), (max-height: 520px) and (min-width: 600px) {
+  .cb__say {
+    --say-line: calc(0.95rem * 1.25);
+    /* en duel : trois lignes (« X lance Y. Z subit N dégâts. » en demande souvent trois) */
+    --say-lines: 3;
+    grid-template-rows: calc(var(--say-line) * var(--say-lines));
+    align-content: start;
+    gap: 0;
+    box-sizing: border-box;
+    height: calc(var(--say-line) * var(--say-lines) + 8px);
+    min-height: 0;
+    overflow: hidden;
+    padding-block: 4px;
   }
 
-  .cb.cb.is-group .cb__line:not(.cb__line--old) {
+  .cb.cb .cb__line {
+    grid-row: 1;
+    font-size: 0.95rem;
+    line-height: 1.25;
+  }
+
+  .cb.cb .cb__line--old:not(:last-child) {
+    display: none;
+  }
+
+  .cb.cb .cb__line:not(.cb__line--old) {
     display: -webkit-box;
     overflow: hidden;
-    line-height: 1.25;
     -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    -webkit-line-clamp: var(--say-lines);
+  }
+
+  /* à plusieurs, le bandeau dit déjà qui fait quoi : deux lignes suffisent */
+  .cb.is-group .cb__say {
+    --say-lines: 2;
+    height: calc(var(--say-line) * 2 + 4px);
+    padding-block: 2px;
+  }
+}
+
+/* téléphone couché : deux lignes aussi, en duel comme à plusieurs (elles sont plus longues) */
+@media (max-height: 520px) and (min-width: 600px) {
+  .cb__say {
+    --say-lines: 2;
+    height: calc(var(--say-line) * 2 + 4px);
+    padding-block: 2px;
+  }
+
+  .cb.cb .cb__line--old:last-child {
+    display: block;
+  }
+
+  .cb .cb__log-btn {
+    right: calc(var(--px-ui) * 5);
+    bottom: calc(var(--px-ui) * 4);
+    width: 36px;
+    height: 36px;
   }
 }
 
