@@ -396,6 +396,11 @@ export function createCaveRenderer(canvas) {
       else if (cell.hasBackPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
       else if (cell.hasCampPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
       else if (cell.chest || cell.chestFxFrame != null) glow(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
+      else if (cell.npc?.role === 'runic_forge') {
+        // la forge runique : la lueur bleutée des runes qui pulse, et la braise du foyer
+        glow(cx, cy, unit * 2.1, [120, 235, 228], 0.5 * pulse)
+        glow(cx, cy + unit * 0.15, unit * 0.9, [255, 170, 80], 0.5)
+      }
       else if (cell.npc) glow(cx, cy, unit * 1.4, [255, 214, 160], 0.4)
       else if (cell.lever) glow(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
       else if (cell.resource) glow(cx, cy, unit, [200, 220, 180], 0.22)

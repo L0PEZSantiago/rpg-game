@@ -211,6 +211,14 @@ export function createBot({ session: S, data, rng }) {
       out.push(S.call('leaveTwentyOne'))
       return ['npc', out]
     }
+    if (npc.role === 'runic_forge') {
+      // la forge runique : on y tente ses recettes (éclat de boss, éclat de stabilité)
+      out.push(S.call('atRunicForge'))
+      for (const recipe of data.RECIPES.filter((entry) => entry.category === 'runic' || entry.runic)) {
+        out.push(S.call('canCraft', recipe.id), S.call('craftItem', recipe.id)?.ok ?? null)
+      }
+      return ['npc', out]
+    }
     const r = rng()
     if (r < 0.2) out.push(S.call('healAtNpc'))
     else if (r < 0.4) {

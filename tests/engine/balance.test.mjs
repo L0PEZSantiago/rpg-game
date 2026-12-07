@@ -395,7 +395,7 @@ test('en difficile et en hardcore aussi : comme avant au début, puis un cran de
   const cases = [
     // en hardcore la mort est définitive : le danger d'un combat y monte à peine, la marche passe par la durée
     ['difficile', { difficulte: 'hard' }, [606, 707, 1606], { turns: 2.6, lost: 0.2 }, { slack: 0.045, overall: 0.1 }],
-    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }],
+    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }],
   ]
   for (const [name, options, seeds, first, danger] of cases) {
     const basic = basicFights({ seeds, options }).filter((fight) => !fight.boss && !fight.secret)

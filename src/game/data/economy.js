@@ -166,7 +166,9 @@ export const RECIPES = [
     id: 'recipe_stability_shard',
     name: 'Éclat de stabilité',
     rarity: 'epic',
-    description: 'Protège un équipement d\'une rétrogradation lors d\'un échec de forge.',
+    description: 'Évite le recul d\'un équipement quand la forge échoue.',
+    // chez les artisans, et aussi à la forge runique
+    runic: true,
     materials: { boss_shard: 1, obsidian_fragment: 3, ether_drop: 2 },
     result: {
       kind: 'material',
@@ -186,6 +188,21 @@ export const RECIPES = [
       material: 'spirit_chisel',
       quantity: 1,
       icon: '/assets/Icons/spirit_chisel.svg',
+    },
+  },
+  // ── Recettes de la forge runique (`category: 'runic'` : elles ne se forgent que là) ──────────
+  {
+    id: 'recipe_boss_shard',
+    name: 'Éclat de boss',
+    rarity: 'epic',
+    category: 'runic',
+    description: 'Reforgé dans les runes, il sert à la forge comme ceux des boss.',
+    materials: { obsidian_fragment: 4, ether_drop: 3 },
+    result: {
+      kind: 'material',
+      material: 'boss_shard',
+      quantity: 1,
+      icon: '/assets/Icons/boss_shard.png',
     },
   },
   // ── Recettes de camp (consommables et utilitaires) ────────────────────────

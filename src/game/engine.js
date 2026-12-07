@@ -93,6 +93,14 @@ const BOULDER_RUN_UPS = [3, 4]
 /** Une herse ne se pose que là où elle gêne : le détour pour revenir en arrière fait au moins ce nombre de pas. */
 const GATE_MIN_DETOUR = 6
 const GAMBLER_NPC_SPAWN_CHANCE = 0.35
+/**
+ * La forge runique : une enclume de pierre gravée où l'on fabrique les éclats (les recettes
+ * `category: 'runic'`, qui ne se forgent que là, et celles marquées `runic: true`). Elle n'existe pas
+ * avant la cinquième carte du parcours (`fromMapIndex`, compté de zéro). La première apparaît sur la
+ * cinquième carte (`firstChance`) ou, à défaut, sur la suivante ; ensuite au hasard (`chance`), une
+ * carte sans forge augmentant la chance de la suivante (`chanceStep`). Jamais dans une zone secrète.
+ */
+export const RUNIC_FORGE = Object.freeze({ fromMapIndex: 4, firstChance: 0.5, chance: 0.35, chanceStep: 0.2 })
 const GAMBLER_NAMES = ['Maud aux Dés', 'Le Borgne Chanceux', 'Dame Fortune', 'Tricheur Repenti', 'Vieux Flambeur']
 const GAMBLER_DIALOGUE = 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?'
 const CHALLENGER_NAMES = ['Mercenaire Borgne', 'Duelliste des Ombres', 'Champion Errant', 'Vétéran des Ruines', 'Gladiateur Exilé']
@@ -1581,6 +1589,40 @@ function rollShrineSpawn(map, pool, blocked, start, npcs, counters, wanted) {
   })
 }
 
+/**
+ * La forge runique de cette carte, s'il y en a une (voir RUNIC_FORGE). `counters` : les compteurs de
+ * la campagne — `runicForgeSeen` (une forge est déjà apparue) et `sinceRunicForge` (cartes sans forge
+ * depuis la dernière).
+ */
+function rollRunicForgeSpawn(mapId, pool, blocked, start, npcs, counters) {
+  const index = MAP_ORDER.indexOf(mapId)
+  if (index < RUNIC_FORGE.fromMapIndex || npcs.some((npc) => npc.role === 'runic_forge')) {
+    return
+  }
+  const missed = counters.sinceRunicForge ?? 0
+  // la toute première : une fois sur deux sur la cinquième carte, sinon à coup sûr sur la suivante
+  const odds = counters.runicForgeSeen
+    ? Math.min(1, RUNIC_FORGE.chance + RUNIC_FORGE.chanceStep * missed)
+    : index === RUNIC_FORGE.fromMapIndex ? RUNIC_FORGE.firstChance : 1
+  const cell = chance(odds) ? takeCellFromPool(pool, blocked, start, 3) : null
+  if (!cell) {
+    counters.sinceRunicForge = missed + 1
+    return
+  }
+  blocked.add(toKey(cell.x, cell.y))
+  counters.sinceRunicForge = 0
+  counters.runicForgeSeen = true
+  npcs.push({
+    id: uid('runic_forge'),
+    name: 'Forge runique',
+    role: 'runic_forge',
+    portrait: '/assets/Icons/runic_forge.svg',
+    dialogue: 'Une enclume de pierre gravée de runes. Elles s\'illuminent à ton approche : ici, les éclats se reforgent.',
+    x: cell.x,
+    y: cell.y,
+  })
+}
+
 function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }, { shrineWanted = true } = {}) {
   const map = currentMapById(mapId)
   const layoutVariant = map.noVariants ? 'none' : (randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none')
@@ -1779,6 +1821,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     if (npc.role === 'gambler') npc.purse ??= 90 + Math.round(levelRangeMid(map) * 20) + randomInt(0, 60)
   }
   rollShrineSpawn(map, pool, blocked, start, npcs, spawnCounters, shrineWanted)
+  rollRunicForgeSpawn(mapId, pool, blocked, start, npcs, spawnCounters)
 
   const levers = Object.fromEntries((map.levers ?? []).map((l) => [l.id, false]))
 
@@ -2542,6 +2585,19 @@ function noteBossesOnArrival(run, me, mapId) {
   else (me.eventLog ??= []).unshift(`[${timestamp()}] ${TWIN_BOSS_LINE}`)
 }
 
+/** Ce que lit dans son journal celui qui arrive sur une carte où brûle une forge runique. */
+const RUNIC_FORGE_LINE = 'Une forge runique brûle quelque part dans cette zone : on y reforge les éclats.'
+
+/** Ce qu'on apprend en arrivant sur une carte : sa forge runique, ses deux boss. `me` peut ne pas être encore inscrit. */
+function noteArrivalNews(run, me, mapId) {
+  const forge = (run.world.maps?.[mapId]?.npcs ?? []).some((npc) => npc.role === 'runic_forge')
+  if (forge && !(me.eventLog ?? []).slice(0, 4).some((entry) => entry.endsWith(RUNIC_FORGE_LINE))) {
+    if (run.players?.[me.id] === me) writeLog(run, me.id, RUNIC_FORGE_LINE)
+    else (me.eventLog ??= []).unshift(`[${timestamp()}] ${RUNIC_FORGE_LINE}`)
+  }
+  noteBossesOnArrival(run, me, mapId)
+}
+
 function bringToMapOf(run, me, leader) {
   const mapId = leader.mapId
   const map = mapOf(run, mapId)
@@ -2560,7 +2616,7 @@ function bringToMapOf(run, me, leader) {
   growMapForParty(run, mapId, { extra: run.players?.[me.id] === me ? 0 : 1 })
   me.position = me.dead ? freeCellNear(run, mapId, leader.position ?? mapState.start) : startCellFor(run, mapId, me)
   noteHiddenArrival(run, me, map)
-  noteBossesOnArrival(run, me, mapId)
+  noteArrivalNews(run, me, mapId)
   return true
 }
 
@@ -5235,7 +5291,7 @@ function transitionToMap(run, pid, targetMapId) {
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Transition vers ${nextMap.name}.`)
   noteHiddenArrival(run, me, nextMap)
-  noteBossesOnArrival(run, me, nextMapId)
+  noteArrivalNews(run, me, nextMapId)
   return { ok: true, mapId: nextMapId }
 }
 
@@ -7495,7 +7551,7 @@ function recipeUsesBaseCost(recipe) {
   if (recipe.result?.kind === 'consumable' && (recipe.result?.effect === 'heal_80' || recipe.result?.effect === 'mana_60')) {
     return true
   }
-  if (recipe.id === 'recipe_stability_shard') {
+  if (recipe.id === 'recipe_stability_shard' || recipe.category === 'runic') {
     return true
   }
   return false
@@ -7535,11 +7591,24 @@ export function canCraft(run, pid, recipeId) {
   return Object.entries(materials).every(([material, qty]) => (me.materials[material] ?? 0) >= qty)
 }
 
+/** `pid` se tient-il à une forge runique (sur sa carte, à portée de main) ? */
+export function atRunicForge(run, pid) {
+  const me = playerOf(run, pid)
+  if (me.phase === 'hub') {
+    return false
+  }
+  return (currentMapState(run, pid).npcs ?? []).some((npc) => npc.role === 'runic_forge' && withinReach(run, pid, npc))
+}
+
 export function craftItem(run, pid, recipeId, options = {}) {
   const me = playerOf(run, pid)
   const recipe = recipeById(recipeId)
   if (!recipe) {
     return { ok: false, reason: 'Recette inconnue.' }
+  }
+  // les recettes runiques ne se forgent qu'à une forge runique
+  if (recipe.category === 'runic' && !atRunicForge(run, pid)) {
+    return { ok: false, reason: 'Cette recette ne se forge qu’à une forge runique.' }
   }
   // on ne forge que les armes de sa classe : c'est ce qui rend les recettes équitables
   if (recipe.result.slot === 'weapon' && !canWield(me.classId, { kind: 'equipment', slot: 'weapon', weaponType: recipe.result.weaponType })) {
@@ -8548,7 +8617,7 @@ export function startNextLevel(run, pid) {
     appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
     // entré dans la zone secrète après un détour par le campement : elle compte comme découverte
     noteHiddenArrival(run, me, targetMap)
-    noteBossesOnArrival(run, me, targetMapId)
+    noteArrivalNews(run, me, targetMapId)
     return { ok: true, mapId: targetMapId }
   }
 
@@ -8572,7 +8641,7 @@ export function startNextLevel(run, pid) {
   noteArrival(run, nextMapId)
   revealAround(run, nextMapId, nextState.start.x, nextState.start.y, 2)
   appendLog(run, pid, `Arrivée dans ${MAPS[nextMapId].name}.`)
-  noteBossesOnArrival(run, me, nextMapId)
+  noteArrivalNews(run, me, nextMapId)
   return { ok: true, mapId: nextMapId }
 }
 

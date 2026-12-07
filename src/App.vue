@@ -963,6 +963,7 @@ const NPC_RETURN_LINES = {
   quest: 'Alors, où en es-tu ?',
   lore: 'Te revoilà. Mon énigme t’attend toujours.',
   shrine: 'L’autel attend, silencieux.',
+  runic_forge: 'Les runes se rallument à ton approche.',
 }
 
 const npcGreeting = ref('')
@@ -971,6 +972,8 @@ const npcGreeting = ref('')
 function describeInteraction(choice) {
   if (choice.kind === 'npc') {
     const name = choice.entity.name
+    // la forge runique est un établi, pas quelqu'un à qui parler
+    if (choice.entity.role === 'runic_forge') return { type: 'runic_forge', name, label: 'Utiliser la forge runique' }
     return choice.rank === 4
       ? { type: 'npc_done', name, label: `${name} : plus rien à faire`, done: true }
       : { type: 'npc', name, label: `Parler à ${name}` }
@@ -1170,7 +1173,7 @@ const shouldEmphasizeEndTurn = computed(() => {
 })
 const npcDialogueSceneEnabled = computed(() => {
   const role = currentNpc.value?.role ?? ''
-  return role !== 'merchant' && role !== 'craft' && role !== 'wandering_merchant'
+  return role !== 'merchant' && role !== 'craft' && role !== 'wandering_merchant' && role !== 'runic_forge'
 })
 const wanderingMerchantStock = computed(() => {
   if (!run.value || !wanderingMerchantModal.value) return []
@@ -1203,16 +1206,21 @@ const COMBAT_CONSUMABLE_GROUP_DEFS = [
 const isInHub = computed(() => hero.value?.phase === 'hub')
 
 /*
- * À plusieurs, les cartes avancées sont gardées par deux boss (voir addTwinBoss dans le moteur). On le
- * dit en arrivant sur une telle carte, et quand le second boss arrive sur celle où l'on se trouve
- * (ancienne sauvegarde), en plus de la ligne du journal.
+ * Ce qu'on annonce en arrivant sur une carte, en plus de la ligne du journal : ses deux boss (à
+ * plusieurs, sur les cartes avancées, voir addTwinBoss dans le moteur) et sa forge runique. On le dit
+ * aussi quand le second boss arrive sur la carte où l'on se trouve (ancienne sauvegarde).
  */
 const bossesHere = computed(() => (activeMapState.value?.enemies ?? []).filter((enemy) => enemy.isBoss && enemy.alive).length)
+const runicForgeHere = computed(() => (activeMapState.value?.npcs ?? []).some((npc) => npc.role === 'runic_forge'))
 watch(
-  () => [hero.value?.mapId ?? null, hero.value?.phase ?? null, bossesHere.value],
-  ([mapId, phase, left], [oldMapId, oldPhase, oldLeft] = []) => {
-    if (left < 2 || phase !== 'exploring') return
-    if (mapId !== oldMapId || phase !== oldPhase || (oldLeft ?? 0) < 2) setInfo('Deux boss à vaincre dans cette zone.')
+  () => [hero.value?.mapId ?? null, hero.value?.phase ?? null, bossesHere.value, runicForgeHere.value],
+  ([mapId, phase, left, forge], [oldMapId, oldPhase, oldLeft, oldForge] = []) => {
+    if (phase !== 'exploring') return
+    const arrived = mapId !== oldMapId || phase !== oldPhase
+    const lines = []
+    if (left >= 2 && (arrived || (oldLeft ?? 0) < 2)) lines.push('Deux boss à vaincre dans cette zone.')
+    if (forge && (arrived || !oldForge)) lines.push('Une forge runique brûle quelque part ici.')
+    if (lines.length) setInfo(lines.join(' '))
   },
 )
 const hubNextLevel = computed(() => (run.value ? nextLevelInfo(run.value, heroId.value) : null))
@@ -4233,6 +4241,10 @@ function buildMapCellSprite(cell) {
   if (cell.enemy) {
     return null
   }
+  if (cell.npc?.role === 'runic_forge') {
+    // la forge runique : une planche de huit images (runes qui pulsent, foyer, étincelles)
+    return { src: '/assets/Icons/runic_forge_sheet.svg', frames: 8, className: 'entity-npc entity-runic-forge' }
+  }
   if (cell.npc) {
     const isStaticPortrait = (cell.npc.portrait ?? '').endsWith('.svg')
     return {
@@ -6237,6 +6249,12 @@ async function npcAction(action, payload = null) {
       setInfo(result.reason)
     } else {
       playUiSound(UI_SOUND_BANK.craft, 0.3)
+      if (currentNpc.value?.role === 'runic_forge') {
+        // la forge runique répond : on voit ce qu'on vient de forger sans quitter la fenêtre
+        playSfx('sparkle')
+        stopNpcDialogueAnimation()
+        npcDialogueText.value = `Les runes flamboient : ${result.recipe?.name ?? 'objet'} forgé.`
+      }
     }
   }
 
@@ -6820,7 +6838,7 @@ function recipeView(recipe) {
     rarityLabel: recipe.rarity ? rarityLabel(recipe.rarity) : '',
     typeLabel: isWeapon(result)
       ? (WEAPON_TYPES[result.weaponType]?.label ?? 'Arme')
-      : result.kind === 'equipment' ? (EQUIP_SLOTS.find((slot) => slot.id === result.slot)?.label ?? '') : 'Consommable',
+      : result.kind === 'equipment' ? (EQUIP_SLOTS.find((slot) => slot.id === result.slot)?.label ?? '') : result.kind === 'material' ? 'Matériau' : 'Consommable',
     // une arme forgée pour une autre classe reste possible (à vendre, à échanger) mais se signale
     wield: wieldInfo(result),
     unusable: isWeapon(result) && !canWield(hero.value?.classId, result),
@@ -6835,7 +6853,15 @@ function recipeView(recipe) {
 }
 
 const npcRecipesView = computed(() => {
-  if (currentNpc.value?.role !== 'craft' || !run.value) return null
+  const role = currentNpc.value?.role
+  if (!run.value || (role !== 'craft' && role !== 'runic_forge')) return null
+  // la forge runique a ses recettes à elle (les éclats), les mêmes pour toutes les classes
+  if (role === 'runic_forge') {
+    // ses recettes propres d'abord (l'éclat de boss), puis celles qu'elle partage avec les artisans
+    return RECIPES.filter((recipe) => recipe.category === 'runic' || recipe.runic)
+      .sort((a, b) => Number(b.category === 'runic') - Number(a.category === 'runic'))
+      .map(recipeView)
+  }
   const filter = craftFilter.value
   // les armes sont celles de la classe du héros : une recette par type qu'il manie, à chaque palier
   return recipesFor(hero.value?.classId)
@@ -7358,6 +7384,7 @@ const KEY_HINTS = [
 const INTERACTION_ICONS = {
   npc: '/assets/Icons/quest.png',
   npc_done: GLYPHS.check,
+  runic_forge: '/assets/Icons/runic_forge.svg',
   chest: '/assets/Icons/ui/key.png',
   resource: '/assets/Icons/backpack.png',
   lever: '/assets/Icons/levier-non-actionne.png',
@@ -8714,7 +8741,7 @@ onBeforeUnmount(() => {
             :services="npcServicesView"
             :shop="npcShopView"
             :recipes="npcRecipesView"
-            :craft-tabs="CRAFT_FILTER_OPTIONS"
+            :craft-tabs="currentNpc.role === 'runic_forge' ? [] : CRAFT_FILTER_OPTIONS"
             :craft-filter="craftFilter"
             :quests="npcQuestsView"
             @service="npcAction"
