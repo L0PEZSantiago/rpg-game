@@ -5,7 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, farness, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 const steps = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
@@ -1491,31 +1491,81 @@ test('niveau nettoyé à plusieurs : la partie cachée de la carte et les monstr
   })
 })
 
-test('salon : même cerné de monstres, l’allié arrive tout près de l’hôte, pas à l’autre bout de la carte', () => {
+test('salon : on arrive sur la carte de l’hôte, à l’autre bout, pas à côté de lui', () => {
   const { engine, data } = game
-  seeded(53, () => {
-    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
-    const mapId = data.MAP_ORDER[0]
-    const state = run.world.maps[mapId]
-    const map = engine.mapOf(run, mapId)
-    const walk = (x, y) => data.mapIsWalkable(map, x, y, state.tiles)
-    // une case avec de l'espace autour : huit monstres en anneau à deux pas de l'hôte
-    const ring = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [1, -1], [-1, 1], [-1, -1]]
-    let spot = null
-    for (let y = 2; y < map.height - 2 && !spot; y += 1) {
-      for (let x = 2; x < map.width - 2 && !spot; x += 1) {
-        if (walk(x, y) && [[1, 0], [-1, 0], [0, 1], [0, -1], ...ring].every(([dx, dy]) => walk(x + dx, y + dy))) spot = { x, y }
+  for (const seed of [53, 54, 55]) {
+    seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+      // l'hôte a avancé seul : c'est sur sa carte qu'on arrive, pas sur la première
+      engine.navigateToMap(run, 'p1', data.MAP_ORDER[1])
+      const host = run.players.p1
+      const mapId = host.mapId
+      const ally = engine.addPlayer(run, { name: 'Bo', classId: 'mage', join: 'p1' })
+      const state = run.world.maps[mapId]
+      assert.equal(ally.mapId, mapId, 'sur la carte de l’hôte')
+      assert.equal(ally.mapIndex, host.mapIndex)
+      const far = farness(game, run, mapId, host.position, ally.position)
+      assert.ok(far.steps > 0, 'une case qu’on rejoint à pied depuis l’hôte')
+      assert.ok(far.share >= 0.8, `à l’autre bout : ${far.steps} pas sur ${far.longest} possibles (graine ${seed})`)
+      assert.ok(far.steps >= 12, `loin de l’hôte : ${far.steps} pas`)
+      // on ne commence ni sur un monstre ni contre lui : pas de combat au premier pas
+      const touching = state.enemies.some((enemy) => enemy.alive && steps(enemy, ally.position) <= 1)
+      assert.equal(touching, false, 'pas au contact d’un monstre')
+      const at = (entity) => entity && entity.x === ally.position.x && entity.y === ally.position.y
+      assert.equal([...(state.npcs ?? []), ...(state.chests ?? []), ...(state.resources ?? []), ...(state.traps ?? [])].some(at), false)
+      assert.equal([state.exit, state.secretPortal, state.backPortal, state.campPortal].some(at), false, 'pas sur un portail')
+
+      // un troisième arrive : loin des deux premiers, pas dans les pieds de l'un d'eux
+      const third = engine.addPlayer(run, { name: 'Cy', classId: 'archer', join: 'p1' })
+      assert.equal(third.mapId, mapId)
+      for (const other of [host, ally]) {
+        const gap = walkSteps(game, run, mapId, other.position).get(`${third.position.x},${third.position.y}`)
+        assert.ok(gap >= 6, `le troisième est à ${gap} pas de ${other.name}`)
       }
-    }
-    assert.ok(spot, 'une clairière sur la carte')
-    const model = state.enemies.find((enemy) => enemy.alive && !enemy.isBoss)
-    for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
-    ring.forEach(([dx, dy], index) => state.enemies.push({ ...model, id: `anneau-${index}`, x: spot.x + dx, y: spot.y + dy }))
-    run.players.p1.position = { ...spot }
-    const ally = engine.addPlayer(run, { name: 'Bo', classId: 'mage', near: 'p1' })
-    const distance = Math.abs(ally.position.x - spot.x) + Math.abs(ally.position.y - spot.y)
-    assert.ok(distance >= 1 && distance <= 3, `à ${distance} pas de l’hôte`)
-    assert.equal(state.enemies.some((enemy) => enemy.alive && enemy.x === ally.position.x && enemy.y === ally.position.y), false, 'pas sur un monstre')
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+})
+
+test('salon : revenir dans la partie repose à l’autre bout, même si l’on était resté contre l’hôte', () => {
+  const { engine, data } = game
+  seeded(56, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const host = run.players.p1
+    const mapId = data.MAP_ORDER[0]
+    const ally = engine.addPlayer(run, { name: 'Bo', classId: 'mage', join: 'p1' })
+    const map = engine.mapOf(run, mapId)
+    const state = run.world.maps[mapId]
+    // resté à l'autre bout, il part et revient : sa propre place d'avant ne le repousse pas au milieu
+    engine.setPlayerPresence(run, ally.id, false)
+    engine.setPlayerPresence(run, ally.id, true, { join: 'p1' })
+    const back = farness(game, run, mapId, host.position, ally.position)
+    assert.ok(back.share >= 0.8, `revenu à l’autre bout : ${back.steps} pas sur ${back.longest}`)
+    // Bo vient se coller à Ana, puis quitte la partie
+    const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dy]) => ({ x: host.position.x + dx, y: host.position.y + dy }))
+      .find((cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles))
+    assert.ok(beside, 'une case libre contre l’hôte')
+    ally.position = { ...beside }
+    engine.setPlayerPresence(run, ally.id, false)
+    // il revient par le salon : sa place d'avant, contre l'hôte, ne compte pas
+    engine.setPlayerPresence(run, ally.id, true, { join: 'p1' })
+    const far = farness(game, run, mapId, host.position, ally.position)
+    assert.ok(far.share >= 0.8, `à l’autre bout : ${far.steps} pas sur ${far.longest}`)
+
+    // sans `join` (le lien a sauté puis est revenu tout seul), il reste où il était
+    const where = { ...ally.position }
+    engine.setPlayerPresence(run, ally.id, false)
+    engine.setPlayerPresence(run, ally.id, true)
+    assert.deepEqual(ally.position, where)
+
+    // à terre, son corps est posé tout près de l'hôte : c'est là qu'on peut le relever
+    ally.dead = true
+    ally.hp = 0
+    engine.setPlayerPresence(run, ally.id, false)
+    engine.setPlayerPresence(run, ally.id, true, { join: 'p1' })
+    assert.ok(steps(ally.position, host.position) >= 1 && steps(ally.position, host.position) <= 4, 'le corps est près de l’hôte')
+    assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
 
@@ -1573,7 +1623,7 @@ test('salon : entouré de monstres, l’hôte reçoit son allié sur une case li
     around.slice(0, basics.length).forEach((cell, index) => { basics[index].x = cell.x; basics[index].y = cell.y })
     const occupied = new Set(state.enemies.filter((enemy) => enemy.alive).map((enemy) => `${enemy.x},${enemy.y}`))
     for (const classId of ['mage', 'archer', 'druid']) {
-      const ally = engine.addPlayer(run, { name: classId, classId, near: 'p1' })
+      const ally = engine.addPlayer(run, { name: classId, classId, join: 'p1' })
       assert.equal(ally.mapId, mapId)
       assert.ok(walk(ally.position.x, ally.position.y))
       assert.equal(occupied.has(`${ally.position.x},${ally.position.y}`), false, `${classId} n’est pas posé sur un monstre`)

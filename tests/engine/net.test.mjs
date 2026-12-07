@@ -6,7 +6,7 @@
 import process from 'node:process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, farness, seeded, useGame } from './lib/harness.mjs'
 
 const game = useGame()
 let net = null
@@ -333,8 +333,11 @@ test('une carte secrète générée chez l’hôte existe aussi sur l’appareil
   }
 })
 
-/** Ce qui doit être vrai de la case où un joueur vient d'être posé près d'un autre. */
-function assertArrivedNextTo(engine, data, run, pid, leaderPid, label) {
+/**
+ * Ce qui doit être vrai de la case où un joueur vient d'être posé sur la carte d'un autre : à l'autre
+ * bout de la carte, ou tout près de lui s'il arrive à terre (`beside`).
+ */
+function assertArrivedOnMapOf(engine, data, run, pid, leaderPid, label, { beside = false } = {}) {
   const me = run.players[pid]
   const leader = run.players[leaderPid]
   assert.equal(me.mapId, leader.mapId, `${label} : même carte que l’hôte`)
@@ -342,8 +345,13 @@ function assertArrivedNextTo(engine, data, run, pid, leaderPid, label) {
   assert.equal(me.phase, 'exploring', label)
   const state = run.world.maps[me.mapId]
   const map = engine.mapOf(run, me.mapId)
-  const distance = Math.abs(me.position.x - leader.position.x) + Math.abs(me.position.y - leader.position.y)
-  assert.ok(distance >= 1 && distance <= 4, `${label} : tout près de l’hôte (${distance} pas)`)
+  if (beside) {
+    const distance = Math.abs(me.position.x - leader.position.x) + Math.abs(me.position.y - leader.position.y)
+    assert.ok(distance >= 1 && distance <= 4, `${label} : tout près de l’hôte (${distance} pas)`)
+  } else {
+    const far = farness(game, run, me.mapId, leader.position, me.position)
+    assert.ok(far.share >= 0.8, `${label} : à l’autre bout de la carte (${far.steps} pas sur ${far.longest} possibles)`)
+  }
   assert.ok(data.mapIsWalkable(map, me.position.x, me.position.y, state.tiles), `${label} : sur une case où l’on marche`)
   const at = (entity) => entity && entity.x === me.position.x && entity.y === me.position.y
   assert.equal(state.enemies.some((enemy) => enemy.alive && at(enemy)), false, `${label} : pas sur un monstre`)
@@ -352,7 +360,7 @@ function assertArrivedNextTo(engine, data, run, pid, leaderPid, label) {
   assert.deepEqual(campaignProblems(engine, run), [], label)
 }
 
-test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun reste libre de partir', async () => {
+test('salon : on arrive sur la carte de l’hôte, où qu’il soit, à l’autre bout, puis chacun reste libre de partir', async () => {
   await modules()
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
@@ -363,7 +371,7 @@ test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun re
   const first = await guestJoin(network, code, { device: 'appareil-bo' })
   await until(() => first.mirror.run, 'arrivée')
   assert.equal(holder.run.players.p2.mapId, data.MAP_ORDER[2], 'le nouveau venu n’est pas laissé sur la première carte')
-  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'nouveau personnage')
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'nouveau personnage')
   assert.deepEqual(first.mirror.run.players.p2.position, holder.run.players.p2.position)
   assert.match(holder.run.players.p2.eventLog.join(' '), /Bo/)
 
@@ -398,7 +406,7 @@ test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun re
   engine.navigateToMap(holder.run, 'p1', secretId)
   const again = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
   await until(() => again.mirror.run, 'retour')
-  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour dans une zone secrète')
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'retour dans une zone secrète')
   assert.equal(holder.run.players.p2.returnMapId, holder.run.players.p1.returnMapId)
   assert.equal(holder.run.players.p2.returnMapId, data.MAP_ORDER[2], 'le portail de retour ramène d’où vient l’hôte')
   assert.ok(holder.run.players.p2.discoveredSecretRooms.includes(secretId))
@@ -417,7 +425,7 @@ test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun re
   const fallen = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
   await until(() => fallen.mirror.run, 'retour à terre')
   assert.equal(holder.run.players.p2.dead, true, 'rejoindre ne relève pas')
-  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour à terre')
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'retour à terre', { beside: true })
   // le corps est tout près de l'hôte : en venant contre lui, l'hôte peut le relever
   const body = holder.run.players.p2.position
   const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: body.x + dx, y: body.y + dy }))
@@ -434,7 +442,7 @@ test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun re
   host.close()
 })
 
-test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène quand même près de lui', async () => {
+test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène quand même sur sa carte', async () => {
   await modules()
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
@@ -449,7 +457,7 @@ test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène q
   }
   stale.send(JSON.stringify({ t: 'hello', proto: net.PROTOCOL, build: BUILD, device: 'appareil-bo', name: 'Bo' }))
   await until(() => seated, 'premier lien installé')
-  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'à la création')
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'à la création')
   // l'hôte change de carte ; pour lui, Bo est toujours là
   engine.navigateToMap(holder.run, 'p1', data.MAP_ORDER[1])
   assert.equal(holder.run.players.p2.away, false)
@@ -458,7 +466,7 @@ test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène q
   const again = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
   await until(() => again.mirror.run, 'retour')
   assert.equal(again.mirror.pid, 'p2')
-  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour par le salon')
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'retour par le salon')
   assert.equal(holder.run.players.p2.away, false)
   assert.deepEqual(again.mirror.run, sharedView(holder.run))
   host.close()

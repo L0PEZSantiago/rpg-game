@@ -62,7 +62,7 @@ const props = defineProps({
   group: { type: Object, default: null },
   /** (source) => style qui anime la planche de sprites ; (source, retourné) => style qui la cadre. */
   spriteStrip: { type: Function, default: () => ({}) },
-  spriteFit: { type: Function, default: () => ({}) },  group: { type: Object, default: null },
+  spriteFit: { type: Function, default: () => ({}) },
 })
 
 const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive'])
@@ -87,6 +87,9 @@ watch(
   },
 )
 onBeforeUnmount(() => clearTimeout(heraldTimer))
+
+/** Petit combat à plusieurs (deux par camp au plus) : sur un écran court, les camps restent côte à côte. */
+const few = computed(() => Boolean(props.group) && props.group.fighters.length <= 2 && props.group.foes.length <= 2)
 
 const coarse = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 const root = ref(null)
@@ -196,20 +199,24 @@ watch(itemCount, (count) => {
 </script>
 
 <template>
-  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group) }" :data-actor="actor || 'player'">
+  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group), 'is-few': few }" :data-actor="actor || 'player'">
     <section class="cb__stage" :style="sceneStyle">
       <div class="cb__plate cb__plate--player" :class="{ 'is-active': actor === 'player' }">
         <strong class="cb__name">
           {{ player.name }}
           <em v-if="group" class="cb__me">toi</em>
         </strong>
-        <RpgBar kind="hp" :value="player.hp" :max="player.maxHp" show-value label="Points de vie" />
-        <RpgBar kind="mana" :value="player.mana" :max="player.maxMana" show-value label="Mana" />
-        <div class="cb__aps" data-tuto="player-ap" :class="{ 'is-tuto': highlight === 'player-ap' }" v-tip="`Points d’action : ${player.ap} / ${player.maxAp}`">
-          <i v-for="n in player.maxAp" :key="n" class="cb__ap" :class="{ 'is-on': n <= player.ap }"></i>
+        <div class="cb__bars">
+          <RpgBar kind="hp" :value="player.hp" :max="player.maxHp" show-value label="Points de vie" />
+          <RpgBar kind="mana" :value="player.mana" :max="player.maxMana" show-value label="Mana" />
         </div>
-        <div v-if="player.effects.length" class="cb__effects">
-          <span v-for="pill in player.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
+        <div class="cb__status">
+          <div class="cb__aps" data-tuto="player-ap" :class="{ 'is-tuto': highlight === 'player-ap' }" v-tip="`Points d’action : ${player.ap} / ${player.maxAp}`">
+            <i v-for="n in player.maxAp" :key="n" class="cb__ap" :class="{ 'is-on': n <= player.ap }"></i>
+          </div>
+          <div v-if="player.effects.length" class="cb__effects">
+            <span v-for="pill in player.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
+          </div>
         </div>
       </div>
 
@@ -247,13 +254,17 @@ watch(itemCount, (count) => {
           <img v-if="enemy.boss" :src="GLYPHS.skull" alt="Boss" v-tip="'Boss'" />{{ enemy.name }}
           <em v-if="group" class="cb__me cb__me--foe">ta cible</em>
         </strong>
-        <RpgBar kind="hp" :value="enemy.hp" :max="enemy.maxHp" show-value label="Points de vie ennemis" />
-        <RpgBar v-if="enemy.hasMana" kind="mana" :value="enemy.mana" :max="enemy.maxMana" show-value label="Mana ennemi" />
-        <div class="cb__aps" data-tuto="enemy-ap" :class="{ 'is-tuto': highlight === 'enemy-ap' }" v-tip="`Points d’action : ${enemy.ap} / ${enemy.maxAp}`">
-          <i v-for="n in enemy.maxAp" :key="n" class="cb__ap cb__ap--enemy" :class="{ 'is-on': n <= enemy.ap }"></i>
+        <div class="cb__bars">
+          <RpgBar kind="hp" :value="enemy.hp" :max="enemy.maxHp" show-value label="Points de vie ennemis" />
+          <RpgBar v-if="enemy.hasMana" kind="mana" :value="enemy.mana" :max="enemy.maxMana" show-value label="Mana ennemi" />
         </div>
-        <div v-if="enemy.effects.length" class="cb__effects">
-          <span v-for="pill in enemy.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
+        <div class="cb__status">
+          <div class="cb__aps" data-tuto="enemy-ap" :class="{ 'is-tuto': highlight === 'enemy-ap' }" v-tip="`Points d’action : ${enemy.ap} / ${enemy.maxAp}`">
+            <i v-for="n in enemy.maxAp" :key="n" class="cb__ap cb__ap--enemy" :class="{ 'is-on': n <= enemy.ap }"></i>
+          </div>
+          <div v-if="enemy.effects.length" class="cb__effects">
+            <span v-for="pill in enemy.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
+          </div>
         </div>
       </div>
 
@@ -269,7 +280,7 @@ watch(itemCount, (count) => {
 
       <!-- à plusieurs : tout le monde est dans la scène, le groupe à gauche, les ennemis à droite -->
       <div v-else class="ps" :class="`is-${group.phase}`">
-        <div class="ps__side ps__side--allies" :data-count="Math.min(5, group.fighters.length)" role="group" aria-label="Ton groupe">
+        <div class="ps__side ps__side--allies" :data-count="Math.min(6, group.fighters.length)" role="group" aria-label="Ton groupe">
           <div
             v-for="fighter in group.fighters"
             :key="fighter.pid"
@@ -310,7 +321,7 @@ watch(itemCount, (count) => {
           </div>
         </div>
 
-        <div class="ps__side ps__side--foes" :data-count="Math.min(5, group.foes.length)" role="radiogroup" aria-label="Choisir l’ennemi à viser">
+        <div class="ps__side ps__side--foes" :data-count="Math.min(6, group.foes.length)" role="radiogroup" aria-label="Choisir l’ennemi à viser">
           <button
             v-for="foe in group.foes"
             :key="foe.id"
@@ -492,8 +503,8 @@ watch(itemCount, (count) => {
           <span class="rpg-chip" v-tip="'Points d’action'"><img :src="GLYPHS.ap" alt="" />{{ focused.apCost }}</span>
           <span v-if="focused.manaCost" class="rpg-chip" v-tip="'Mana'"><img :src="GLYPHS.mana" alt="" />{{ focused.manaCost }}</span>
           <span v-if="focused.cooldown" class="rpg-chip" v-tip="'Temps de recharge (tours)'"><img :src="GLYPHS.cooldown" alt="" />{{ focused.cooldown }}</span>
-          <span v-if="!focused.ready && focused.blocked" class="rpg-chip cb__blocked">{{ focused.blocked }}</span>
         </div>
+        <span v-if="!focused.ready && focused.blocked" class="rpg-chip cb__blocked">{{ focused.blocked }}</span>
         <RpgButton v-if="coarse" class="cb__go" variant="gold" size="sm" :disabled="!focused.ready" @click="fire(focused)">Lancer</RpgButton>
       </div>
     </section>
@@ -513,10 +524,10 @@ watch(itemCount, (count) => {
   padding: 0 6px;
   background: var(--gold);
   color: #3a1d08;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-style: normal;
   font-weight: 800;
-  line-height: 1.5;
+  line-height: 1.35;
   text-shadow: none;
   text-transform: uppercase;
   letter-spacing: 0.04em;
@@ -575,6 +586,10 @@ watch(itemCount, (count) => {
   background: var(--danger);
   color: #fff;
   animation: cb-warn 0.9s steps(2) infinite;
+}
+
+.cb.is-group .cb__turn {
+  max-width: 440px;
 }
 
 .cb__turn-pill.is-waiting {
@@ -637,7 +652,7 @@ watch(itemCount, (count) => {
   grid-area: name;
   max-width: 76px;
   overflow: hidden;
-  font-size: 0.76rem;
+  font-size: 0.8rem;
   font-weight: 700;
   line-height: 1.2;
   text-overflow: ellipsis;
@@ -721,13 +736,8 @@ watch(itemCount, (count) => {
    */
   --ps-cols: 2;
   --ps-rows: 1;
-  --ps-plate: 48px;
+  --ps-plate: 76px;
   --ps-max: 168px;
-  --ps-actor: clamp(
-    40px,
-    min(calc((100cqh - var(--ps-rows) * var(--ps-plate)) / var(--ps-rows)), calc((100cqw - (var(--ps-cols) - 1) * 6px) / var(--ps-cols))),
-    var(--ps-max)
-  );
   /* chaque camp prend la largeur que demande son rang de front, et sert de repère à ses combattants */
   flex: var(--ps-cols) 1 0;
   container-type: size;
@@ -759,16 +769,23 @@ watch(itemCount, (count) => {
   --ps-cols: 5;
 }
 
+.ps__side[data-count='6'] {
+  --ps-cols: 6;
+}
+
 /* le héros de l'écran est le plus proche du centre de la scène */
 .ps__side--allies {
   flex-direction: row-reverse;
 }
 
 .ps .ps__actor {
+  /* calculé ici, chez le combattant : une règle peut changer la hauteur de sa plaque selon la place */
+  --ps-col: min(calc((100cqw - (var(--ps-cols) - 1) * 6px) / var(--ps-cols)), var(--ps-max));
+  --ps-actor: max(32px, min(calc((100cqh - var(--ps-rows) * var(--ps-plate)) / var(--ps-rows)), var(--ps-col)));
   position: relative;
   display: grid;
   justify-items: center;
-  width: var(--ps-actor);
+  width: var(--ps-col);
   min-width: 0;
   min-height: 0;
   margin: 0;
@@ -799,7 +816,8 @@ watch(itemCount, (count) => {
 .ps__sprite-box {
   position: relative;
   display: block;
-  width: 100%;
+  width: var(--ps-actor);
+  max-width: 100%;
   aspect-ratio: 1;
   transition: transform 200ms steps(4);
 }
@@ -874,14 +892,14 @@ watch(itemCount, (count) => {
   padding: 0 3px;
   background: var(--wood-900);
   box-shadow: 0 0 0 1px currentColor;
-  font-size: 0.74rem;
-  line-height: 1.3;
+  font-size: 0.8rem;
+  line-height: 1.2;
 }
 
 .ps__hp {
   position: relative;
   display: block;
-  height: 12px;
+  height: 15px;
   background: #2a0f0c;
   box-shadow: 0 0 0 1px #000;
 }
@@ -902,7 +920,7 @@ watch(itemCount, (count) => {
   overflow: hidden;
   color: #fff;
   white-space: nowrap;
-  font-size: 0.7rem;
+  font-size: 0.8rem;
   font-weight: 700;
   line-height: 1;
   text-shadow: 0 1px 0 #000, 0 0 3px #000;
@@ -914,7 +932,7 @@ watch(itemCount, (count) => {
 
 .ps__state {
   color: var(--text-dim);
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   font-weight: 700;
   line-height: 1.2;
 }
@@ -960,10 +978,10 @@ watch(itemCount, (count) => {
   background: var(--gold);
   box-shadow: 0 0 0 1px var(--wood-900);
   color: #3a1d08;
-  font-size: 0.68rem;
+  font-size: 0.8rem;
   font-style: normal;
   font-weight: 800;
-  line-height: 1.45;
+  line-height: 1.25;
   letter-spacing: 0.04em;
   text-transform: uppercase;
 }
@@ -1313,7 +1331,6 @@ watch(itemCount, (count) => {
 
   .cb__order-name {
     max-width: 58px;
-    font-size: 0.72rem;
   }
 
   .ps {
@@ -1322,7 +1339,7 @@ watch(itemCount, (count) => {
 
   /* deux de front ; à trois et plus, un second rang derrière */
   .ps__side {
-    --ps-plate: 52px;
+    --ps-plate: 56px;
     --ps-max: 120px;
     gap: 2px 4px;
   }
@@ -1337,7 +1354,8 @@ watch(itemCount, (count) => {
     --ps-rows: 2;
   }
 
-  .ps__side[data-count='5'] {
+  .ps__side[data-count='5'],
+  .ps__side[data-count='6'] {
     --ps-cols: 3;
     --ps-rows: 2;
   }
@@ -1345,30 +1363,28 @@ watch(itemCount, (count) => {
   /* à trois et plus les plaques sont étroites : la vie s'écrit sans son maximum (la barre le montre) */
   .ps__side[data-count='3'] .ps__hp-max,
   .ps__side[data-count='4'] .ps__hp-max,
-  .ps__side[data-count='5'] .ps__hp-max {
+  .ps__side[data-count='5'] .ps__hp-max,
+  .ps__side[data-count='6'] .ps__hp-max {
     display: none;
   }
 
   .ps .ps__actor {
-    font-size: 0.74rem;
+    font-size: 0.8rem;
   }
 
   /* un ou deux par camp : le nom garde ses deux lignes ; au-delà il tient sur une seule, coupée */
   .ps__side[data-count='1'],
   .ps__side[data-count='2'] {
-    --ps-plate: 66px;
+    --ps-plate: 72px;
   }
 
   .ps__side[data-count='3'] .ps__name,
   .ps__side[data-count='4'] .ps__name,
-  .ps__side[data-count='5'] .ps__name {
+  .ps__side[data-count='5'] .ps__name,
+  .ps__side[data-count='6'] .ps__name {
     max-height: none;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-
-  .ps__hp b {
-    font-size: 0.66rem;
   }
 
   .ps__pops b {
@@ -1420,18 +1436,19 @@ watch(itemCount, (count) => {
 
   /* un seul rang : la hauteur manque, pas la largeur */
   .ps__side {
-    --ps-plate: 34px;
+    --ps-plate: 36px;
     --ps-max: 92px;
     gap: 2px 3px;
   }
 
   .ps .ps__actor {
-    font-size: 0.7rem;
+    font-size: 0.8rem;
   }
 
   .ps__side[data-count='3'] .ps__hp-max,
   .ps__side[data-count='4'] .ps__hp-max,
-  .ps__side[data-count='5'] .ps__hp-max {
+  .ps__side[data-count='5'] .ps__hp-max,
+  .ps__side[data-count='6'] .ps__hp-max {
     display: none;
   }
 
@@ -1446,11 +1463,7 @@ watch(itemCount, (count) => {
   }
 
   .ps__hp {
-    height: 10px;
-  }
-
-  .ps__hp b {
-    font-size: 0.6rem;
+    height: 14px;
   }
 }
 
@@ -1576,6 +1589,13 @@ watch(itemCount, (count) => {
   border-image: var(--img-panel-inset) 4 fill / calc(var(--px-ui) * 4) / 0 repeat;
   padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4) calc(var(--px-ui) * 3);
   transition: filter 160ms steps(3);
+}
+
+.cb__bars,
+.cb__status {
+  display: grid;
+  gap: calc(var(--px-ui) * 2);
+  min-width: 0;
 }
 
 .cb__plate--player {
@@ -2413,6 +2433,629 @@ watch(itemCount, (count) => {
   .cb__info-text {
     flex-basis: 100%;
   }
+}
+
+/* ══════════ téléphone, droit ou couché : les deux plaques du haut tiennent en peu de lignes ══════════ */
+@media (max-width: 760px), (max-height: 520px) and (min-width: 600px) {
+  /* ── les plaques du haut : cadre fin, vie et mana côte à côte, points d'action et états sur la même ligne ── */
+  .cb__plate {
+    gap: 3px;
+    border-width: calc(var(--px-ui) * 2);
+    border-image-width: calc(var(--px-ui) * 2);
+    padding: 2px calc(var(--px-ui) * 4) 4px;
+  }
+
+  .cb__name {
+    font-size: 0.92rem;
+    line-height: 1.15;
+  }
+
+  .cb__bars {
+    display: flex;
+    gap: 4px;
+  }
+
+  .cb__bars > .rpg-bar {
+    flex: 4 1 0;
+    min-width: 0;
+  }
+
+  .cb__bars > .rpg-bar--mana {
+    flex: 3 1 0;
+  }
+
+  /* chiffres serrés : « 120 / 138 » tient dans une demi-plaque */
+  .cb__bars .rpg-bar__label {
+    font-size: 0.8rem;
+    word-spacing: -0.2em;
+  }
+
+  .cb__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 8px;
+    min-height: 18px;
+  }
+
+  .cb__aps {
+    flex-wrap: nowrap;
+    gap: 3px;
+    padding-top: 0;
+  }
+
+  /* les états se rangent à la suite des points d'action */
+  .cb__effects {
+    display: contents;
+  }
+
+  .cb__effect {
+    font-size: 0.8rem;
+    line-height: 1.3;
+  }
+
+  /* la cible n'affiche ni mana ni points d'action à plusieurs : son nom peut prendre deux lignes */
+  .cb.is-group .cb__plate--enemy .cb__status {
+    min-height: 0;
+  }
+}
+
+/*
+ * ══════════ téléphone tenu droit : tout se resserre, la place va à la scène ══════════
+ * (toute fenêtre étroite qui n'est pas un téléphone couché, traité plus haut et plus bas)
+ */
+@media (max-width: 760px) and (min-height: 521px), (max-width: 599px) {
+  .cb {
+    gap: 4px;
+  }
+
+  .cb__stage {
+    gap: 4px;
+  }
+
+  /* ── le tour : pastille et minuteur sur une ligne, le ruban dessous ── */
+  .cb__turn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 3px 8px;
+  }
+
+  .cb__turn-pill {
+    padding-inline: calc(var(--px-ui) * 6);
+    font-size: 0.95rem;
+    line-height: 1.35;
+  }
+
+  .cb.cb .cb__warning,
+  .cb.cb .cb__hint {
+    flex: 1 1 100%;
+    justify-content: center;
+  }
+
+  .cb.cb.is-group .cb__phase:not(.is-down) {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  /* la phrase d'attente : le ruban montre déjà l'ordre ; elle reste lue par les lecteurs d'écran */
+  .cb.is-group .cb__phase:not(.is-down) > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .cb.cb.is-group .cb__phase.is-down {
+    flex: 1 1 100%;
+  }
+
+  .cb__clock {
+    padding: 1px 8px;
+    font-size: 0.9rem;
+  }
+
+  .cb__order {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    min-width: 0;
+  }
+
+  .cb__order-item {
+    --coin: 28px;
+    flex: 0 1 auto;
+    grid-template-columns: auto minmax(0, 1fr);
+    min-width: 0;
+  }
+
+  .cb__order-item:first-child {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .cb__order-item.is-play {
+    --coin: 36px;
+  }
+
+  .cb__order-name {
+    max-width: min(100%, 66px);
+    min-width: 0;
+  }
+
+  .cb__order-sep {
+    width: 8px;
+    margin: 0 2px;
+  }
+
+  .cb__order-item.is-done .cb__order-coin::after {
+    width: 12px;
+    height: 12px;
+    margin: 14px 0 0 18px;
+  }
+
+  /* ── à plusieurs : les deux camps l'un au-dessus de l'autre, chacun sur toute la largeur ── */
+  .cb.is-group .cb__stage {
+    --cb-floor: 44%;
+  }
+
+  /* les torches se retrouveraient derrière les ennemis : leur lueur reste */
+  .cb.is-group .cb__torch {
+    display: none;
+  }
+
+  .ps {
+    /* les ennemis en haut, au fond ; le groupe en bas, devant */
+    flex-direction: column-reverse;
+    gap: 4px;
+    /* la place du bandeau de l'action en cours, au-dessus des têtes */
+    padding-top: 30px;
+  }
+
+  .ps__side {
+    --ps-max: 128px;
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    align-items: flex-end;
+    justify-content: flex-end;
+    gap: 0 4px;
+  }
+
+  .ps__side[data-count='1'] {
+    --ps-cols: 1;
+    --ps-rows: 1;
+    --ps-plate: 56px;
+    --ps-max: 150px;
+  }
+
+  .ps__side[data-count='2'] {
+    --ps-cols: 2;
+    --ps-rows: 1;
+    --ps-plate: 56px;
+  }
+
+  .ps__side[data-count='3'] {
+    --ps-cols: 3;
+    --ps-rows: 1;
+  }
+
+  .ps__side[data-count='4'] {
+    --ps-cols: 4;
+    --ps-rows: 1;
+  }
+
+  .ps__side[data-count='5'] {
+    --ps-cols: 5;
+    --ps-rows: 1;
+  }
+
+  .ps__side[data-count='6'] {
+    --ps-cols: 6;
+    --ps-rows: 1;
+  }
+
+  /* quatre de front et moins : la plaque est assez large pour « 133 / 138 » */
+  .ps .ps__side[data-count='3'] .ps__hp-max,
+  .ps .ps__side[data-count='4'] .ps__hp-max {
+    display: inline;
+  }
+
+  /* le nom sur une ligne ; sur deux quand le camp a de la hauteur à revendre (plus bas) */
+  .ps .ps__side .ps__name {
+    max-height: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @container (min-height: 168px) {
+    .ps .ps__actor {
+      --ps-plate: 72px;
+    }
+
+    .ps .ps__side .ps__name {
+      display: -webkit-box;
+      max-height: none;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+  }
+
+  /* le camp manque de hauteur : la plaque perd sa ligne d'état, le sprite la récupère */
+  @container (max-height: 128px) {
+    .ps .ps__actor {
+      --ps-plate: 38px;
+    }
+
+    .ps .ps__side .ps__state {
+      display: none;
+    }
+
+    /* « a fini » se lit encore : une coche devant le nom */
+    .ps .ps__side .ps__actor.is-done .ps__name > b::before {
+      content: '✓ ';
+      color: #a6e3a1;
+    }
+  }
+
+  /* camp minuscule (très petit téléphone, à quatre) : l'étiquette « toi » cacherait le personnage ;
+     sa plaque dorée le désigne déjà */
+  @container (max-height: 84px) {
+    .ps .ps__side .ps__you {
+      display: none;
+    }
+  }
+
+  /* celui qui a la main avance d'un pas vers l'autre camp ; celui qui agit s'élance en travers */
+  .ps__actor.is-turn .ps__sprite-box {
+    transform: translateY(-6%) scale(1.08);
+  }
+
+  .ps__actor.is-acting .ps__sprite-box {
+    animation-name: ps-lunge-up;
+  }
+
+  .ps__actor--foe.is-acting .ps__sprite-box {
+    animation-name: ps-lunge-down;
+  }
+
+  /* l'annonce du changement de main passe entre les deux camps */
+  .cb.cb .cb__herald {
+    top: 50%;
+    font-size: 1.4rem;
+  }
+
+  /* ── la réplique : deux lignes au plus, le bandeau dit déjà qui fait quoi ── */
+  .cb.is-group .cb__say {
+    align-content: center;
+    min-height: 2.5rem;
+    padding: 1px calc(var(--px-ui) * 24) 1px calc(var(--px-ui) * 4);
+  }
+
+  .cb.cb.is-group .cb__line--old:not(:last-child) {
+    display: none;
+  }
+
+  .cb.cb.is-group .cb__line {
+    display: -webkit-box;
+    overflow: hidden;
+    line-height: 1.25;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .cb.is-group .cb__log-btn {
+    right: calc(var(--px-ui) * 5);
+    bottom: calc(var(--px-ui) * 4);
+    width: 36px;
+    height: 36px;
+  }
+
+  /* ── la barre d'actions ── */
+  .cb__bar {
+    gap: 4px;
+  }
+
+  /* l'action choisie : nom et coûts sur une ligne, l'explication dessous, « Lancer » à droite */
+  .cb__info {
+    display: grid;
+    /* les coûts ne sont jamais coupés : c'est le nom qui cède la place s'il est long */
+    grid-template-columns: fit-content(100%) max-content auto;
+    grid-template-areas:
+      'name chips go'
+      'why why go'
+      'desc desc go';
+    align-items: center;
+    gap: 0 8px;
+    min-height: 0;
+    padding: 3px 8px;
+  }
+
+  .cb__info-text {
+    display: contents;
+  }
+
+  .cb__info-text strong {
+    grid-area: name;
+    min-width: 0;
+    overflow: hidden;
+    font-size: 1rem;
+    line-height: 1.3;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* deux lignes toujours réservées : la scène ne bouge pas quand on change d'action */
+  .cb__info-text small {
+    grid-area: desc;
+    display: -webkit-box;
+    /* ne pèse pas sur la largeur des colonnes, mais remplit sa ligne */
+    width: 0;
+    min-width: 100%;
+    min-height: 2.5em;
+    overflow: hidden;
+    font-size: 0.88rem;
+    line-height: 1.25;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+
+  .cb__info-chips {
+    grid-area: chips;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    gap: 4px;
+  }
+
+  .cb__info-chips .rpg-chip {
+    padding-inline: calc(var(--px-ui) * 3);
+  }
+
+  /* pourquoi l'action est bloquée : une ligne à elle, prise sur l'explication */
+  .cb__info > .cb__blocked.rpg-chip {
+    grid-area: why;
+    display: block;
+    width: 0;
+    min-width: 100%;
+    overflow: hidden;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    font-size: 0.88rem;
+    font-weight: 700;
+    line-height: 1.25;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cb__info:has(> .cb__blocked) .cb__info-text small {
+    min-height: 1.25em;
+    -webkit-line-clamp: 1;
+  }
+
+  .cb__go {
+    grid-area: go;
+    justify-self: end;
+  }
+
+  /* les actions sur un seul rang, même à six */
+  .cb__acts {
+    grid-template-columns: none;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, calc(var(--cb-node) + 10px));
+    justify-content: start;
+    gap: 0 2px;
+  }
+
+  .cb .cb__act {
+    padding: 2px 0 0;
+  }
+
+  .cb .cb__act .rpg-node.rpg-node {
+    width: min(var(--cb-node), 100%);
+    height: auto;
+    aspect-ratio: 1;
+  }
+
+  /* sac et fuite : le médaillon et son chiffre côte à côte, « Fin du tour » prend le reste */
+  .cb__tools {
+    gap: 6px;
+  }
+
+  .cb .cb__act--tool {
+    grid-auto-flow: column;
+    align-items: center;
+    gap: 3px;
+    padding: 0 4px 0 0;
+  }
+
+  .cb .cb__act--tool .rpg-node.rpg-node {
+    width: 42px;
+  }
+
+  .cb__act--tool .cb__costs {
+    min-height: 0;
+  }
+
+  .cb__act--tool .cb__cost {
+    font-size: 0.9rem;
+  }
+
+  .cb__end {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .cb__end .rpg-btn {
+    width: 100%;
+    min-width: 0;
+    padding-inline: 4px;
+    font-size: 1rem;
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 340px) {
+  .cb__end .rpg-btn {
+    font-size: 0.9rem;
+  }
+}
+
+/*
+ * Petit combat (deux par camp au plus) sur un écran qui n'est pas très haut : les camps restent côte
+ * à côte, sur un seul rang — chacun garde toute la hauteur de la scène, les personnages sont plus grands.
+ */
+@media (max-width: 760px) and (min-height: 521px) and (max-height: 780px), (max-width: 599px) and (max-height: 780px) {
+  .cb.is-few .cb__stage {
+    --cb-floor: 62%;
+  }
+
+  .cb.is-few .cb__torch {
+    display: block;
+  }
+
+  .cb.is-few .ps {
+    flex-direction: row;
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  .cb.is-few .ps__side {
+    flex: var(--ps-cols) 1 0;
+    justify-content: center;
+  }
+
+  .cb.is-few .ps__actor.is-turn .ps__sprite-box {
+    transform: translateX(4%) scale(1.06);
+  }
+
+  .cb.is-few .ps__actor.is-acting .ps__sprite-box {
+    animation-name: ps-lunge;
+  }
+
+  .cb.is-few .ps__actor--foe.is-acting .ps__sprite-box {
+    animation-name: ps-lunge-foe;
+  }
+
+  .cb.cb.is-few .cb__herald {
+    top: 24%;
+  }
+}
+
+/* écran court (navigateur de téléphone avec ses barres, téléphone couché) : les plaques sur deux lignes */
+@media (max-width: 760px) and (min-height: 521px) and (max-height: 700px), (max-width: 599px) and (max-height: 700px), (max-height: 520px) and (min-width: 600px) {
+  /* à plusieurs, les plaques du haut tiennent en deux lignes : mon nom est déjà sous mon personnage */
+  .cb.is-group .cb__plate--player .cb__name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .cb.is-group .cb__plate {
+    align-content: center;
+    padding-top: 3px;
+  }
+
+  .cb.is-group .cb__plate--enemy .cb__name {
+    display: block;
+    overflow: hidden;
+    font-size: 0.86rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* écran court, tenu droit : encore un cran */
+@media (max-width: 760px) and (min-height: 521px) and (max-height: 700px), (max-width: 599px) and (max-height: 700px) {
+  /* le ruban sans les noms : « toi » reste écrit sous son propre médaillon */
+  .cb.is-group .cb__order-item:not(.is-me) .cb__order-name {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .cb.is-group .cb__order-item.is-me .cb__order-name {
+    margin-top: -5px;
+    padding: 0 4px;
+    background: var(--gold);
+    color: #3a1d08;
+    line-height: 1.15;
+  }
+
+  .ps {
+    padding-top: 26px;
+  }
+
+  /* l'explication sur une ligne ; la raison d'un blocage la remplace */
+  .cb__info-text small {
+    min-height: 1.25em;
+    -webkit-line-clamp: 1;
+  }
+
+  .cb__info:has(> .cb__blocked) .cb__info-text small {
+    display: none;
+  }
+}
+
+@media (max-width: 760px) and (min-height: 521px) and (max-height: 620px), (max-width: 599px) and (max-height: 620px) {
+  .cb {
+    --cb-node: 46px;
+  }
+
+  .cb .cb__act--tool .rpg-node.rpg-node {
+    width: 38px;
+  }
+}
+
+/* téléphone couché : à trois et plus par camp, deux rangs — les plaques gardent une largeur lisible */
+@media (max-height: 520px) and (min-width: 600px) {
+  .ps__side {
+    --ps-max: 108px;
+  }
+
+  .ps__side[data-count='3'],
+  .ps__side[data-count='4'] {
+    --ps-cols: 2;
+    --ps-rows: 2;
+  }
+
+  .ps__side[data-count='5'],
+  .ps__side[data-count='6'] {
+    --ps-cols: 3;
+    --ps-rows: 2;
+  }
+
+  /* les torches se retrouveraient derrière le second rang */
+  .cb.is-group .cb__torch {
+    display: none;
+  }
+
+  .cb.is-group .cb__say {
+    padding-block: 1px;
+  }
+
+  .cb.cb.is-group .cb__line:not(.cb__line--old) {
+    display: -webkit-box;
+    overflow: hidden;
+    line-height: 1.25;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+}
+
+@keyframes ps-lunge-up {
+  0%, 100% { transform: none; }
+  45% { transform: translate(12%, -34%) scale(1.08); }
+}
+
+@keyframes ps-lunge-down {
+  0%, 100% { transform: none; }
+  45% { transform: translate(-12%, 34%) scale(1.08); }
 }
 
 @media (prefers-reduced-motion: reduce) {

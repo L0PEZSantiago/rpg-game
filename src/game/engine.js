@@ -1750,12 +1750,13 @@ function walkingDistances(map, tiles, from) {
  * des personnages déjà là, parmi celles qu'on rejoint à pied depuis le départ, hors portails,
  * pièges, coffres, PNJ, et à distance des ennemis. Aucun tirage au sort : même carte, même case.
  * Provisoire, en attendant des points de départ dessinés carte par carte.
+ * `me` : celui qu'on place, s'il est déjà dans la campagne — il ne compte pas parmi « les autres ».
  */
-function startCellFor(run, mapId) {
+function startCellFor(run, mapId, me = null) {
   const map = currentMapById(mapId)
   const mapState = ensureMapState(run, mapId)
   const start = mapState.start ?? map.start
-  const others = playersOnMap(run, mapId).filter((player) => player.position)
+  const others = playersOnMap(run, mapId).filter((player) => player !== me && player.position)
   if (!others.length) {
     return { ...start }
   }
@@ -1804,9 +1805,9 @@ function startCellFor(run, mapId) {
 }
 
 /**
- * La case libre la plus proche de `origin`, en pas, pour y poser un joueur qui arrive : ni mur, ni
- * portail, ni PNJ, coffre, ressource, piège ou levier, ni autre joueur (debout ou à terre), ni
- * monstre. De préférence pas au contact d'un monstre : on ne commence pas par un combat.
+ * La case libre la plus proche de `origin`, en pas, pour y poser le corps d'un joueur à terre qui
+ * arrive : ni mur, ni portail, ni PNJ, coffre, ressource, piège ou levier, ni autre joueur (debout ou
+ * à terre), ni monstre. De préférence pas au contact d'un monstre.
  */
 function freeCellNear(run, mapId, origin) {
   const map = mapOf(run, mapId)
@@ -1862,11 +1863,13 @@ function freeCellNear(run, mapId, origin) {
 }
 
 /**
- * Amène `me` là où se trouve `leader` : sa carte, une case libre tout près. C'est l'arrivée dans une
- * partie (voir setPlayerPresence et addPlayer) ; rien ne lie ensuite les deux joueurs. Faux si la
- * carte du meneur est inconnue.
+ * Amène `me` sur la carte où se trouve `leader` : c'est l'arrivée dans une partie (voir
+ * setPlayerPresence et addPlayer) ; rien ne lie ensuite les deux joueurs. Il n'arrive pas à côté du
+ * meneur mais à l'autre bout de la carte, sur la case la plus éloignée des joueurs déjà là (voir
+ * startCellFor) : chacun explore de son côté avant de se retrouver. Seul un joueur à terre est posé
+ * tout près du meneur, pour pouvoir être relevé. Faux si la carte du meneur est inconnue.
  */
-function bringNextTo(run, me, leader) {
+function bringToMapOf(run, me, leader) {
   const mapId = leader.mapId
   const map = mapOf(run, mapId)
   if (!map) {
@@ -1888,17 +1891,17 @@ function bringNextTo(run, me, leader) {
   }
   me.hubReturnMapId = null
   me.phase = 'exploring'
-  me.position = freeCellNear(run, mapId, leader.position ?? mapState.start)
+  me.position = me.dead ? freeCellNear(run, mapId, leader.position ?? mapState.start) : startCellFor(run, mapId, me)
   return true
 }
 
 /**
  * Ajoute un personnage à la campagne. Renvoie sa fiche (son `id` sert ensuite à toutes les fonctions
  * du moteur), ou null si la campagne est complète. Il commence sur la première carte, loin des
- * autres ; avec `near` (l'identifiant d'un joueur, l'hôte), il arrive à côté de ce joueur, où qu'il
- * soit dans la campagne.
+ * autres ; avec `join` (l'identifiant d'un joueur, l'hôte), il commence sur la carte de ce joueur,
+ * où qu'il soit dans la campagne, loin des autres là aussi.
  */
-export function addPlayer(run, { name, classId, device = null, near = null }) {
+export function addPlayer(run, { name, classId, device = null, join = null }) {
   if (run.playerOrder.length >= MAX_PLAYERS) {
     return null
   }
@@ -1918,8 +1921,8 @@ export function addPlayer(run, { name, classId, device = null, near = null }) {
   }
   character.mapId = mapId
   character.mapIndex = 0
-  const leader = near ? run.players[near] : null
-  if (!leader || !bringNextTo(run, character, leader)) {
+  const leader = join ? run.players[join] : null
+  if (!leader || !bringToMapOf(run, character, leader)) {
     character.position = startCellFor(run, mapId)
   }
   run.players[id] = character
@@ -2742,19 +2745,20 @@ export function markNpcHintGiven(run, pid, npcId) {
  * Le joueur de `pid` arrive dans la partie (present = true) ou la quitte. Un personnage absent reste
  * dans la campagne mais n'est plus sur la carte : les ennemis l'ignorent. S'il se battait, il quitte
  * le combat comme s'il avait fui (le monstre reste blessé). À son retour, il reprend là où il était,
- * ou à côté du joueur `near` (l'hôte) quand il rejoint la partie par le salon.
+ * ou sur la carte du joueur `join` (l'hôte), à l'autre bout, quand il rejoint la partie par le salon.
  */
-export function setPlayerPresence(run, pid, present, { near = null } = {}) {
+export function setPlayerPresence(run, pid, present, { join = null } = {}) {
   const me = playerOf(run, pid)
   if (!me || Boolean(me.away) === !present) {
     return false
   }
   if (present) {
     me.away = false
-    // rejoindre par le salon : on arrive là où est l'hôte, même s'il a avancé sans nous, et même si
-    // la carte où l'on était n'existe plus ; un joueur à terre y est posé à portée d'être relevé
-    const leader = near && near !== pid ? run.players[near] : null
-    const gathered = leader ? bringNextTo(run, me, leader) : false
+    // rejoindre par le salon : on arrive sur la carte de l'hôte, même s'il a avancé sans nous, et
+    // même si la carte où l'on était n'existe plus — loin de lui ; un joueur à terre, lui, y est posé
+    // à portée d'être relevé
+    const leader = join && join !== pid ? run.players[join] : null
+    const gathered = leader ? bringToMapOf(run, me, leader) : false
     if (!run.world.maps[me.mapId]) {
       ensureMapState(run, me.mapId)
     }

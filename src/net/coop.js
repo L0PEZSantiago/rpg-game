@@ -191,8 +191,8 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
   }
 
   /**
-   * Installe un invité sur son personnage. `gather` : il arrive par le salon, donc à côté de l'hôte
-   * (une reconnexion automatique après une coupure le laisse où il était).
+   * Installe un invité sur son personnage. `gather` : il arrive par le salon, donc sur la carte de
+   * l'hôte, à l'autre bout (une reconnexion automatique après une coupure le laisse où il était).
    */
   function seat(guest, pid, { gather = true } = {}) {
     const run = getRun()
@@ -210,7 +210,7 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
       // arrivée — il quitte ce qu'il faisait (un combat, comme une fuite) et rejoint l'hôte
       engine.setPlayerPresence(run, pid, false)
     }
-    engine.setPlayerPresence(run, pid, true, gather ? { near: hostPid() } : {})
+    engine.setPlayerPresence(run, pid, true, gather ? { join: hostPid() } : {})
     // les autres reçoivent l'arrivée ; le nouveau venu reçoit tout, à jour
     flush()
     guest.pid = pid
@@ -272,14 +272,14 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
       return
     }
     const wanted = message.create ?? {}
-    const created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? ''), near: hostPid() })
+    const created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? ''), join: hostPid() })
     if (!created) {
       send(guest, { t: 'refuse', reason: 'La campagne est complète.' })
       return
     }
     // un nouveau venu dans une campagne avancée n'arrive pas au niveau 1
     engine.catchUpLevel?.(run, created.id)
-    // déjà posé à côté de l'hôte par addPlayer
+    // déjà posé sur la carte de l'hôte par addPlayer
     seat(guest, created.id, { gather: false })
   }
 

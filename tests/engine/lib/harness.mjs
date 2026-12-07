@@ -36,6 +36,40 @@ export function seeded(seed, body) {
   }
 }
 
+/**
+ * Le nombre de pas, à pied, de `from` à chaque case de la carte qu'on peut atteindre : une table
+ * « x,y » → pas. Sert à dire si un joueur est posé loin d'un autre, murs compris.
+ */
+export function walkSteps(game, run, mapId, from) {
+  const map = game.engine.mapOf(run, mapId)
+  const tiles = run.world.maps[mapId].tiles
+  const steps = new Map([[`${from.x},${from.y}`, 0]])
+  const queue = [from]
+  for (let head = 0; head < queue.length; head += 1) {
+    const cell = queue[head]
+    const next = steps.get(`${cell.x},${cell.y}`) + 1
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const x = cell.x + dx
+      const y = cell.y + dy
+      if (steps.has(`${x},${y}`) || !game.data.mapIsWalkable(map, x, y, tiles)) continue
+      steps.set(`${x},${y}`, next)
+      queue.push({ x, y })
+    }
+  }
+  return steps
+}
+
+/**
+ * À quel point `cell` est loin de `from` : ses pas, et la part qu'ils font du plus long trajet
+ * possible depuis `from` sur cette carte (1 = la case la plus éloignée de toutes).
+ */
+export function farness(game, run, mapId, from, cell) {
+  const steps = walkSteps(game, run, mapId, from)
+  const longest = Math.max(...steps.values())
+  const mine = steps.get(`${cell.x},${cell.y}`)
+  return { steps: mine ?? -1, longest, share: mine === undefined || !longest ? 0 : mine / longest }
+}
+
 /** Copie d'une campagne telle qu'elle serait écrite dans la sauvegarde. */
 export const saved = (run) => JSON.parse(JSON.stringify(run))
 
