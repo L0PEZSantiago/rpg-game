@@ -61,6 +61,38 @@ function enemyPhase(run) {
   for (let guard = 0; guard < 8 && run.combats.some((combat) => combat.actor === 'enemy'); guard += 1) engine.tickWorld(run, 1000)
 }
 
+/** Tous les joueurs qui n'ont pas encore joué passent leur tour, chacun quand la main lui arrive. */
+function allEndTurn(run, combat) {
+  const { engine } = game
+  for (let guard = 0; guard < 16 && run.combats.includes(combat) && combat.actor === 'player' && combat.turnOf; guard += 1) {
+    engine.endPlayerTurn(run, combat.turnOf)
+  }
+}
+
+/** `pid` finit son tour pour de bon (un tour bonus, gagné à la rapidité, est passé lui aussi). */
+function endTurnOf(run, combat, pid) {
+  const { engine } = game
+  for (let guard = 0; guard < 4 && run.combats.includes(combat) && combat.actor === 'player' && combat.turnOf === pid; guard += 1) {
+    engine.endPlayerTurn(run, pid)
+  }
+}
+
+/** Pour un essai : `pid` a la main, avec ses points d'action. */
+function giveHand(combat, pid, ap = 6) {
+  combat.actor = 'player'
+  combat.party[pid].ready = false
+  delete combat.party[pid].late
+  combat.turnOf = pid
+  const sheet = combat.participants[0] === pid ? combat : combat.allies[pid]
+  sheet.playerAp = ap
+}
+
+/** L'ordre de jeu attendu : du plus rapide au plus lent, le premier arrivé d'abord à égalité. */
+function bySpeed(run, pids) {
+  const { engine } = game
+  return [...pids].sort((a, b) => engine.derivedStats(run, b).speed - engine.derivedStats(run, a).speed || pids.indexOf(a) - pids.indexOf(b))
+}
+
 test('rejoindre : le même combat, un monstre proche s’y joint, le nouveau venu joue à la phase suivante', () => {
   const { engine } = game
   seeded(1, () => {
@@ -76,41 +108,179 @@ test('rejoindre : le même combat, un monstre proche s’y joint, le nouveau ven
     assert.equal(viewBo.playerAp, 0)
     assert.equal(viewBo.party.p2.ready, true)
     assert.equal(engine.playerUseSkill(run, 'p2', 'x').ok, false)
+    // Ana, qui jouait déjà, garde la main
+    assert.equal(combat.turnOf, 'p1')
+    assert.deepEqual(combat.order, ['p1'])
     // le second monstre n'est plus libre sur la carte
     assert.deepEqual(engine.getEnemyMoveOptions(run, run.players.p1.mapId, second), [])
     assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
 
-test('phase de l’équipe : chacun ses points d’action ; les ennemis jouent quand tous ont fini', () => {
+test('tour des joueurs : l’un après l’autre, du plus rapide au plus lent, jamais en même temps', () => {
   const { engine } = game
   seeded(2, () => {
     const { run, combat } = sharedFight({ withReinforcement: false })
-    // Ana finit : Bo avait déjà fini (il vient d'arriver), donc la main passe aux ennemis
-    const apAna = engine.combatViewOf(run, 'p1').playerAp
-    assert.ok(apAna > 0)
+    const ap = (pid) => engine.combatViewOf(run, pid).playerAp
+    // Ana finit : Bo vient d'arriver et jouera au tour suivant, donc la main passe aux ennemis
+    assert.ok(ap('p1') > 0)
     engine.endPlayerTurn(run, 'p1')
     assert.equal(combat.actor, 'enemy')
+    assert.equal(combat.turnOf, undefined, 'personne n’a la main pendant le tour des ennemis')
     enemyPhase(run)
-    assert.equal(combat.actor, 'player', 'retour à l’équipe')
-    // chacun a ses propres points d'action, à pleine valeur
-    const ana = engine.combatViewOf(run, 'p1')
-    const bo = engine.combatViewOf(run, 'p2')
-    assert.ok(ana.playerAp > 0 && bo.playerAp > 0, `${ana.playerAp} et ${bo.playerAp} PA`)
-    assert.equal(ana.party.p1.ready, false)
-    assert.equal(ana.party.p2.ready, false)
-    // Bo attaque : seuls ses PA baissent
-    const before = engine.combatViewOf(run, 'p1').playerAp
-    const hit = engine.playerNormalAttack(run, 'p2')
-    assert.equal(hit.ok, true)
-    assert.equal(engine.combatViewOf(run, 'p1').playerAp, before, 'les PA d’Ana ne bougent pas')
-    assert.ok(engine.combatViewOf(run, 'p2').playerAp < bo.playerAp)
-    // Bo finit, Ana pas encore : les ennemis attendent
-    engine.endPlayerTurn(run, 'p2')
-    assert.equal(combat.actor, 'player')
-    assert.equal(engine.playerNormalAttack(run, 'p2').ok, false, 'Bo a fini son tour')
-    engine.endPlayerTurn(run, 'p1')
+    assert.equal(combat.actor, 'player', 'retour aux joueurs')
+    // l'ordre : le plus rapide d'abord ; un seul joueur a la main
+    const [first, second] = bySpeed(run, ['p1', 'p2'])
+    assert.deepEqual(combat.order, [first, second])
+    assert.equal(combat.turnOf, first)
+    assert.equal(engine.combatViewOf(run, second).turnOf, first, 'chacun lit à qui c’est')
+    assert.deepEqual([combat.party[first].ready, combat.party[second].ready], [false, false])
+    assert.ok(ap(first) > 0, 'celui qui a la main a ses points d’action')
+    assert.equal(ap(second), 0, 'celui qui attend n’a pas encore commencé son tour')
+    // l'autre ne peut rien faire tant que ce n'est pas son tour : ni frapper, ni lancer un sort, ni fuir, ni passer
+    const apSecond = ap(second)
+    const skill = engine.unlockedSkills(run, second)[0]
+    for (const blocked of [engine.playerNormalAttack(run, second), engine.playerUseSkill(run, second, skill.id), engine.fleeCombat(run, second)]) {
+      assert.equal(blocked.ok, false)
+      assert.match(blocked.reason, /tour de/)
+    }
+    engine.endPlayerTurn(run, second)
+    assert.equal(combat.turnOf, first, 'passer son tour hors de son tour ne fait rien')
+    assert.equal(combat.party[second].ready, false)
+    assert.equal(ap(second), apSecond)
+    // celui qui a la main attaque : seuls ses points d'action baissent
+    const apFirst = ap(first)
+    assert.equal(engine.playerNormalAttack(run, first).ok, true)
+    assert.ok(ap(first) < apFirst)
+    assert.equal(ap(second), apSecond, 'les points d’action de l’autre ne bougent pas')
+    // il finit : la main passe au suivant, dont le tour commence seulement maintenant
+    endTurnOf(run, combat, first)
+    assert.equal(combat.actor, 'player', 'les ennemis attendent que tous aient joué')
+    assert.equal(combat.turnOf, second)
+    assert.equal(combat.party[first].ready, true)
+    assert.equal(ap(first), 0, 'les points d’action non dépensés ne se gardent pas')
+    assert.equal(ap(second), engine.derivedStats(run, second).ap, 'le suivant reçoit tous ses points d’action à son tour')
+    const late = engine.playerNormalAttack(run, first)
+    assert.equal(late.ok, false, 'le premier a fini son tour')
+    assert.match(late.reason, /fini ton tour/)
+    assert.equal(engine.playerNormalAttack(run, second).ok, true)
+    // le dernier finit : c'est aux ennemis
+    endTurnOf(run, combat, second)
     assert.equal(combat.actor, 'enemy')
+    assert.equal(combat.turnOf, undefined)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('celui qui a la main s’en va (départ, fuite, chute) : la main passe au suivant, sans attendre', () => {
+  const { engine } = game
+  for (const way of ['départ', 'fuite', 'chute']) {
+    seeded(13, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+      engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+      engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+      const mapId = run.players.p1.mapId
+      const state = run.world.maps[mapId]
+      const target = state.enemies.find((enemy) => enemy.alive && !enemy.isBoss)
+      for (const other of state.enemies) if (other !== target) Object.assign(other, { x: -50, y: -50 })
+      for (const pid of run.playerOrder) {
+        run.players[pid].position = { x: target.x, y: target.y }
+        engine.syncVitals(run, pid, true)
+        engine.startCombat(run, pid, target)
+      }
+      const combat = engine.combatOf(run, 'p1')
+      combat.enemyStats.attack = 1
+      combat.enemyHp = combat.enemyStats.maxHp = 99999
+      allEndTurn(run, combat)
+      enemyPhase(run)
+      const [first, second, third] = combat.order
+      assert.equal(combat.turnOf, first)
+      if (way === 'départ') {
+        engine.setPlayerPresence(run, first, false)
+      } else if (way === 'fuite') {
+        const realRandom = Math.random
+        Math.random = () => 0
+        try {
+          assert.equal(engine.fleeCombat(run, first).success, true)
+        } finally {
+          Math.random = realRandom
+        }
+      } else {
+        // l'ennemi renvoie les coups : il tombe en frappant, au beau milieu de son propre tour
+        combat.enemyEffects.push({ id: 'reflet', type: 'buff', stat: 'counterDamagePercent', value: 999, turns: 9 })
+        const skills = engine.unlockedSkills(run, first)
+        for (let tries = 0; tries < 40 && !run.players[first].dead; tries += 1) {
+          run.players[first].hp = 1
+          run.players[first].mana = 999
+          const sheet = combat.participants[0] === first ? combat : combat.allies[first]
+          sheet.playerAp = 9
+          sheet.playerCooldowns = {}
+          engine.playerUseSkill(run, first, skills[tries % skills.length].id)
+        }
+        assert.equal(run.players[first].dead, true, 'il est tombé sous son propre coup renvoyé')
+      }
+      assert.ok(run.combats.includes(combat), `${way} : le combat continue`)
+      assert.equal(combat.actor, 'player', `${way} : toujours le tour des joueurs`)
+      assert.equal(combat.turnOf, second, `${way} : la main est au suivant`)
+      assert.equal(engine.combatViewOf(run, second).playerAp, engine.derivedStats(run, second).ap)
+      assert.equal(engine.playerNormalAttack(run, second).ok, true)
+      assert.equal(engine.playerNormalAttack(run, third).ok, false, 'le troisième attend toujours')
+      endTurnOf(run, combat, second)
+      assert.equal(combat.turnOf, third)
+      endTurnOf(run, combat, third)
+      assert.equal(combat.actor, 'enemy')
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+})
+
+test('l’ordre de jeu suit la vitesse, et se recalcule à chaque tour', () => {
+  const { engine } = game
+  seeded(12, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    engine.addPlayer(run, { name: 'Dee', classId: 'assassin' })
+    const mapId = run.players.p1.mapId
+    const state = run.world.maps[mapId]
+    const target = state.enemies.find((enemy) => enemy.alive && !enemy.isBoss)
+    for (const other of state.enemies) if (other !== target) Object.assign(other, { x: -50, y: -50 })
+    for (const pid of run.playerOrder) {
+      run.players[pid].mapId = mapId
+      run.players[pid].position = { x: target.x, y: target.y }
+      engine.syncVitals(run, pid, true)
+      engine.startCombat(run, pid, target)
+    }
+    const combat = engine.combatOf(run, 'p1')
+    assert.deepEqual([...combat.participants].sort(), ['p1', 'p2', 'p3', 'p4'])
+    combat.enemyStats.attack = 1
+    combat.enemyHp = combat.enemyStats.maxHp = 99999
+    // un tour complet pour que tout le monde soit dans la ronde
+    allEndTurn(run, combat)
+    enemyPhase(run)
+    const expected = bySpeed(run, ['p1', 'p2', 'p3', 'p4'])
+    assert.deepEqual(combat.order, expected, `ordre attendu : ${expected.map((pid) => `${pid} (${engine.derivedStats(run, pid).speed})`).join(', ')}`)
+    // chacun joue quand son tour vient, et seulement à ce moment-là
+    const played = []
+    for (let guard = 0; guard < 12 && combat.actor === 'player'; guard += 1) {
+      const current = combat.turnOf
+      for (const other of expected.filter((pid) => pid !== current)) assert.equal(engine.playerNormalAttack(run, other).ok, false, `${other} attend son tour`)
+      assert.equal(engine.playerNormalAttack(run, current).ok, true)
+      if (played.at(-1) !== current) played.push(current)
+      engine.endPlayerTurn(run, current)
+    }
+    assert.deepEqual(played, expected, 'tous ont joué une fois, dans l’ordre')
+    assert.equal(combat.actor, 'enemy')
+    // un joueur devient le plus lent : au tour suivant il joue le dernier
+    const slowed = expected[0]
+    run.players[slowed].equipment.trinket = { id: 'boulet', kind: 'equipment', slot: 'trinket', name: 'Boulet', rarity: 'common', attack: 0, defense: 0, bonusStats: { speedFlat: -50 } }
+    enemyPhase(run)
+    const next = bySpeed(run, ['p1', 'p2', 'p3', 'p4'])
+    assert.deepEqual(combat.order, next)
+    if (engine.derivedStats(run, slowed).speed < engine.derivedStats(run, expected[1]).speed) {
+      assert.equal(combat.order.at(-1), slowed, 'le plus lent joue le dernier')
+    }
+    assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
 
@@ -174,14 +344,15 @@ test('les ennemis tombent un à un ; la victoire rapporte à chacun, et le butin
       assert.ok(run.players[pid].gold > gold[pid], `${pid} gagne de l’or`)
       assert.ok(run.players[pid].pendingLootModal, `${pid} voit le bilan`)
     }
-    // le dernier tombe : fin du combat
-    combat.enemyHp = 1
-    engine.playerNormalAttack(run, 'p2').ok || engine.playerNormalAttack(run, 'p1')
-    if (run.combats.includes(combat)) {
+    // le dernier tombe sous les coups de celui qui a la main : fin du combat
+    for (let tries = 0; tries < 20 && run.combats.includes(combat); tries += 1) {
+      if (combat.actor !== 'player') {
+        enemyPhase(run)
+        continue
+      }
       combat.enemyHp = 1
-      engine.endPlayerTurn(run, 'p2')
-      enemyPhase(run)
-      engine.playerNormalAttack(run, 'p1')
+      giveHand(combat, combat.turnOf)
+      engine.playerNormalAttack(run, combat.turnOf)
     }
     assert.equal(target.alive, false)
     assert.equal(run.combats.length, 0)
@@ -291,8 +462,7 @@ test('un joueur qui tombe reste à terre ; un allié le relève avec une pierre 
     for (let round = 0; round < 12 && !bo.dead; round += 1) {
       bo.hp = 1
       ana.hp = 9999
-      engine.endPlayerTurn(run, 'p1')
-      engine.endPlayerTurn(run, 'p2')
+      allEndTurn(run, combat)
       enemyPhase(run)
     }
     ana.hp = Math.min(ana.hp, engine.derivedStats(run, 'p1').maxHp)
@@ -303,6 +473,7 @@ test('un joueur qui tombe reste à terre ; un allié le relève avec une pierre 
     // sans pierre, pas de résurrection ; avec, pour 3 PA, pendant le tour de l'équipe
     combat.enemyStats.attack = 1
     assert.equal(combat.actor, 'player')
+    assert.equal(combat.turnOf, 'p1', 'seule debout, Ana a la main')
     assert.equal(engine.resurrectAlly(run, 'p1', 'p2').ok, false)
     ana.materials.resurrection_stone = 1
     const raised = engine.resurrectAlly(run, 'p1', 'p2')
@@ -311,6 +482,9 @@ test('un joueur qui tombe reste à terre ; un allié le relève avec une pierre 
     assert.ok(bo.hp > 0)
     assert.equal(ana.materials.resurrection_stone, 0)
     assert.equal(combat.party.p2.down, false)
+    // relevé pendant le tour des joueurs, Bo jouera au suivant : la main reste à Ana
+    assert.equal(combat.turnOf, 'p1')
+    assert.equal(engine.playerNormalAttack(run, 'p2').ok, false)
     // tous deux tombent : le combat est perdu, le monstre garde ses blessures
     combat.enemyStats.attack = 99999
     ana.hp = 1
@@ -318,8 +492,7 @@ test('un joueur qui tombe reste à terre ; un allié le relève avec une pierre 
     const wounded = Math.floor(combat.enemyStats.maxHp / 2)
     combat.enemyHp = wounded
     for (let round = 0; round < 6 && run.combats.includes(combat); round += 1) {
-      engine.endPlayerTurn(run, 'p1')
-      engine.endPlayerTurn(run, 'p2')
+      allEndTurn(run, combat)
       enemyPhase(run)
     }
     assert.equal(run.combats.length, 0)
@@ -358,8 +531,7 @@ test('hardcore à plusieurs : la campagne n’est perdue que si tout le groupe t
     for (let round = 0; round < 12 && !run.players.p2.dead; round += 1) {
       run.players.p2.hp = 1
       run.players.p1.hp = 9999
-      engine.endPlayerTurn(run, 'p1')
-      engine.endPlayerTurn(run, 'p2')
+      allEndTurn(run, combat)
       enemyPhase(run)
     }
     combat.enemyStats.attack = 99999
@@ -368,7 +540,7 @@ test('hardcore à plusieurs : la campagne n’est perdue que si tout le groupe t
     assert.equal(engine.giveUpAfterDeath(run, 'p2').ok, false, 'en hardcore, seul un allié relève')
     run.players.p1.hp = 1
     for (let round = 0; round < 6 && !run.gameOver; round += 1) {
-      engine.endPlayerTurn(run, 'p1')
+      allEndTurn(run, combat)
       enemyPhase(run)
     }
     assert.equal(run.gameOver, true)
@@ -394,8 +566,7 @@ test('fuir ou partir en plein combat : on le quitte seul, les autres continuent'
     const realRandom = Math.random
     Math.random = () => 0
     try {
-      combat.actor = 'player'
-      combat.party.p1.ready = false
+      giveHand(combat, 'p1')
       engine.selectCombatTarget(run, 'p1', combat.enemyRefId)
       engine.combatViewOf(run, 'p1')
       for (let tries = 0; tries < 3 && engine.combatOf(run, 'p1'); tries += 1) {
@@ -416,17 +587,46 @@ test('fuir ou partir en plein combat : on le quitte seul, les autres continuent'
   })
 })
 
-test('le temps de l’équipe est compté : passé le délai, ceux qui n’ont pas fini passent leur tour', () => {
+test('le temps de chaque joueur est compté : passé le délai, il passe son tour et le suivant a tout le sien', () => {
   const { engine } = game
   seeded(9, () => {
     const { run, combat } = sharedFight({ withReinforcement: false })
     engine.skipCombatIntro(run, 'p1')
-    combat.party.p2.ready = false
+    combat.enemyStats.attack = 1
+    // un tour complet, pour que les deux joueurs aient à jouer
+    engine.endPlayerTurn(run, 'p1')
+    enemyPhase(run)
+    // le premier joue trente secondes puis finit : le suivant a tout son temps, pas le reste du premier
+    engine.tickWorld(run, 100)
     assert.ok(engine.teamPhaseRemaining(run, 'p1') > 40000)
-    for (let t = 0; t < 44; t += 1) engine.tickWorld(run, 1000)
-    assert.equal(combat.actor, 'player', 'encore le temps')
-    for (let t = 0; t < 4 && combat.actor === 'player'; t += 1) engine.tickWorld(run, 1000)
-    assert.equal(combat.actor === 'enemy' || combat.turn > 1, true, 'la main est passée aux ennemis')
+    for (let t = 0; t < 30; t += 1) engine.tickWorld(run, 1000)
+    assert.ok(engine.teamPhaseRemaining(run, 'p1') < 16000)
+    const early = combat.turnOf
+    endTurnOf(run, combat, early)
+    assert.notEqual(combat.turnOf, early)
+    engine.tickWorld(run, 100)
+    assert.ok(engine.teamPhaseRemaining(run, 'p1') > 40000, 'le temps repart pour le joueur suivant')
+    allEndTurn(run, combat)
+    enemyPhase(run)
+    const [first, second] = combat.order
+    assert.equal(combat.turnOf, first)
+    engine.tickWorld(run, 100)
+    assert.ok(engine.teamPhaseRemaining(run, 'p1') > 40000)
+    for (let t = 0; t < 60 && engine.teamPhaseRemaining(run, 'p1') > 1500; t += 1) engine.tickWorld(run, 1000)
+    assert.equal(combat.turnOf, first, 'encore le temps')
+    assert.equal(combat.actor, 'player')
+    // le délai passe : il passe son tour d'office, sans tour bonus, et la main va au suivant
+    for (let t = 0; t < 4 && combat.turnOf === first; t += 1) engine.tickWorld(run, 1000)
+    assert.equal(combat.turnOf, second, 'la main est passée au joueur suivant')
+    assert.equal(combat.party[first].ready, true)
+    assert.ok(run.players[first].eventLog.some((line) => line.includes('Temps écoulé')))
+    engine.tickWorld(run, 100)
+    assert.ok(engine.teamPhaseRemaining(run, 'p1') > 40000, 'le suivant a tout son temps')
+    assert.equal(engine.combatViewOf(run, first).phaseLeft, 45)
+    // lui aussi laisse passer son temps : c'est aux ennemis
+    const turn = combat.turn
+    for (let t = 0; t < 60 && combat.turn === turn; t += 1) engine.tickWorld(run, 1000)
+    assert.ok(combat.turn > turn, 'la main est passée aux ennemis')
   })
 })
 
@@ -440,6 +640,8 @@ test('enregistrer en plein combat de groupe : tout se retrouve', () => {
     assert.ok(again && engine.isGroupCombat(again))
     assert.deepEqual(engine.combatFoes(again), engine.combatFoes(combat))
     assert.deepEqual(again.party, combat.party)
+    assert.equal(again.turnOf, 'p1', 'on retrouve à qui c’était de jouer')
+    assert.deepEqual(again.order, combat.order)
     assert.deepEqual(campaignProblems(engine, loaded), [])
   })
 })
@@ -586,10 +788,7 @@ test('le guérisseur soigne l’allié le plus blessé ou tout le groupe, et rel
     engine.startCombat(run, 'p1', target)
     engine.startCombat(run, 'p2', target)
     const combat = engine.combatOf(run, 'p1')
-    combat.actor = 'player'
-    combat.party.p2.ready = false
-    const sheet = combat.participants[0] === 'p2' ? combat : combat.allies.p2
-    sheet.playerAp = 6
+    giveHand(combat, 'p2')
     const ana = run.players.p1
     const anaMax = engine.derivedStats(run, 'p1').maxHp
     ana.hp = Math.floor(anaMax / 3)
@@ -603,8 +802,7 @@ test('le guérisseur soigne l’allié le plus blessé ou tout le groupe, et rel
     ana.dead = true
     combat.party.p1.down = true
     lys.mana = 200
-    const sheet2 = combat.participants[0] === 'p2' ? combat : combat.allies.p2
-    sheet2.playerAp = 6
+    giveHand(combat, 'p2')
     assert.equal((lys.materials.resurrection_stone ?? 0), 0)
     const raised = engine.resurrectAlly(run, 'p2', 'p1')
     assert.equal(raised.ok, true, raised.reason)
@@ -633,33 +831,32 @@ test('le guérisseur soigne l’allié le plus blessé ou tout le groupe, et rel
   })
 })
 
-test('un joueur qui tombe au début de son tour (poison) ne rend pas la main aux ennemis', () => {
+test('un joueur qui tombe au début de son tour (poison) passe la main au suivant, pas aux ennemis', () => {
   const { engine } = game
   seeded(91, () => {
     const { run, combat } = sharedFight({ withReinforcement: false })
-    // Ana, premier joueur réveillé, meurt de son poison ; Bo doit quand même recevoir son tour
-    const sheet = combat.participants[0] === 'p1' ? combat : combat.allies.p1
-    sheet.playerEffects.push({ id: 'poison', type: 'dot', value: 99999, turns: 3 })
     combat.enemyStats.attack = 1
-    // l'ennemi s'en prend à Ana (la plus menaçante, sans part de hasard) : elle sera la première réveillée
-    combat.party.p1.threat = 9999
+    // un tour complet, pour connaître l'ordre : le premier à jouer porte un poison mortel
     engine.endPlayerTurn(run, 'p1')
-    engine.endPlayerTurn(run, 'p2')
+    enemyPhase(run)
+    const [first, second] = combat.order
+    const sheet = combat.participants[0] === first ? combat : combat.allies[first]
+    sheet.playerEffects.push({ id: 'poison', type: 'dot', value: 99999, turns: 3 })
+    allEndTurn(run, combat)
+    assert.equal(combat.actor, 'enemy')
     const turnBefore = combat.turn
-    const realRandom = Math.random
-    Math.random = () => 0
-    try {
-      enemyPhase(run)
-    } finally {
-      Math.random = realRandom
-    }
-    assert.equal(run.players.p1.dead, true, 'Ana est tombée')
+    enemyPhase(run)
+    assert.equal(run.players[first].dead, true, 'le premier est tombé dès le début de son tour')
     assert.ok(run.combats.includes(combat))
-    assert.equal(combat.actor, 'player', 'c’est toujours la phase de l’équipe')
-    assert.equal(combat.turn, turnBefore + 1, 'une seule phase est passée')
-    const bo = engine.combatViewOf(run, 'p2')
-    assert.equal(bo.party.p2.ready, false)
-    assert.ok(bo.playerAp > 0, 'Bo a ses points d’action')
+    assert.equal(combat.actor, 'player', 'c’est toujours le tour des joueurs')
+    assert.equal(combat.turn, turnBefore + 1, 'un seul tour est passé')
+    assert.equal(combat.turnOf, second, 'la main est au suivant')
+    const view = engine.combatViewOf(run, second)
+    assert.equal(view.party[second].ready, false)
+    assert.ok(view.playerAp > 0, 'il a ses points d’action')
+    assert.equal(engine.playerNormalAttack(run, second).ok, true)
+    // le poison n'a mordu qu'une fois : le suivant n'a pas commencé deux fois son tour
+    assert.equal(combat.feed.filter((entry) => entry.side === 'tick' && entry.pid === second).length, 0)
   })
 })
 
@@ -726,10 +923,7 @@ test('récompenses d’un combat de groupe : bilan cumulé, et un joueur à terr
         engine.selectCombatTarget(run, 'p1', refId)
         const sheet = combat.enemyRefId === refId ? combat : combat.reinforcements.find((foe) => foe.enemyRefId === refId)
         sheet.enemyHp = 1
-        combat.actor = 'player'
-        combat.party.p1.ready = false
-        const mine = combat.participants[0] === 'p1' ? combat : combat.allies.p1
-        mine.playerAp = 6
+        giveHand(combat, 'p1')
         engine.playerNormalAttack(run, 'p1')
       }
     }
@@ -777,18 +971,16 @@ test('un départ en groupe n’attend ni celui qui part, ni celui qui se bat', (
   })
 })
 
-test('le temps de l’équipe se lit dans le combat, par pas de cinq secondes', () => {
+test('le temps du joueur qui a la main se lit dans le combat, par pas de cinq secondes', () => {
   const { engine } = game
   seeded(96, () => {
     const { run, combat } = sharedFight({ withReinforcement: false })
     engine.skipCombatIntro(run, 'p1')
-    combat.party.p2.ready = false
     engine.tickWorld(run, 100)
     assert.equal(engine.combatViewOf(run, 'p2').phaseLeft, 45)
     for (let t = 0; t < 21; t += 1) engine.tickWorld(run, 1000)
     assert.equal(engine.combatViewOf(run, 'p2').phaseLeft, 25)
-    engine.endPlayerTurn(run, 'p1')
-    engine.endPlayerTurn(run, 'p2')
+    allEndTurn(run, combat)
     engine.tickWorld(run, 700)
     assert.equal(combat.phaseLeft === undefined || combat.actor === 'player', true)
   })
@@ -829,7 +1021,13 @@ test('échanges : on donne un objet, de l’or ou des matériaux à un allié vo
     assert.equal(engine.giveToAlly(run, 'p1', 'p2', { gold: 120 }).ok, true)
     assert.equal(ana.gold, 180)
     assert.equal(bo.gold, boGold + 120)
+    // l'échange fait, chacun en est averti à l'écran : celui qui donne comme celui qui reçoit
+    assert.deepEqual(ana.notices.map((notice) => [notice.kind, notice.text]), [['gift', 'Tu as donné 120 or à Bo.']])
+    assert.deepEqual(bo.notices.map((notice) => [notice.kind, notice.text]), [['gift', 'Ana t’a donné 120 or.']])
+    assert.ok(bo.notices[0].id > ana.notices[0].id, 'chaque avis a son numéro')
     assert.equal(engine.giveToAlly(run, 'p1', 'p2', { gold: 9999 }).ok, false, 'pas plus d’or qu’on n’en a')
+    assert.equal(ana.notices.length, 1, 'un don refusé n’annonce rien')
+    assert.equal(bo.notices.length, 1)
     assert.equal(engine.giveToAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, true)
     assert.ok(!ana.inventory.some((item) => item.id === 'epee'))
     assert.ok(bo.inventory.some((item) => item.id === 'epee'), 'la lame est chez Bo')
@@ -853,6 +1051,14 @@ test('échanges : on donne un objet, de l’or ou des matériaux à un allié vo
     assert.equal(engine.giveToAlly(run, 'p1', 'p1', { gold: 1 }).ok, false, 'pas à soi-même')
     // chacun lit le don dans son journal
     assert.match(bo.eventLog.find((line) => line.includes('Lame')), /Ana te donne Lame/)
+    // et les avis disent chaque don : l'objet, la pile entamée, les matériaux — les quatre derniers sont gardés
+    assert.deepEqual(bo.notices.map((notice) => notice.text), ['Ana t’a donné Lame.', 'Ana t’a donné Potion x2.', 'Ana t’a donné Bois brut x3.', 'Ana t’a donné Bois brut x1.'])
+    assert.equal(ana.notices.at(-1).text, 'Tu as donné Bois brut x1 à Bo.')
+    assert.equal(ana.notices.length, 4)
+    const ids = [...ana.notices, ...bo.notices].map((notice) => notice.id)
+    assert.equal(new Set(ids).size, ids.length, 'des numéros tous différents')
+    // une sauvegarde rechargée ne rejoue pas les avis d'avant
+    assert.equal(engine.hydrateRun(saved(run)).players.p2.notices, undefined)
     // en combat, ou à terre : pas d'échange
     const enemy = run.world.maps[ana.mapId].enemies.find((entry) => entry.alive && !entry.isBoss)
     engine.startCombat(run, 'p1', enemy)
@@ -928,8 +1134,8 @@ test('PNJ : le salut et l’indice sont notés pour le joueur qui les a reçus',
   })
 })
 
-test('énigme : chacun sa tentative ; la récompense est pour chacun, le portail ne s’ouvre qu’une fois', () => {
-  const { engine, data } = game
+test('énigme : une seule tentative pour tout le groupe — si l’un se trompe, personne ne peut retenter', () => {
+  const { engine } = game
   seeded(23, () => {
     const { run, mapId, state } = withChallenger()
     const npc = state.npcs.find((entry) => entry.riddlePool?.length > 1)
@@ -940,40 +1146,139 @@ test('énigme : chacun sa tentative ; la récompense est pour chacun, le portail
     const riddle = npc.riddlePool.find((entry) => entry.id === chosen)
     assert.equal(engine.getNpcRiddle(run, 'p1', npc.id).id, chosen)
     assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).id, chosen, 'la même pour tous')
-    // on force une énigme qui ouvre le portail secret
     riddle.reward = { ...(riddle.reward ?? {}), gold: 40, revealSecretPortal: true }
     state.secretPortalRevealed = false
     const wrong = riddle.options.find((option) => option.id !== riddle.correctOptionId).id
 
-    // Ana se trompe : c'est sa tentative, pas celle de Bo
-    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, wrong).correct, false)
-    assert.equal(engine.getNpcRiddle(run, 'p1', npc.id).locked, true)
-    assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).locked, false, 'Bo peut encore tenter')
-    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId).ok, false, 'pas de seconde tentative pour Ana')
-
-    // Bo trouve : sa récompense, et le portail s'ouvre
+    // Ana se trompe : la tentative du groupe est perdue, pour elle comme pour Bo
     const goldBo = run.players.p2.gold
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, wrong).correct, false)
+    for (const pid of ['p1', 'p2']) {
+      const seen = engine.getNpcRiddle(run, pid, npc.id)
+      assert.deepEqual([seen.locked, seen.failed, seen.solved, seen.answeredBy], [true, true, false, 'p1'], `${pid} voit l’énigme fermée`)
+    }
+    const retry = engine.answerNpcRiddle(run, 'p2', npc.id, riddle.correctOptionId)
+    assert.equal(retry.ok, false, 'Bo ne peut pas retenter')
+    assert.match(retry.reason, /Ana s’est trompé/)
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId).ok, false, 'Ana non plus')
+    assert.equal(run.players.p2.gold, goldBo)
+    assert.equal(state.secretPortalRevealed, false, 'le portail reste fermé')
+    assert.deepEqual(state.failedRiddles, [`p1/${npc.id}:${chosen}`])
+    assert.deepEqual(state.solvedRiddles, [])
+    // Bo, qui n'a rien fait, en est averti : dans son journal et à l'écran
+    assert.ok(run.players.p2.eventLog.some((line) => line.includes('Ana s’est trompé à l’énigme')))
+    assert.equal(run.players.p2.notices.at(-1).text.includes('plus personne ne peut y répondre'), true)
+    // un joueur arrivé plus tard n'a pas de seconde chance non plus
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    run.players.p3.mapId = mapId
+    assert.equal(engine.getNpcRiddle(run, 'p3', npc.id).locked, true)
+    assert.equal(engine.answerNpcRiddle(run, 'p3', npc.id, riddle.correctOptionId).ok, false)
+    // la sauvegarde s'en souvient
+    const back = engine.hydrateRun(saved(run))
+    assert.equal(engine.getNpcRiddle(back, 'p2', npc.id).locked, true)
+  })
+})
+
+test('énigme résolue par l’un : résolue pour tous, le portail s’ouvre une fois, la récompense va à celui qui a trouvé', () => {
+  const { engine, data } = game
+  seeded(26, () => {
+    const { run, mapId, state } = withChallenger()
+    const npc = state.npcs.find((entry) => entry.riddlePool?.length > 1)
+    const riddle = npc.riddlePool.find((entry) => entry.id === state.selectedRiddles[npc.id])
+    riddle.reward = { ...(riddle.reward ?? {}), gold: 40, revealSecretPortal: true }
+    state.secretPortalRevealed = false
+    const gold = { p1: run.players.p1.gold, p2: run.players.p2.gold }
     const solved = engine.answerNpcRiddle(run, 'p2', npc.id, riddle.correctOptionId)
     assert.equal(solved.correct, true)
     assert.equal(solved.portalOpened, true)
-    assert.equal(run.players.p2.gold, goldBo + 40)
+    assert.equal(run.players.p2.gold, gold.p2 + 40, 'la récompense est pour Bo')
+    assert.equal(run.players.p1.gold, gold.p1)
     const target = state.secretPortal.targetMapId
     assert.match(target, /^secret_dungeon_gen_/)
-    assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).solved, true)
-    assert.equal(engine.progressSummary(run, 'p2').maps.find((entry) => entry.mapId === mapId).solvedRiddles, 1)
-    assert.equal(engine.progressSummary(run, 'p1').maps.find((entry) => entry.mapId === mapId).solvedRiddles, 0)
-
-    // Cy arrive plus tard et trouve aussi : récompense, mais pas de second donjon
-    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
-    run.players.p3.mapId = mapId
-    const goldCy = run.players.p3.gold
-    const again = engine.answerNpcRiddle(run, 'p3', npc.id, riddle.correctOptionId)
-    assert.equal(again.correct, true)
-    assert.equal(again.portalOpened, false)
-    assert.equal(run.players.p3.gold, goldCy + 40)
-    assert.equal(state.secretPortal.targetMapId, target, 'le portail mène toujours au même donjon')
+    for (const pid of ['p1', 'p2']) {
+      const seen = engine.getNpcRiddle(run, pid, npc.id)
+      assert.deepEqual([seen.locked, seen.solved, seen.failed, seen.answeredBy], [true, true, false, 'p2'])
+      assert.equal(engine.progressSummary(run, pid).maps.find((entry) => entry.mapId === mapId).solvedRiddles, 1)
+    }
+    // Ana ne peut pas y répondre à son tour : ni seconde récompense, ni second donjon
+    const again = engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId)
+    assert.equal(again.ok, false)
+    assert.match(again.reason, /Bo a déjà résolu/)
+    assert.equal(run.players.p1.gold, gold.p1)
+    assert.equal(state.secretPortal.targetMapId, target)
     assert.equal(Object.keys(run.world.generatedMaps).length, 1)
+    assert.ok(run.players.p1.eventLog.some((line) => line.includes('Bo a résolu l’énigme')))
     delete data.MAPS[target]
+  })
+})
+
+test('à plusieurs, un monstre rapporte à chacun la moitié de son expérience ; seul, toute', () => {
+  const { engine, data } = game
+  seeded(27, () => {
+    assert.equal(engine.GROUP_XP_SHARE, 0.5)
+    const total = (player) => player.xp + player.level * 1e6
+    // seul : toute l'expérience du monstre
+    const solo = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const lone = solo.world.maps[data.MAP_ORDER[0]].enemies.find((enemy) => enemy.alive && !enemy.isBoss)
+    const worth = data.ENEMY_TEMPLATES[lone.templateId].xpReward
+    assert.ok(worth >= 10)
+    slay(solo, 'p1', lone)
+    assert.equal(solo.players.p1.pendingLootModal.xp, worth, 'en solo, rien ne change')
+    // à deux, au même combat : la moitié chacun, et le bilan affiche ce qui est vraiment gagné
+    const { run, combat, target } = sharedFight({ withReinforcement: false })
+    const full = data.ENEMY_TEMPLATES[target.templateId].xpReward
+    const before = { p1: total(run.players.p1), p2: total(run.players.p2) }
+    for (let tries = 0; tries < 30 && run.combats.includes(combat); tries += 1) {
+      if (combat.actor !== 'player') {
+        enemyPhase(run)
+        continue
+      }
+      combat.enemyHp = 1
+      giveHand(combat, combat.turnOf)
+      engine.playerNormalAttack(run, combat.turnOf)
+    }
+    assert.equal(target.alive, false)
+    for (const pid of ['p1', 'p2']) {
+      assert.equal(run.players[pid].pendingLootModal.xp, Math.floor(full / 2), `bilan de ${pid}`)
+      assert.ok(total(run.players[pid]) > before[pid], `${pid} gagne quand même de l’expérience`)
+    }
+  })
+})
+
+test('départ en groupe : au campement tous ensemble, ou directement à la carte suivante', () => {
+  const { engine, data } = game
+  seeded(28, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    const first = data.MAP_ORDER[0]
+    run.world.maps[first].bossDefeated = true
+    // Ana propose le campement : Bo accepte, Cy reste
+    toExit(run, 'p1')
+    const offer = engine.proposeGroupTravel(run, 'p1', 'hub')
+    assert.equal(offer.ok, true)
+    assert.equal(offer.to, 'hub')
+    assert.equal(run.travel.to, 'hub')
+    assert.ok(run.players.p2.eventLog[0].includes('campement'))
+    engine.answerGroupTravel(run, 'p2', true)
+    assert.deepEqual([run.players.p1.phase, run.players.p2.phase], ['exploring', 'exploring'], 'on attend encore Cy')
+    engine.answerGroupTravel(run, 'p3', false)
+    assert.equal(run.travel, null)
+    assert.deepEqual([run.players.p1.phase, run.players.p2.phase, run.players.p3.phase], ['hub', 'hub', 'exploring'])
+    assert.deepEqual([run.players.p1.mapId, run.players.p2.mapId], [first, first], 'au campement, pas encore sur la carte suivante')
+    assert.equal(engine.nextLevelInfo(run, 'p2').mapId, data.MAP_ORDER[1])
+    // du campement, chacun repart quand il veut
+    assert.equal(engine.startNextLevel(run, 'p2').mapId, data.MAP_ORDER[1])
+    assert.equal(run.players.p1.phase, 'hub', 'Ana se prépare encore')
+    assert.equal(engine.startNextLevel(run, 'p1').mapId, data.MAP_ORDER[1])
+    // sur la carte suivante : départ direct, sans passer par le campement (et une destination inconnue vaut « directement »)
+    run.world.maps[data.MAP_ORDER[1]].bossDefeated = true
+    toExit(run, 'p1')
+    assert.equal(engine.proposeGroupTravel(run, 'p1', 'ailleurs').to, 'next')
+    engine.answerGroupTravel(run, 'p2', true)
+    assert.deepEqual([run.players.p1.mapId, run.players.p2.mapId], [data.MAP_ORDER[2], data.MAP_ORDER[2]])
+    assert.deepEqual([run.players.p1.phase, run.players.p2.phase], ['exploring', 'exploring'])
+    assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
 
@@ -1029,7 +1334,8 @@ test('ancienne sauvegarde : ce qui était fait avec un PNJ l’est pour les pers
     engine.addPlayer(back, { name: 'Cy', classId: 'archer' })
     back.players.p3.mapId = mapId
     assert.equal(engine.performChallengeRoll(back, 'p3', npc.id).ok, true)
-    assert.equal(engine.getNpcRiddle(back, 'p3', lore.id).locked, false)
+    // l'énigme, elle, n'a qu'une tentative pour tout le groupe : ratée avant, elle le reste pour lui aussi
+    assert.equal(engine.getNpcRiddle(back, 'p3', lore.id).locked, true)
     assert.deepEqual(campaignProblems(engine, back), [])
   })
 })
@@ -1049,19 +1355,20 @@ test('le fil du combat dit qui agit, sur qui, et ce que chacun y perd ou y gagne
     assert.deepEqual(first.foe, { id: target.id, name: engine.combatViewOf(run, 'p1').enemyName })
     const lost = hpBefore - engine.combatViewOf(run, 'p1').enemyHp
     assert.deepEqual(first.effects, lost ? [{ on: 'foe', id: target.id, name: first.foe.name, delta: -lost }] : [])
-    // Bo vise l'autre monstre et lance un sort : sa ligne porte son nom et sa cible
+    // Bo vise l'autre monstre et, quand la main lui arrive, lance un sort : sa ligne porte son nom et sa cible
     engine.endPlayerTurn(run, 'p1')
     enemyPhase(run)
     engine.selectCombatTarget(run, 'p2', second.id)
     const skill = engine.unlockedSkills(run, 'p2')[0]
+    giveHand(combat, 'p2')
     assert.equal(engine.playerUseSkill(run, 'p2', skill.id).ok, true)
     const cast = combat.feed.at(-1)
     assert.deepEqual([cast.side, cast.kind, cast.pid, cast.foe.id, cast.label], ['player', 'skill', 'p2', second.id, skill.name])
     // la phase des ennemis : chaque ennemi dit qui il vise, et ce que sa victime perd
     const seqBefore = combat.feedSeq
     const hp = { p1: run.players.p1.hp, p2: run.players.p2.hp }
-    engine.endPlayerTurn(run, 'p1')
-    engine.endPlayerTurn(run, 'p2')
+    combat.party.p1.ready = false
+    allEndTurn(run, combat)
     enemyPhase(run)
     const enemyLines = combat.feed.filter((entry) => entry.seq > seqBefore && entry.side === 'enemy')
     assert.ok(enemyLines.length >= 2, 'chaque ennemi a agi')
@@ -1077,7 +1384,7 @@ test('le fil du combat dit qui agit, sur qui, et ce que chacun y perd ou y gagne
     // le fil reste court, et voyage tel quel dans la vue de chacun
     for (let i = 0; i < 12; i += 1) {
       if (!run.combats.includes(combat)) break
-      for (const pid of ['p1', 'p2']) if (run.combats.includes(combat) && !engine.partyOf?.(combat)?.[pid]?.down) engine.endPlayerTurn(run, pid)
+      allEndTurn(run, combat)
       enemyPhase(run)
     }
     assert.ok((combat.feed ?? []).length <= 12)
@@ -1119,7 +1426,8 @@ function slay(run, pid, enemy) {
       if (combat.enemyRefId === enemy.id) combat.enemyHp = 1
       else combat.reinforcements.find((foe) => foe.enemyRefId === enemy.id).enemyHp = 1
     }
-    if (!engine.playerNormalAttack(run, pid).ok) engine.endPlayerTurn(run, pid)
+    const turn = combat.turnOf ?? pid
+    if (turn !== pid || !engine.playerNormalAttack(run, pid).ok) engine.endPlayerTurn(run, turn)
   }
   assert.equal(enemy.alive, false, 'le monstre est tombé')
 }
@@ -1180,6 +1488,34 @@ test('niveau nettoyé à plusieurs : la partie cachée de la carte et les monstr
     const told = (pid) => run.players[pid].eventLog.filter((line) => line.includes('est nettoyée')).length
     assert.deepEqual([told('p1'), told('p2'), told('p3')], [1, 0, 0], 'dit aux joueurs présents sur la carte, pas aux autres')
     assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('salon : même cerné de monstres, l’allié arrive tout près de l’hôte, pas à l’autre bout de la carte', () => {
+  const { engine, data } = game
+  seeded(53, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const mapId = data.MAP_ORDER[0]
+    const state = run.world.maps[mapId]
+    const map = engine.mapOf(run, mapId)
+    const walk = (x, y) => data.mapIsWalkable(map, x, y, state.tiles)
+    // une case avec de l'espace autour : huit monstres en anneau à deux pas de l'hôte
+    const ring = [[2, 0], [-2, 0], [0, 2], [0, -2], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    let spot = null
+    for (let y = 2; y < map.height - 2 && !spot; y += 1) {
+      for (let x = 2; x < map.width - 2 && !spot; x += 1) {
+        if (walk(x, y) && [[1, 0], [-1, 0], [0, 1], [0, -1], ...ring].every(([dx, dy]) => walk(x + dx, y + dy))) spot = { x, y }
+      }
+    }
+    assert.ok(spot, 'une clairière sur la carte')
+    const model = state.enemies.find((enemy) => enemy.alive && !enemy.isBoss)
+    for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+    ring.forEach(([dx, dy], index) => state.enemies.push({ ...model, id: `anneau-${index}`, x: spot.x + dx, y: spot.y + dy }))
+    run.players.p1.position = { ...spot }
+    const ally = engine.addPlayer(run, { name: 'Bo', classId: 'mage', near: 'p1' })
+    const distance = Math.abs(ally.position.x - spot.x) + Math.abs(ally.position.y - spot.y)
+    assert.ok(distance >= 1 && distance <= 3, `à ${distance} pas de l’hôte`)
+    assert.equal(state.enemies.some((enemy) => enemy.alive && enemy.x === ally.position.x && enemy.y === ally.position.y), false, 'pas sur un monstre')
   })
 })
 

@@ -51,8 +51,11 @@ function winFight(run, pid) {
       continue
     }
     battle.enemyHp = 1
-    const result = engine.playerNormalAttack(run, pid)
-    if (!result?.ok) engine.endPlayerTurn(run, pid)
+    for (const foe of battle.reinforcements ?? []) foe.enemyHp = 1
+    // à plusieurs, un seul joueur a la main : c'est lui qui frappe, ou qui passe
+    const actor = battle.turnOf ?? pid
+    const result = engine.playerNormalAttack(run, actor)
+    if (!result?.ok) engine.endPlayerTurn(run, actor)
   }
   assert.equal(engine.combatOf(run, pid), null, 'le combat est terminé')
 }

@@ -184,7 +184,10 @@ const heroWaiting = computed(() => {
   const view = heroCombat.value
   if (!view?.group) return false
   const self = view.party?.[heroId.value]
-  return Boolean(self?.down || (view.actor === 'player' && self?.ready))
+  if (self?.down) return true
+  if (view.actor !== 'player') return false
+  // un seul joueur a la main à la fois : on attend si l'on a déjà joué, ou si c'est le tour d'un autre
+  return Boolean(self?.ready) || (view.turnOf != null && view.turnOf !== heroId.value)
 })
 /** La campagne compte plusieurs personnages (absents compris) : règles du jeu à plusieurs. */
 const groupCampaign = computed(() => Boolean(run.value && isGroupCampaign(run.value)))
@@ -623,6 +626,7 @@ const shrineBlessingModal = ref(null)
 const itemDetailModal = ref(null)
 const locationToast = ref('')
 const locationToastLabel = ref('Vous êtes en')
+const locationToastNotice = ref(false)
 let locationToastTimer = null
 const inventoryTab = ref('weapon')
 const inventorySelectedId = ref(null)
@@ -1050,7 +1054,7 @@ const fleeRate = computed(() => {
   return Math.round(getFleeChance(run.value, heroId.value) * 100)
 })
 const shouldEmphasizeEndTurn = computed(() => {
-  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
+  if (!heroCombat.value || heroCombat.value.actor !== 'player' || heroWaiting.value || combatFeedHold.value) {
     return false
   }
   const canAttack = normalAttackReady()
@@ -1376,7 +1380,7 @@ function consumableDisableReason(item) {
   const maxHp = stats.value?.maxHp ?? hero.value.hp
   const maxMana = stats.value?.maxMana ?? hero.value.mana
   if (heroCombat.value) {
-    if (heroCombat.value.actor !== 'player') {
+    if (heroCombat.value.actor !== 'player' || heroWaiting.value || combatFeedHold.value) {
       return 'Attends ton tour.'
     }
     if (heroCombat.value.playerAp < 2) {
@@ -1916,6 +1920,8 @@ const combatTurnLabel = computed(() => {
   if (heroCombat.value?.group) {
     if (heroCombat.value.party?.[heroId.value]?.down) return 'Tu es à terre'
     if (heroCombat.value.actor !== 'player' || combatFeedHold.value) return 'Tour des ennemis'
+    const turnOf = heroCombat.value.turnOf
+    if (turnOf && turnOf !== heroId.value) return `Tour de ${run.value?.players?.[turnOf]?.name ?? 'ton allié'}`
     if (heroCombat.value.party?.[heroId.value]?.late) return 'Tu joues au prochain tour'
     return heroWaiting.value ? 'Tu as fini ton tour' : 'À toi de jouer'
   }
@@ -1976,18 +1982,24 @@ function markView(key) {
   return { flash: mark?.flash ?? '', acting: Boolean(mark?.acting), popups: mark?.popups ?? [] }
 }
 
-/** Deux ennemis du même nom se distinguent par un numéro : { id → nom affiché }. */
-function foeLabelsOf(view) {
+/** Deux ennemis du même nom se distinguent par un numéro : { id → numéro } (0 quand le nom est unique). */
+function foeRanksOf(view) {
   const foes = view?.foes ?? []
   const count = {}
   for (const foe of foes) count[foe.enemyName] = (count[foe.enemyName] ?? 0) + 1
   const rank = {}
-  const labels = {}
+  const ranks = {}
   for (const foe of foes) {
     rank[foe.enemyName] = (rank[foe.enemyName] ?? 0) + 1
-    labels[foe.enemyRefId] = count[foe.enemyName] > 1 ? `${foe.enemyName} ${rank[foe.enemyName]}` : foe.enemyName
+    ranks[foe.enemyRefId] = count[foe.enemyName] > 1 ? rank[foe.enemyName] : 0
   }
-  return labels
+  return ranks
+}
+
+/** Le nom affiché de chaque ennemi, numéro compris : { id → « Pillard des cendres 2 » }. */
+function foeLabelsOf(view) {
+  const ranks = foeRanksOf(view)
+  return Object.fromEntries((view?.foes ?? []).map((foe) => [foe.enemyRefId, ranks[foe.enemyRefId] ? `${foe.enemyName} ${ranks[foe.enemyRefId]}` : foe.enemyName]))
 }
 
 /** Joue une ligne du fil : bandeau (affiché `lifeMs`), acteur mis en avant, chiffres sur ceux qu'elle touche. */
@@ -2133,7 +2145,21 @@ watch(
   },
 )
 
-/** Combat à plusieurs : la phase en cours, les alliés, les ennemis à viser, l'action annoncée. */
+// la main arrive au héros de cet écran : un petit signal, pour qui regardait ailleurs
+watch(
+  () => Boolean(heroCombat.value?.group && heroCombat.value.actor === 'player' && heroCombat.value.turnOf === heroId.value && !combatFeedHold.value),
+  (mine, was) => {
+    if (mine && !was && !combatIntroActive.value) playSfx('confirm')
+  },
+)
+
+/** La planche « au repos » d'une classe : celle qu'on dessine dans la scène pour chaque joueur. */
+function classIdleSprite(classId) {
+  const source = CLASS_DEFINITIONS.find((entry) => entry.id === classId)?.portrait ?? CLASS_DEFINITIONS[0]?.portrait ?? ''
+  return spriteSetForSource(source).idle || source
+}
+
+/** Combat à plusieurs : la phase en cours, tous les combattants de la scène, l'action annoncée. */
 const combatGroupView = computed(() => {
   const view = heroCombat.value
   if (!view?.group || !run.value) return null
@@ -2141,48 +2167,69 @@ const combatGroupView = computed(() => {
   const me = heroId.value
   // tant que les attaques ennemies se rejouent, l'écran est encore au tour des ennemis
   const teamPhase = view.actor === 'player' && !combatFeedHold.value
+  // les joueurs jouent l'un après l'autre : un seul « joue », les suivants « attendent »
+  const turnOf = view.turnOf ?? null
   const stateOf = (pid) => {
     const entry = party[pid] ?? {}
     if (entry.down) return 'down'
     if (!teamPhase) return 'idle'
     if (entry.ready && entry.late) return 'late'
-    return entry.ready ? 'done' : 'play'
+    if (entry.ready) return 'done'
+    return !turnOf || turnOf === pid ? 'play' : 'wait'
   }
-  const STATE_LABELS = { down: 'à terre', done: 'a fini', play: 'joue', late: 'arrive', idle: '' }
-  // celui que les ennemis visent le plus souvent : le joueur debout le plus menaçant
-  const standing = view.participants.filter((pid) => !party[pid]?.down)
-  const top = [...standing].sort((a, b) => (party[b]?.threat ?? 0) - (party[a]?.threat ?? 0))[0]
-  const aimed = standing.length > 1 && (party[top]?.threat ?? 0) > 0 ? top : null
+  const STATE_LABELS = { down: 'à terre', done: 'a fini', play: 'joue', wait: 'attend', late: 'arrive', idle: '' }
+  const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
+  // qui les ennemis viseront ne se lit nulle part à l'avance : on le découvre quand ils frappent
   const ordered = [...view.participants].sort((a, b) => (party[a]?.joined ?? 0) - (party[b]?.joined ?? 0))
-  const allies = ordered
-    .filter((pid) => pid !== me)
-    .map((pid) => {
-      const player = run.value.players[pid]
-      const state = stateOf(pid)
-      return {
-        pid,
-        name: player?.name ?? '?',
-        icon: `/assets/Icons/class_${player?.classId}.svg`,
-        hp: player?.hp ?? 0,
-        maxHp: derivedStats(run.value, pid).maxHp,
-        state,
-        stateLabel: STATE_LABELS[state],
-        aimed: pid === aimed,
-        ...markView(`member:${pid}`),
-      }
-    })
-  const foeLabels = foeLabelsOf(view)
-  const foes = (view.foes ?? []).map((foe) => ({
-    id: foe.enemyRefId,
-    name: foeLabels[foe.enemyRefId] ?? foe.enemyName,
-    hp: foe.enemyHp,
-    maxHp: foe.enemyStats?.maxHp ?? 1,
-    boss: Boolean(foe.enemyIsBoss),
-    selected: foe.enemyRefId === view.enemyRefId,
-    ...markView(`foe:${foe.enemyRefId}`),
-  }))
+  const others = run.value.playerOrder.filter((pid) => pid !== me)
+  // tous les joueurs du combat, dessinés dans la scène : le héros de cet écran d'abord
+  const fighters = [me, ...ordered.filter((pid) => pid !== me)].map((pid) => {
+    const player = run.value.players[pid]
+    const state = stateOf(pid)
+    return {
+      pid,
+      me: pid === me,
+      name: player?.name ?? '?',
+      icon: `/assets/Icons/class_${player?.classId}.svg`,
+      sprite: classIdleSprite(player?.classId),
+      // un allié garde dans la scène la teinte qu'il a sur la carte
+      filter: pid === me ? '' : ALLY_TINTS[Math.max(0, others.indexOf(pid)) % ALLY_TINTS.length],
+      hp: player?.hp ?? 0,
+      maxHp: derivedStats(run.value, pid).maxHp,
+      state,
+      stateLabel: STATE_LABELS[state],
+      turn: teamPhase && turnOf === pid,
+      ...markView(`member:${pid}`),
+    }
+  })
+  // deux ennemis du même nom : leur numéro s'écrit devant le nom, à part
+  const foeRanks = foeRanksOf(view)
+  const foes = (view.foes ?? []).map((foe) => {
+    const template = ENEMY_TEMPLATES[foe.enemyTemplateId]
+    return {
+      id: foe.enemyRefId,
+      name: foe.enemyName,
+      rank: foeRanks[foe.enemyRefId] ?? 0,
+      sprite: spriteSetForSource(template?.asset ?? '').idle || (template?.asset ?? ''),
+      filter: template?.spriteFilter ?? '',
+      hp: foe.enemyHp,
+      maxHp: foe.enemyStats?.maxHp ?? 1,
+      boss: Boolean(foe.enemyIsBoss),
+      selected: foe.enemyRefId === view.enemyRefId,
+      ...markView(`foe:${foe.enemyRefId}`),
+    }
+  })
   const list = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} et ${names.at(-1)}` : names[0] ?? '')
-  const pending = allies.filter((ally) => ally.state === 'play').map((ally) => ally.name)
+  // l'ordre de jeu de ce tour : les joueurs du plus rapide au plus lent, puis les ennemis
+  const round = (view.order ?? []).filter((pid) => view.participants.includes(pid) && !party[pid]?.late)
+  const order = [
+    ...round.map((pid) => ({ key: pid, name: nameOf(pid), me: pid === me, state: stateOf(pid), icon: `/assets/Icons/class_${run.value.players[pid]?.classId}.svg` })),
+    { key: 'foes', name: 'Ennemis', me: false, foes: true, state: teamPhase ? 'wait' : 'play', icon: GLYPHS.skull },
+  ]
+  // ceux qui jouent encore avant moi, et ceux qui joueront après
+  const upcoming = round.filter((pid) => stateOf(pid) === 'wait' || stateOf(pid) === 'play')
+  const before = upcoming.slice(0, Math.max(0, upcoming.indexOf(me))).filter((pid) => pid !== me).map(nameOf)
+  const after = upcoming.slice(upcoming.indexOf(me) + 1).map(nameOf)
   const mine = stateOf(me)
   let phase = 'mine'
   let detail = ''
@@ -2193,28 +2240,31 @@ const combatGroupView = computed(() => {
     phase = 'enemies'
     detail = 'Regarde qui ils attaquent.'
   } else if (mine === 'play') {
-    detail = pending.length
-      ? `${list(pending)} ${pending.length > 1 ? 'jouent' : 'joue'} en même temps que toi.`
-      : 'Tes alliés ont fini : les ennemis attendent ta fin de tour.'
+    detail = after.length ? `Ensuite : ${list(after)}, puis les ennemis.` : 'Ensuite : les ennemis.'
+  } else if (mine === 'wait') {
+    phase = 'allies'
+    detail = before.length > 1 ? `Tu joues après ${list(before)}.` : 'Tu joues juste après.'
   } else if (mine === 'late') {
     phase = 'allies'
-    detail = pending.length ? `${list(pending)} ${pending.length > 1 ? 'finissent' : 'finit'} ce tour, puis les ennemis jouent.` : 'Les ennemis vont jouer.'
+    detail = 'Tu viens d’arriver : tu joues au prochain tour.'
   } else {
     phase = 'allies'
-    detail = pending.length ? `On attend ${list(pending)}.` : 'Les ennemis vont jouer.'
+    const left = upcoming.map(nameOf)
+    detail = left.length ? `Tu as déjà joué. Encore ${list(left)}, puis les ennemis.` : 'Les ennemis vont jouer.'
   }
   const canRevive = (hero.value?.materials?.resurrection_stone ?? 0) > 0 || (hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40)
-  // le temps qui reste à l'équipe : toujours affiché, pressant sur la fin
-  const timer = teamPhase && view.phaseLeft != null ? { seconds: view.phaseLeft, urgent: view.phaseLeft <= 15 } : null
+  // le temps qui reste à celui qui a la main : toujours affiché, pressant sur la fin
+  const timer = teamPhase && view.phaseLeft != null
+    ? { seconds: view.phaseLeft, urgent: view.phaseLeft <= 15, whose: turnOf === me || !turnOf ? 'Ton temps pour jouer' : `Le temps de ${nameOf(turnOf)} pour jouer` }
+    : null
   return {
     phase,
     detail,
     timer,
-    allies,
+    order,
+    fighters,
     foes,
     canRevive,
-    aimedAtMe: aimed === me,
-    me: { state: mine, ...markView(`member:${me}`) },
     banner: combatBanner.value,
   }
 })
@@ -2260,18 +2310,57 @@ async function giveAction(gift) {
   const result = await act('giveToAlly', tradeView.value.pid, gift)
   if (!result?.ok) {
     if (result?.reason) setInfo(result.reason)
-  } else {
-    playUiSound(UI_SOUND_BANK.craft, 0.25)
-    if (gift.gold) tradeGold.value = 0
+  } else if (gift.gold) {
+    // l'avis « Tu as donné… » s'affiche des deux côtés (voir les avis du héros, plus bas)
+    tradeGold.value = 0
   }
   persistRun()
 }
 
-async function takeFromBag(what) {
+/*
+ * Les avis du héros de cet écran : quelque chose vient de lui arriver par un autre joueur — un échange
+ * fait, annoncé à celui qui donne comme à celui qui reçoit. Affiché une fois, sans rien bloquer ; ce
+ * qui était déjà là à l'ouverture de la partie ne se rejoue pas.
+ */
+let lastNoticeSeen = 0
+watch(
+  () => [run.value ? heroId.value : '', hero.value?.notices?.at(-1)?.id ?? 0],
+  ([pid, id], [previousPid] = []) => {
+    if (!pid || pid !== previousPid) {
+      lastNoticeSeen = id
+      return
+    }
+    if (id <= lastNoticeSeen) return
+    const fresh = (hero.value.notices ?? []).filter((notice) => notice.id > lastNoticeSeen)
+    lastNoticeSeen = id
+    const notice = fresh.at(-1)
+    if (!notice) return
+    showLocationToast(fresh.length > 1 ? fresh.map((entry) => entry.text).join(' ') : notice.text, notice.kind === 'gift' ? 'Échange' : 'À savoir', true)
+    setInfo(notice.text)
+    playUiSound(UI_SOUND_BANK.craft, 0.25)
+  },
+)
+
+/** Prendre dans la bourse commune ; `equip` : l'objet pris est équipé aussitôt (l'ancien retourne au sac). */
+async function takeFromBag(what, equip = false) {
   if (!lootBagView.value) return
   const result = await act('takeFromLootBag', lootBagView.value.id, what)
-  if (!result?.ok && result?.reason) setInfo(result.reason)
-  else playUiSound(UI_SOUND_BANK.craft, 0.25)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    persistRun()
+    return
+  }
+  playUiSound(UI_SOUND_BANK.craft, 0.25)
+  if (equip && result.item) {
+    const worn = await act('equipItem', result.item.id)
+    if (worn?.ok) {
+      playSfx('equip')
+      markInventoryItemSeen(result.item.id)
+      setInfo(`${itemDisplayName(result.item)} équipé.`)
+    } else if (worn?.reason) {
+      setInfo(`${worn.reason} L’objet est dans ton sac.`)
+    }
+  }
   persistRun()
 }
 
@@ -2303,18 +2392,23 @@ const groupTravelView = computed(() => {
     name: player.name,
     state: travel.answers[player.id] === undefined ? 'réfléchit…' : travel.answers[player.id] ? 'prêt' : 'reste ici',
   }))
+  const next = hubNextLevel.value?.name ?? 'la suite'
   return {
     mine: travel.by === heroId.value,
     byName,
     answered: travel.answers[heroId.value] !== undefined,
     answers,
-    next: hubNextLevel.value?.name ?? 'la suite',
+    next,
+    // où va le groupe : tous au campement, ou directement à la carte suivante
+    toHub: travel.to === 'hub',
+    where: travel.to === 'hub' ? 'd’aller au campement' : `de partir directement vers ${next}`,
   }
 })
 
-async function proposeGroupTravelAction() {
+/** Proposer au groupe de partir : `to` vaut 'hub' (tous au campement) ou 'next' (directement à la suite). */
+async function proposeGroupTravelAction(to = 'next') {
   exitChoiceModal.value = null
-  const result = await act('proposeGroupTravel')
+  const result = await act('proposeGroupTravel', to)
   if (!result?.ok && result?.reason) setInfo(result.reason)
   persistRun()
 }
@@ -4345,9 +4439,11 @@ function announceMerchantOnMap(showArrival = true) {
   }
 }
 
-function showLocationToast(mapName, label = 'Vous êtes en') {
+function showLocationToast(mapName, label = 'Vous êtes en', notice = false) {
   if (locationToastTimer) clearTimeout(locationToastTimer)
   locationToastLabel.value = label
+  // un avis est une phrase, pas un nom de lieu : il s'écrit plus petit et plus large
+  locationToastNotice.value = notice
   locationToast.value = mapName
   locationToastTimer = setTimeout(() => { locationToast.value = '' }, 3500)
 }
@@ -5576,12 +5672,14 @@ function openRiddle(npc) {
   if (!riddle) {
     return
   }
+  // une seule tentative pour tout le groupe : on dit qui a répondu
+  const who = riddle.answeredBy && riddle.answeredBy !== heroId.value ? run.value.players[riddle.answeredBy]?.name : null
   if (riddle.solved) {
-    setInfo('Énigme déjà résolue.')
+    setInfo(who ? `${who} a déjà résolu cette énigme.` : 'Énigme déjà résolue.')
     return
   }
   if (riddle.failed) {
-    setInfo('Tentative déjà utilisée pour cette énigme.')
+    setInfo(who ? `${who} s’est trompé à cette énigme : il n’y a pas de seconde chance.` : 'Tentative déjà utilisée pour cette énigme.')
     return
   }
   riddleModal.value = {
@@ -5602,7 +5700,7 @@ async function answerRiddle(optionId) {
     riddleFeedbackModal.value = {
       title: result.correct ? 'Bonne réponse' : 'Mauvaise réponse',
       correct: Boolean(result.correct),
-      text: result.text,
+      text: !result.correct && groupCampaign.value ? `${result.text} C’était la seule tentative du groupe : plus personne ne peut y répondre.` : result.text,
       portalOpened: Boolean(result.portalOpened),
     }
     if (result.portalOpened) {
@@ -5748,8 +5846,13 @@ async function npcAction(action, payload = null) {
   persistRun()
 }
 
+/** Vrai quand le héros de cet écran a la main : son tour, et pas celui d'un allié (à plusieurs, un seul joue à la fois). */
+function heroHasHand() {
+  return Boolean(heroCombat.value && heroCombat.value.actor === 'player' && !heroWaiting.value && !combatFeedHold.value)
+}
+
 function skillReady(skill) {
-  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
+  if (!heroHasHand()) {
     return false
   }
   const battle = heroCombat.value
@@ -5764,7 +5867,7 @@ function effectiveSkillManaCost(skill) {
 }
 
 function normalAttackReady() {
-  if (!heroCombat.value || heroCombat.value.actor !== 'player') {
+  if (!heroHasHand()) {
     return false
   }
   return heroCombat.value.playerAp >= (stats.value?.normalAttackCost ?? 2)
@@ -6164,8 +6267,20 @@ const npcServicesView = computed(() => {
   if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
     const riddle = heroRiddle(npc)
     if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter l’énigme', icon: GLYPHS.scroll }]
-    if (npcStateFor(npc, heroId.value).hintGiven) return []
-    return [{ id: 'lore', label: 'Un indice ?', icon: GLYPHS.scroll }]
+    // l'énigme n'a qu'une tentative pour tout le groupe : si un allié y a répondu, on le dit
+    const who = riddle?.answeredBy && riddle.answeredBy !== heroId.value ? run.value.players[riddle.answeredBy]?.name : null
+    const closed = who
+      ? [{
+          id: 'riddle-closed',
+          label: 'Énigme',
+          icon: GLYPHS.scroll,
+          disabled: true,
+          note: riddle.failed ? `${who} s’est trompé : pas de seconde chance` : `${who} l’a déjà résolue`,
+          tip: 'Une seule tentative pour tout le groupe',
+        }]
+      : []
+    if (npcStateFor(npc, heroId.value).hintGiven) return closed
+    return [...closed, { id: 'lore', label: 'Un indice ?', icon: GLYPHS.scroll }]
   }
   if (npc.role === 'healer') {
     return [{ id: 'heal', label: 'Soin complet', icon: '/assets/Icons/heart.png', price: HEAL_PRICE }]
@@ -6498,7 +6613,12 @@ const combatEnemyView = computed(() => {
 function combatBlockReason(apCost, manaCost = 0, remaining = 0) {
   const battle = heroCombat.value
   if (!battle) return ''
-  if (battle.actor !== 'player') return 'Attends ton tour'
+  if (battle.actor !== 'player' || combatFeedHold.value) return 'Attends ton tour'
+  if (battle.group && heroWaiting.value) {
+    const turnOf = battle.turnOf
+    if (battle.party?.[heroId.value]?.down) return 'Tu es à terre'
+    return turnOf && turnOf !== heroId.value ? `C’est le tour de ${run.value?.players?.[turnOf]?.name ?? 'ton allié'}` : 'Tu as fini ton tour'
+  }
   if (remaining > 0) return `Recharge : ${remaining} tour${remaining > 1 ? 's' : ''}`
   if (battle.playerAp < apCost) return 'Pas assez de PA'
   if ((hero.value.mana ?? 0) < manaCost) return 'Pas assez de mana'
@@ -6838,12 +6958,89 @@ const dockActions = computed(() => [
   { id: 'menu', icon: gearIcon, label: 'Menu (Échap)', badge: 0, run: openSystemMenu },
 ])
 
-/** Sur mobile, la colonne latérale devient une feuille ouverte depuis le dock. */
-const mobileDockActions = computed(() => {
-  const actions = dockActions.value
-  const gear = { id: 'gear', icon: '/assets/Icons/dagger.png', label: 'Équipement & butin', badge: 0, active: sideSheetOpen.value, run: () => { sideSheetOpen.value = true } }
-  return [actions[0], gear, ...actions.slice(1)]
+/*
+ * Sur téléphone, la barre du bas tient en cinq médaillons, chacun avec son nom : Sac, Héros, Quêtes,
+ * Groupe, Menu. « Héros » regroupe ce qui concerne le personnage (compétences, passifs,
+ * caractéristiques, équipement et butin) : un appui ouvre un volet au-dessus de la barre. Tous les
+ * écrans restent à un ou deux appuis ; la colonne latérale du bureau y devient « Équipement et butin ».
+ */
+const dockGroupOpen = ref('')
+const mobileDock = computed(() => {
+  const by = Object.fromEntries(dockActions.value.map((entry) => [entry.id, entry]))
+  const gear = {
+    id: 'gear',
+    icon: '/assets/Icons/dagger.png',
+    label: 'Équipement et butin',
+    short: 'Équipement et butin',
+    hint: partyView.value.length ? 'Groupe, objets portés, matériaux' : 'Objets portés et matériaux',
+    badge: 0,
+    active: sideSheetOpen.value,
+    run: () => { sideSheetOpen.value = true },
+  }
+  const heroItems = [
+    { ...by.skills, short: 'Compétences', hint: 'Tes attaques et tes sorts' },
+    { ...by.passives, short: 'Passifs', hint: by.passives.badge ? `${by.passives.badge} point${by.passives.badge > 1 ? 's' : ''} à placer` : 'Tes talents' },
+    { ...by.stats, short: 'Caractéristiques', hint: 'Vie, attaque, défense…' },
+    gear,
+  ]
+  const heroBadge = heroItems.reduce((sum, entry) => sum + (Number(entry.badge) || 0), 0)
+  return [
+    { ...by.inventory, short: 'Sac' },
+    {
+      id: 'hero',
+      icon: `/assets/Icons/class_${hero.value?.classId ?? 'warrior'}.svg`,
+      label: heroBadge ? `Héros : compétences, passifs, caractéristiques, équipement — ${heroBadge} point${heroBadge > 1 ? 's' : ''} de passif à placer` : 'Héros : compétences, passifs, caractéristiques, équipement',
+      short: 'Héros',
+      title: hero.value?.name ?? 'Héros',
+      badge: heroBadge,
+      active: dockGroupOpen.value === 'hero',
+      group: heroItems,
+    },
+    { ...by.quests, short: 'Quêtes' },
+    ...(by.coop ? [{ ...by.coop, short: 'Groupe' }] : []),
+    { ...by.menu, short: 'Menu' },
+  ]
 })
+const dockGroupView = computed(() => mobileDock.value.find((entry) => entry.group && entry.id === dockGroupOpen.value) ?? null)
+
+/** Un appui sur un médaillon de la barre : ouvrir son écran, ou déplier son volet. */
+function runDockEntry(entry) {
+  if (entry.group) {
+    dockGroupOpen.value = dockGroupOpen.value === entry.id ? '' : entry.id
+    if (dockGroupOpen.value) {
+      // clavier, manette : le premier choix du volet reçoit le focus
+      nextTick(() => document.querySelector('.gs-dock-drawer__item')?.focus({ preventScroll: true }))
+    }
+    return
+  }
+  dockGroupOpen.value = ''
+  entry.run()
+}
+
+function closeDockGroup() {
+  if (!dockGroupOpen.value) return
+  const id = dockGroupOpen.value
+  dockGroupOpen.value = ''
+  nextTick(() => document.querySelector(`.gs-dock-btn--${id}`)?.focus({ preventScroll: true }))
+}
+
+// un combat commence, on change d'écran, une fenêtre s'ouvre au clavier : le volet se referme
+watch(
+  () => [
+    Boolean(heroCombat.value),
+    isInHub.value,
+    Boolean(run.value),
+    inventoryModalOpen.value,
+    skillsModalOpen.value,
+    passivesModalOpen.value,
+    characteristicsModalOpen.value,
+    systemMenuOpen.value,
+    coop.roomOpen,
+  ],
+  () => {
+    dockGroupOpen.value = ''
+  },
+)
 
 const gameInput = useGameInput({
   move: (dx, dy) => handleMove(dx, dy),
@@ -6903,7 +7100,8 @@ function keyHandler(event) {
   if (key === 'escape') {
     if (event.defaultPrevented) return
     const overlay = topOverlay()
-    if (questPanelOpen.value) questPanelOpen.value = false
+    if (dockGroupOpen.value) closeDockGroup()
+    else if (questPanelOpen.value) questPanelOpen.value = false
     else if (sideSheetOpen.value) sideSheetOpen.value = false
     else if (overlay?.matches('.overlay-meta')) overlay.click()
     else if (!overlay && !isInHub.value) openSystemMenu()
@@ -7202,8 +7400,8 @@ onBeforeUnmount(() => {
       <RecipePicker v-else :recipes="campRecipesView" :min-slots="8" @craft="handleHubCraft" />
     </HubScreen>
 
-    <section v-else class="game-screen gs" :class="{ 'gs--side-open': sideSheetOpen }">
-      <div v-if="questPanelOpen || sideSheetOpen" class="gs-veil" @click="questPanelOpen = false; sideSheetOpen = false"></div>
+    <section v-else class="game-screen gs" :class="{ 'gs--side-open': sideSheetOpen, 'gs--dock-open': Boolean(dockGroupView) }">
+      <div v-if="questPanelOpen || sideSheetOpen || dockGroupView" class="gs-veil" @click="questPanelOpen = false; sideSheetOpen = false; dockGroupOpen = ''"></div>
       <aside class="quest-panel" :class="{ open: questPanelOpen }">
         <QuestJournal :active="journalActiveView" :done="journalDoneView" @turn-in="turnInQuestAction" @close="questPanelOpen = false" />
       </aside>
@@ -7239,7 +7437,7 @@ onBeforeUnmount(() => {
       </GameHud>
 
       <Transition name="location-toast">
-        <div v-if="locationToast && !activeCombatView" class="location-toast" aria-live="polite">
+        <div v-if="locationToast && !activeCombatView" class="location-toast" :class="{ 'location-toast--notice': locationToastNotice }" aria-live="polite">
           <span class="location-toast-label">{{ locationToastLabel }}</span>
           <strong class="location-toast-name">{{ locationToast }}</strong>
         </div>
@@ -7417,19 +7615,48 @@ onBeforeUnmount(() => {
         </aside>
       </div>
 
+      <!-- téléphone : cinq médaillons nommés ; « Héros » déplie un volet de quatre écrans -->
       <nav class="gs-dock-mobile" aria-label="Menus">
-        <RpgIconButton
-          v-for="entry in mobileDockActions"
+        <button
+          v-for="entry in mobileDock"
           :key="entry.id"
-          :icon="entry.icon"
-          :label="entry.label"
-          :badge="entry.badge"
-          :badge-tone="entry.badgeTone"
-          :active="entry.active"
-          tip-side="top"
-          @click="entry.run"
-        />
+          type="button"
+          class="gs-dock-btn"
+          :class="[`gs-dock-btn--${entry.id}`, { 'is-active': entry.active, 'has-upgrade': entry.badge && entry.badgeTone === 'up' }]"
+          :aria-label="entry.label"
+          :aria-pressed="entry.group ? undefined : entry.active || undefined"
+          :aria-haspopup="entry.group ? 'menu' : undefined"
+          :aria-expanded="entry.group ? Boolean(entry.active) : undefined"
+          @click="runDockEntry(entry)"
+        >
+          <span class="gs-dock-btn__coin">
+            <img :src="trimmedIcon(entry.icon)" alt="" />
+            <span v-if="entry.badge" class="rpg-badge" :class="{ 'rpg-badge--up': entry.badgeTone === 'up' }">
+              <img v-if="entry.badgeTone === 'up'" :src="GLYPHS.up" alt="" />{{ entry.badge }}
+            </span>
+          </span>
+          <span class="gs-dock-btn__label" aria-hidden="true">{{ entry.short }}</span>
+        </button>
       </nav>
+      <div v-if="dockGroupView" class="gs-dock-drawer" role="menu" :aria-label="dockGroupView.short" @keydown.esc.stop="closeDockGroup">
+        <header class="gs-dock-drawer__head">
+          <img :src="trimmedIcon(dockGroupView.icon)" alt="" />
+          <strong>{{ dockGroupView.title }}</strong>
+          <button type="button" class="rpg-modal__close" aria-label="Fermer" @click="closeDockGroup"></button>
+        </header>
+        <button
+          v-for="child in dockGroupView.group"
+          :key="child.id"
+          type="button"
+          role="menuitem"
+          class="rpg-choice gs-dock-drawer__item"
+          @click="runDockEntry(child)"
+        >
+          <img :src="trimmedIcon(child.icon)" alt="" />
+          <strong>{{ child.short }}<span v-if="child.badge" class="rpg-badge gs-dock-drawer__badge">{{ child.badge }}</span></strong>
+          <small>{{ child.hint }}</small>
+        </button>
+      </div>
 
       <RpgModal :open="Boolean(lootBagView)" title="Butin commun" width="560px" @close="lootBagId = null">
         <div v-if="lootBagView" class="gs-bag">
@@ -7442,7 +7669,12 @@ onBeforeUnmount(() => {
           </div>
           <ItemPicker v-if="lootBagView.items.length" :items="lootBagView.items" layout="stack" label="Objets">
             <template #actions="{ item }">
-              <RpgButton size="sm" variant="gold" icon="/assets/Icons/backpack.png" @click="takeFromBag(item.id)">Prendre</RpgButton>
+              <span v-if="item.kind === 'equipment'" class="loot__action-wrap" v-tip="item.wield?.ok === false ? item.wield.text : ''">
+                <RpgButton size="sm" variant="gold" :icon="item.slotIcon" :disabled="item.wield?.ok === false" @click="takeFromBag(item.id, true)">
+                  Prendre et équiper
+                </RpgButton>
+              </span>
+              <RpgButton size="sm" :variant="item.kind === 'equipment' ? 'wood' : 'gold'" icon="/assets/Icons/backpack.png" @click="takeFromBag(item.id)">Prendre</RpgButton>
             </template>
           </ItemPicker>
         </div>
@@ -7500,13 +7732,13 @@ onBeforeUnmount(() => {
       <RpgModal :open="Boolean(groupTravelView) && !heroCombat" title="Départ en groupe" width="520px" :closable="false">
         <div v-if="groupTravelView" class="gs-travel">
           <template v-if="groupTravelView.mine">
-            <p>Tu proposes au groupe de partir vers {{ groupTravelView.next }}. Ceux qui acceptent partiront avec toi.</p>
+            <p>Tu proposes au groupe {{ groupTravelView.where }}. Ceux qui acceptent partiront avec toi.</p>
             <ul>
               <li v-for="entry in groupTravelView.answers" :key="entry.name"><strong>{{ entry.name }}</strong> — {{ entry.state }}</li>
             </ul>
           </template>
           <p v-else-if="!groupTravelView.answered">
-            <strong>{{ groupTravelView.byName }}</strong> propose au groupe de partir vers {{ groupTravelView.next }}. Pars-tu avec lui ?
+            <strong>{{ groupTravelView.byName }}</strong> propose au groupe {{ groupTravelView.where }}. Tu viens ?
           </p>
           <p v-else>Tu es prêt : le groupe partira dès que tout le monde aura répondu.</p>
         </div>
@@ -7632,6 +7864,8 @@ onBeforeUnmount(() => {
           :log="combatLogView"
           :highlight="tutorialHighlight ?? ''"
           :scene-style="combatSceneStyle"
+          :sprite-strip="(source) => animatedSpriteStripStyle(source, 4, 1)"
+          :sprite-fit="(source, flip) => avatarFitStyle(source, { flip, fill: 0.92 })"
           @attack="useNormalAttack"
           @skill="useSkillAction"
           @end-turn="endTurnAction"
@@ -7876,12 +8110,30 @@ onBeforeUnmount(() => {
       <div v-if="exitChoiceModal" class="overlay-meta" @click="exitChoiceModal = null">
         <article class="meta-modal rpg-win exit-choice-modal" @click.stop>
           <WinFrame
-            :title="exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
-            :sub="exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
+            :title="exitChoiceModal.group ? 'Partir avec le groupe' : exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
+            :sub="exitChoiceModal.group ? 'Où emmènes-tu le groupe ? Ceux qui acceptent te suivent.' : exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
             :icon="GLYPHS.star"
             @close="exitChoiceModal = null"
           >
-            <div class="rpg-choices">
+            <!-- « Partir avec le groupe » choisi : au campement, ou directement à la suite -->
+            <div v-if="exitChoiceModal.group" class="rpg-choices">
+              <button type="button" class="rpg-choice rpg-choice--gold" @click="proposeGroupTravelAction('hub')">
+                <img :src="trimmedIcon('/assets/Icons/firecamp.png')" alt="" />
+                <strong>Tous au campement</strong>
+                <small>Se préparer ensemble ; chacun repart quand il veut</small>
+              </button>
+              <button type="button" class="rpg-choice" @click="proposeGroupTravelAction('next')">
+                <img src="/assets/Icons/sword.png" alt="" />
+                <strong>Partir directement</strong>
+                <small v-if="hubNextLevel">Tous vers {{ hubNextLevel.name }}, sans passer par le campement</small>
+              </button>
+              <button type="button" class="rpg-choice" @click="exitChoiceModal = { ...exitChoiceModal, group: false }">
+                <img :src="GLYPHS.boot" alt="" />
+                <strong>Retour</strong>
+                <small>Revenir aux autres choix</small>
+              </button>
+            </div>
+            <div v-else class="rpg-choices">
               <button type="button" class="rpg-choice rpg-choice--gold" @click="chooseExitCampement">
                 <img :src="trimmedIcon('/assets/Icons/firecamp.png')" alt="" />
                 <strong>Aller au campement</strong>
@@ -7897,11 +8149,11 @@ onBeforeUnmount(() => {
                 v-if="exitChoiceModal.portalType !== 'secret' && travelCompanions.length"
                 type="button"
                 class="rpg-choice"
-                @click="proposeGroupTravelAction"
+                @click="exitChoiceModal = { ...exitChoiceModal, group: true }"
               >
                 <img src="/assets/Icons/coop.svg" alt="" />
                 <strong>Partir avec le groupe</strong>
-                <small>Proposer à {{ travelCompanions.map((player) => player.name).join(', ') }} de venir</small>
+                <small>Proposer à {{ travelCompanions.map((player) => player.name).join(', ') }} de venir : au campement ou directement</small>
               </button>
               <button type="button" class="rpg-choice" @click="exitChoiceModal = null">
                 <img :src="GLYPHS.boot" alt="" />

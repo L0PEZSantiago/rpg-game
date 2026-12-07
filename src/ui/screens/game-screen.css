@@ -536,8 +536,23 @@
   font-weight: 700;
 }
 
+/* un avis (échange fait…) : une phrase entière, plus large et plus petite qu'un nom de lieu */
+.gs.gs .location-toast--notice {
+  width: max-content;
+  max-width: min(520px, calc(100vw - 24px));
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.gs.gs .location-toast--notice .location-toast-name {
+  font-family: var(--font-ui);
+  font-size: 1.15rem;
+  line-height: 1.3;
+}
+
 /* ───────── Dock mobile ───────── */
-.gs-dock-mobile {
+.gs-dock-mobile,
+.gs-dock-drawer {
   display: none;
 }
 
@@ -706,7 +721,7 @@
 
   /* colonne flexible : les contrôles sont poussés en bas, sous le pouce */
   .gs.gs {
-    --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
+    --gs-dock-h: calc(var(--px-ui) * 34 + env(safe-area-inset-bottom, 0px));
     /* joystick large, borné par la hauteur pour laisser sa place à la carte */
     --gs-pad: clamp(132px, min(46vw, 24dvh), 208px);
     display: flex;
@@ -729,7 +744,7 @@
 
   /* la carte va d'un bord à l'autre de l'écran : cadre fin, cartouche du nom plus bas */
   .gs .gs-map {
-    --gs-map-room: calc(100dvh - 236px - var(--gs-pad));
+    --gs-map-room: calc(100dvh - 244px - var(--gs-pad));
     --gs-view-top: calc(var(--px) * 11);
     width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 8));
     margin-top: calc(var(--px) * 5);
@@ -801,16 +816,177 @@
     justify-content: space-around;
     align-items: center;
     height: var(--gs-dock-h);
-    padding: 0 calc(var(--px-ui) * 2) env(safe-area-inset-bottom, 0px);
+    padding: 0 calc(var(--px-ui) * 2) calc(var(--px-ui) + env(safe-area-inset-bottom, 0px));
     box-sizing: border-box;
     border-top: calc(var(--px-ui) * 4) solid transparent;
     border-image: var(--img-panel-stone) 8 fill / calc(var(--px-ui) * 8) 0 0 / 0 repeat;
   }
 
-  .gs-dock-mobile .rpg-ibtn {
-    --size: clamp(40px, 12.4vw, 52px);
-    width: var(--size);
-    height: var(--size);
+  /* un médaillon et son nom : toute la case se touche */
+  .gs .gs-dock-btn {
+    --coin: clamp(34px, 10.8vw, 40px);
+    position: relative;
+    display: grid;
+    flex: 1 1 0;
+    justify-items: center;
+    align-content: center;
+    gap: 0;
+    min-width: 0;
+    height: 100%;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: none;
+    box-shadow: none;
+    color: var(--text-dim);
+    font: 700 0.8rem/1.2 var(--font-ui);
+    cursor: pointer;
+    touch-action: manipulation;
+    transform: none;
+  }
+
+  .gs .gs-dock-btn:hover:enabled {
+    background: none;
+    filter: none;
+    transform: none;
+  }
+
+  .gs-dock-btn__coin {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--coin);
+    height: var(--coin);
+    background: var(--img-medallion) center / 100% 100% no-repeat;
+    image-rendering: pixelated;
+    transition: filter 90ms steps(2);
+  }
+
+  .gs-dock-btn__coin > img {
+    width: 62%;
+    height: 62%;
+    object-fit: contain;
+    image-rendering: pixelated;
+    pointer-events: none;
+  }
+
+  .gs-dock-btn--hero .gs-dock-btn__coin > img {
+    width: 68%;
+    height: 68%;
+    filter: drop-shadow(0 1px 0 rgba(30, 14, 6, 0.9)) drop-shadow(0 0 1px rgba(30, 14, 6, 0.9));
+  }
+
+  .gs-dock-btn__label {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .gs .gs-dock-btn:active:enabled .gs-dock-btn__coin {
+    filter: brightness(0.9);
+    translate: 0 var(--px-ui);
+  }
+
+  .gs .gs-dock-btn.is-active {
+    color: var(--gold-hi);
+  }
+
+  .gs-dock-btn.is-active .gs-dock-btn__coin {
+    background-image: var(--img-medallion-gold);
+    filter: drop-shadow(0 0 6px rgba(255, 190, 80, 0.75));
+  }
+
+  .gs-dock-btn.has-upgrade .gs-dock-btn__coin > img {
+    filter: drop-shadow(0 0 5px rgba(255, 205, 90, 0.95));
+  }
+
+  .gs .gs-dock-btn:focus-visible {
+    outline: 2px solid var(--gold-hi);
+    outline-offset: -2px;
+  }
+
+  /* le volet ouvert : la barre reste au-dessus du voile, pour le refermer d'un appui */
+  .gs--dock-open .gs-dock-mobile {
+    z-index: 47;
+  }
+
+  /* le volet d'un groupe (« Héros ») : il se déplie au-dessus de la barre */
+  .gs-dock-drawer {
+    position: fixed;
+    right: 8px;
+    bottom: calc(var(--gs-dock-h) + 8px);
+    left: 8px;
+    z-index: 46;
+    display: grid;
+    gap: calc(var(--px-ui) * 3);
+    max-height: calc(100dvh - var(--gs-dock-h) - 24px);
+    overflow-y: auto;
+    box-sizing: border-box;
+    border: calc(var(--px) * 5) solid transparent;
+    border-image: var(--img-panel-wood) 8 fill / calc(var(--px) * 8) / 0 repeat;
+    padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 4) calc(var(--px-ui) * 4);
+    animation: gs-drawer-in 180ms steps(5) both;
+  }
+
+  .gs-dock-drawer__head {
+    display: flex;
+    align-items: center;
+    gap: calc(var(--px-ui) * 4);
+    min-height: 34px;
+    color: var(--gold-hi);
+    font: 700 1.3rem/1.1 var(--font-heading);
+    text-shadow: var(--shadow-text);
+  }
+
+  .gs-dock-drawer__head > img {
+    width: 28px;
+    height: 28px;
+    image-rendering: pixelated;
+  }
+
+  .gs-dock-drawer__head > strong {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .gs-dock-drawer__head .rpg-modal__close.rpg-modal__close {
+    position: static;
+    flex: none;
+  }
+
+  .gs .gs-dock-drawer__item > img {
+    grid-area: icon;
+    width: 36px;
+    height: 36px;
+    object-fit: contain;
+    image-rendering: pixelated;
+  }
+
+  .gs .gs-dock-drawer__item > strong {
+    grid-area: label;
+    display: flex;
+    align-items: center;
+    gap: calc(var(--px-ui) * 4);
+    font-size: 1.1rem;
+    line-height: 1.2;
+  }
+
+  .gs .gs-dock-drawer__item > small {
+    grid-area: desc;
+    color: var(--text-dim);
+    font-size: 0.86rem;
+    line-height: 1.2;
+    text-shadow: none;
+  }
+
+  .gs-dock-drawer__badge.rpg-badge {
+    position: static;
+    flex: none;
   }
 
   .gs-veil {
@@ -871,9 +1047,24 @@
 }
 
 /* paysage mobile : pad à gauche, carte au centre, actions + dock à droite */
+/* téléphone très court (320 × 568) : la barre garde sa petite hauteur, la carte ne perd rien */
+@media (max-width: 900px) and (orientation: portrait) and (max-height: 600px) {
+  .gs.gs {
+    --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
+  }
+
+  .gs .gs-map {
+    --gs-map-room: calc(100dvh - 236px - var(--gs-pad));
+  }
+
+  .gs .gs-dock-btn {
+    --coin: 32px;
+  }
+}
+
 @media (max-width: 900px) and (orientation: landscape) and (max-height: 520px) {
   .gs.gs {
-    --gs-dock-w: calc(var(--px-ui) * 26 + env(safe-area-inset-right, 0px));
+    --gs-dock-w: calc(var(--px-ui) * 34 + env(safe-area-inset-right, 0px));
     --gs-pad: clamp(128px, 42dvh, 176px);
     padding: 0 var(--gs-dock-w) 0 0;
     gap: calc(var(--px-ui) * 2);
@@ -955,13 +1146,35 @@
     border-image: var(--img-panel-stone) 8 fill / 0 0 0 calc(var(--px-ui) * 8) / 0 repeat;
   }
 
-  .gs-dock-mobile .rpg-ibtn {
-    --size: clamp(34px, 11.4dvh, 46px);
+  .gs .gs-dock-btn {
+    --coin: clamp(30px, 10.4dvh, 40px);
+    flex: 1 1 0;
+    width: 100%;
+    height: auto;
   }
 
   /* la pastille ne doit pas dépasser du bord de l'écran */
   .gs-dock-mobile .rpg-badge {
-    right: calc(var(--px-ui) * 1);
+    right: calc(var(--px-ui) * -2);
+  }
+
+  /* en paysage la barre est à droite : le volet s'ouvre à côté d'elle */
+  .gs-dock-drawer {
+    top: 8px;
+    right: calc(var(--gs-dock-w) + 8px);
+    bottom: auto;
+    left: auto;
+    align-content: start;
+    width: min(340px, calc(100vw - var(--gs-dock-w) - 24px));
+    max-height: calc(100dvh - 16px);
+  }
+
+  .gs .gs-dock-drawer__item {
+    min-height: 48px;
+  }
+
+  .gs .gs-dock-drawer__item > small {
+    display: none;
   }
 
   .gs-side {
@@ -974,7 +1187,16 @@
   }
 }
 
+@keyframes gs-drawer-in {
+  from { opacity: 0; translate: 0 12px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .gs-dock-drawer {
+    animation: none;
+  }
+
   .gs .gs-action.is-ready {
     animation: none;
   }

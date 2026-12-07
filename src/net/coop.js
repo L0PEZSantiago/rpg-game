@@ -16,8 +16,12 @@
 import { applyOps, copyValue, diffState } from './patch.js'
 import { newRoomCode } from './transports.js'
 
-/** 2 : l'état des PNJ est par joueur (`metBy`, `completedBy`…) — hôte et invités doivent le lire pareil. */
-export const PROTOCOL = 2
+/**
+ * 2 : l'état des PNJ est par joueur (`metBy`, `completedBy`…).
+ * 3 : en combat de groupe, un seul joueur a la main à la fois (`turnOf`, `order`) ; avis d'échange.
+ * Hôte et invités doivent lire la campagne pareil : une autre version est refusée poliment.
+ */
+export const PROTOCOL = 3
 
 /** Ce que l'hôte ne diffuse pas : ses minuteurs, et le temps de jeu qui change à chaque instant. */
 const NOT_SHARED = ['clock', 'metadata.playTimeMs']
@@ -100,6 +104,12 @@ function resolveArgs(engine, run, pid, name, args) {
     const dy = dx ? 0 : Math.sign(Number(args[1]) || 0)
     args.length = 0
     args.push(dx, dy, { deferPortalTransition: true })
+  }
+  if (name === 'proposeGroupTravel') {
+    // deux destinations seulement : le campement, ou la carte suivante
+    const to = args[0] === 'hub' ? 'hub' : 'next'
+    args.length = 0
+    args.push(to)
   }
   if (name === 'claimChallengeReward') {
     // pas plus que ce qu'un défi aux dés peut rapporter

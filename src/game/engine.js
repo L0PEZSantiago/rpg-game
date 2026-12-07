@@ -490,9 +490,87 @@ function groupTurnBlock(run, pid) {
   if (!combat || !isGroupCombat(combat)) return null
   const entry = partyOf(combat)[pid]
   if (entry?.down) return { ok: false, reason: 'Tu es à terre.' }
-  if (combat.actor === 'player' && entry?.ready) return { ok: false, reason: 'Tu as fini ton tour : attends tes alliés.' }
+  if (combat.actor === 'player') {
+    if (entry?.ready) {
+      return { ok: false, reason: entry.late ? 'Tu joues au prochain tour.' : 'Tu as fini ton tour : attends tes alliés.' }
+    }
+    // un seul joueur a la main à la fois
+    const current = currentTurn(run, combat)
+    if (current !== pid) {
+      return { ok: false, reason: `C’est au tour de ${run.players[current]?.name ?? 'ton allié'}.` }
+    }
+  }
   focusCombat(run, pid)
   return null
+}
+
+/*
+ * À plusieurs, les joueurs jouent l'un après l'autre, jamais en même temps. À chaque tour de l'équipe
+ * la main passe du plus rapide au plus lent (`combat.order`, à égalité le premier arrivé d'abord), et
+ * `combat.turnOf` dit à qui c'est. Le tour d'un joueur commence quand la main lui arrive (points
+ * d'action, poison…), pas avant. Quand tous ont joué, les ennemis jouent.
+ */
+function turnOrder(run, combat) {
+  const party = partyOf(combat)
+  return standingMembers(combat)
+    .filter((pid) => !party[pid].ready)
+    .map((pid) => ({ pid, speed: derivedStats(run, pid).speed ?? 0, joined: party[pid].joined ?? 0 }))
+    .sort((a, b) => b.speed - a.speed || a.joined - b.joined)
+    .map((entry) => entry.pid)
+}
+
+/** Le prochain joueur de l'ordre qui n'a pas encore joué ce tour, ou null. */
+function nextToPlay(combat) {
+  const party = partyOf(combat)
+  const waiting = (pid) => combat.participants.includes(pid) && !party[pid]?.down && !party[pid]?.ready
+  return (combat.order ?? []).find(waiting) ?? standingMembers(combat).find(waiting) ?? null
+}
+
+/**
+ * Le joueur qui a la main pendant le tour de l'équipe. Un duel qu'un allié vient de rejoindre (ou un
+ * combat enregistré avant cette règle) n'a pas encore d'ordre : on le fixe ici, sans redémarrer le
+ * tour de celui qui jouait déjà.
+ */
+function currentTurn(run, combat) {
+  if (combat.actor !== 'player') return null
+  const party = partyOf(combat)
+  const current = combat.turnOf
+  if (current && combat.participants.includes(current) && !party[current]?.down && !party[current]?.ready) {
+    return current
+  }
+  combat.order = turnOrder(run, combat)
+  const next = combat.order[0] ?? null
+  if (next) combat.turnOf = next
+  else delete combat.turnOf
+  return next
+}
+
+/** Donne la main au prochain joueur qui n'a pas joué ; s'il n'y en a plus, c'est aux ennemis. */
+function passHand(run, combat) {
+  for (let guard = 0; guard < MAX_PLAYERS + 2; guard += 1) {
+    if (!run.combats.includes(combat) || combat.actor !== 'player' || !standingMembers(combat).length) return
+    const next = nextToPlay(combat)
+    if (!next) {
+      startEnemyPhase(run, combat)
+      return
+    }
+    combat.turnOf = next
+    bringMemberForward(combat, next)
+    // début du tour de ce joueur (points d'action, étourdissement, poison…)
+    startTurn(run, next)
+    // tombé dès le début de son tour : la main est déjà repartie (voir advanceTurn), ou repart ici
+    if (!run.combats.includes(combat) || combat.turnOf !== next) return
+    if (!partyOf(combat)[next]?.down) return
+  }
+}
+
+/** Après un tour fini, un départ ou une chute : la main passe si celui qui l'avait ne joue plus. */
+function advanceTurn(run, combat) {
+  if (!run.combats.includes(combat) || combat.actor !== 'player') return
+  const party = partyOf(combat)
+  const current = combat.turnOf
+  if (current && combat.participants.includes(current) && !party[current]?.down && !party[current]?.ready) return
+  passHand(run, combat)
 }
 
 /** En groupe, une action de `pid` lui vaut de la menace : les dégâts infligés et la moitié des soins. */
@@ -576,6 +654,8 @@ function joinCombat(run, pid, combat) {
   // arrivé pendant le tour de l'équipe, il jouera au suivant : `late` le dit à l'écran (il n'a pas « fini »)
   party[pid] = { ready: combat.actor === 'player', down: false, threat: 0, target: combat.enemyRefId, joined: Object.keys(party).length }
   if (party[pid].ready) party[pid].late = true
+  // le combat devient un combat de groupe en plein tour : celui qui jouait garde la main
+  currentTurn(run, combat)
   const anchor = ensureMapState(run, combat.mapId).enemies.find((enemy) => enemy.id === combat.enemyRefId) ?? me.position
   const extra = nearestFreeEnemy(run, combat.mapId, anchor, 4)
   const added = extra ? addFoe(run, pid, combat, extra) : null
@@ -608,19 +688,14 @@ function leaveCombat(run, pid, combat) {
   combat.participants = combat.participants.filter((other) => other !== pid)
   delete combat.allies?.[pid]
   delete party[pid]
-  maybeStartEnemyPhase(run, combat)
-}
-
-/** Fin de la phase de l'équipe dès que tous les joueurs debout ont fini leur tour. */
-function maybeStartEnemyPhase(run, combat) {
-  if (!run.combats.includes(combat) || combat.actor !== 'player') return
-  const party = partyOf(combat)
-  if (standingMembers(combat).some((pid) => !party[pid].ready)) return
-  startEnemyPhase(run, combat)
+  if (combat.order) combat.order = combat.order.filter((other) => other !== pid)
+  advanceTurn(run, combat)
 }
 
 function startEnemyPhase(run, combat) {
   combat.actor = 'enemy'
+  // plus personne n'a la main ; l'ordre du tour qui s'achève reste lisible jusqu'au prochain
+  delete combat.turnOf
   combat.turn += 1
   const clock = clockOf(run).combats[combat.id]
   if (clock) clock.phaseEndsAt = null
@@ -664,19 +739,15 @@ function endEnemyPhase(run, combat) {
   combat.turn += 1
   const party = partyOf(combat)
   const standing = standingMembers(combat)
-  // tous repartent « pas fini » d'abord : si l'un tombe dès le début de son tour (poison), la main ne
-  // doit pas repasser aux ennemis sous prétexte que les suivants n'ont pas encore été réveillés
+  // tous repartent « pas fini » : chacun aura la main à son tour
   for (const pid of standing) {
     party[pid].ready = false
     delete party[pid].late
   }
-  for (const pid of standing) {
-    if (!run.combats.includes(combat) || combat.actor !== 'player') return
-    if (party[pid].down) continue
-    bringMemberForward(combat, pid)
-    // début du tour de ce joueur (points d'action, étourdissement, poison…)
-    startTurn(run, pid)
-  }
+  // du plus rapide au plus lent ; le premier a la main, les autres attendent leur tour
+  delete combat.turnOf
+  combat.order = turnOrder(run, combat)
+  passHand(run, combat)
   if (run.combats.includes(combat) && isGroupCombat(combat) && !standingMembers(combat).length) {
     persistAllFoes(run, combat)
     closeCombat(run, combat.participants[0])
@@ -688,7 +759,11 @@ function groupEndTurn(run, pid, combat) {
   if (combat.actor !== 'player') return
   const party = partyOf(combat)
   if (party[pid]?.ready || party[pid]?.down) {
-    maybeStartEnemyPhase(run, combat)
+    advanceTurn(run, combat)
+    return
+  }
+  if (currentTurn(run, combat) !== pid) {
+    // ce n'est pas son tour : il n'a rien à finir
     return
   }
   bringMemberForward(combat, pid)
@@ -696,7 +771,9 @@ function groupEndTurn(run, pid, combat) {
     return
   }
   party[pid].ready = true
-  maybeStartEnemyPhase(run, combat)
+  // son tour est fini : les points d'action qu'il n'a pas dépensés ne se gardent pas
+  combat.playerAp = 0
+  passHand(run, combat)
 }
 
 /** Écrit dans le journal de `pid`, et de lui seul. */
@@ -1760,21 +1837,27 @@ function freeCellNear(run, mapId, origin) {
   for (const portal of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal]) {
     take(portal)
   }
-  let fallback = null
+  // la plus proche ; une case à l'écart des monstres lui est préférée si elle n'est qu'à deux pas de plus
+  let nearest = null
+  let chosen = null
   for (const [key, distance] of walkingDistances(map, mapState.tiles, [origin])) {
     if (distance < 1 || taken.has(key)) {
       continue
     }
-    if (!wary.has(key)) {
-      fallback = key
+    nearest ??= { key, distance }
+    if (distance > nearest.distance + 2) {
       break
     }
-    fallback ??= key
+    if (!wary.has(key)) {
+      chosen = key
+      break
+    }
   }
-  if (!fallback) {
+  chosen ??= nearest?.key ?? null
+  if (!chosen) {
     return { x: origin.x, y: origin.y }
   }
-  const [x, y] = fallback.split(',').map(Number)
+  const [x, y] = chosen.split(',').map(Number)
   return { x, y }
 }
 
@@ -2077,6 +2160,8 @@ export function hydrateRun(rawSnapshot) {
     player.pendingLootModal ??= null
     player.phase ??= 'exploring'
     player.hubReturnMapId ??= null
+    // les avis d'une séance précédente n'ont plus à s'afficher
+    delete player.notices
     player.mapIndex ??= MAP_ORDER.indexOf(player.mapId)
     player.away ??= false
     ensurePlayerState(player)
@@ -2541,13 +2626,18 @@ function resolveGroupTravel(run) {
   const going = concerned.filter((player) => travel.answers[player.id])
   for (const player of going) {
     player.hubReturnMapId = null
-    startNextLevel(run, player.id)
+    // tous ensemble au campement (chacun en repartira quand il voudra), ou directement à la suite
+    if (travel.to === 'hub') enterHub(run, player.id, null)
+    else startNextLevel(run, player.id)
   }
   return going.map((player) => player.id)
 }
 
-/** `pid`, sur le portail de sortie ouvert, propose aux autres de partir ensemble. */
-export function proposeGroupTravel(run, pid) {
+/**
+ * `pid`, sur le portail de sortie ouvert, propose aux autres de partir ensemble : `to` vaut 'hub'
+ * (tous au campement, pour se préparer) ou 'next' (directement à la carte suivante).
+ */
+export function proposeGroupTravel(run, pid, to = 'next') {
   const me = playerOf(run, pid)
   if (!isGroupCampaign(run)) {
     return { ok: false, reason: 'Tu joues seul.' }
@@ -2559,16 +2649,16 @@ export function proposeGroupTravel(run, pid) {
   if (!state.exit || state.exit.x !== me.position.x || state.exit.y !== me.position.y) {
     return { ok: false, reason: 'Va jusqu’au portail de sortie pour proposer le départ.' }
   }
-  const travel = { by: pid, mapId: me.mapId, answers: { [pid]: true } }
+  const travel = { by: pid, mapId: me.mapId, answers: { [pid]: true }, to: to === 'hub' ? 'hub' : 'next' }
   const others = travelConcerned(run, travel).filter((player) => player.id !== pid)
   if (!others.length) {
     return { ok: false, reason: 'Personne d’autre ici : pars seul.' }
   }
   run.travel = travel
   for (const other of others) {
-    appendLog(run, other.id, `${me.name} propose au groupe de partir vers la suite.`)
+    appendLog(run, other.id, travel.to === 'hub' ? `${me.name} propose au groupe d’aller au campement.` : `${me.name} propose au groupe de partir vers la suite.`)
   }
-  return { ok: true, waiting: others.map((player) => player.id) }
+  return { ok: true, waiting: others.map((player) => player.id), to: travel.to }
 }
 
 /** `pid` répond à la proposition de départ en groupe (oui : il part avec, non : il reste). */
@@ -3939,9 +4029,12 @@ function persistBattleEnemy(run, pid) {
   enemy.currentMana = Math.max(0, Math.floor(battle.enemyMana))
 }
 
+/** À plusieurs, la part de l'expérience d'un monstre que reçoit chaque joueur présent au combat. */
+export const GROUP_XP_SHARE = 0.5
+
 /**
- * À plusieurs, un monstre vaincu rapporte à chaque participant toute son expérience et une part égale
- * de son or ; son butin (un seul tirage) reste sur sa case, dans une bourse que chacun peut fouiller.
+ * À plusieurs, un monstre vaincu rapporte à chaque participant la moitié de son expérience et une part
+ * égale de son or ; son butin (un seul tirage) reste sur sa case, dans une bourse que chacun peut fouiller.
  */
 function resolveGroupKill(run, pid, enemyRef, participants) {
   const mapState = currentMapState(run, pid)
@@ -3956,7 +4049,9 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
   const template = enemyById(enemy.templateId)
   const name = template?.name ?? 'Ennemi'
   const difficulty = difficultyFor(run)
-  const xp = Math.floor((template?.xpReward ?? 50) * difficulty.xpMultiplier)
+  // à plusieurs, chacun reçoit la moitié de l'expérience du monstre : les cartes y ont deux fois plus de
+  // monstres, et l'on montait deux fois trop vite (niveau 5 ou 6 dès la première carte)
+  const xp = Math.max(1, Math.floor((template?.xpReward ?? 50) * difficulty.xpMultiplier * GROUP_XP_SHARE))
   const bossMultiplier = enemy.isBoss ? BOSS_GOLD_MULTIPLIER : 1
   const gold = Math.max(1, Math.floor((template?.goldReward ?? 20) * difficulty.lootMultiplier * ENEMY_GOLD_REWARD_FACTOR * bossMultiplier))
   const members = participants.filter((id) => run.players[id])
@@ -4041,6 +4136,36 @@ export function alliesInReach(run, pid) {
  *   { gold }                de l'or
  * Ce qui est donné passe aussitôt chez l'autre : pour un échange, chacun donne à son tour.
  */
+/**
+ * Un avis pour l'écran du joueur `pid` : quelque chose vient de lui arriver par un autre joueur. Son
+ * écran l'affiche une fois, où qu'il soit ; on garde les derniers. Rien à voir avec le journal.
+ */
+function notifyPlayer(run, pid, kind, text) {
+  const me = playerOf(run, pid)
+  run.noticeSeq = (run.noticeSeq ?? 0) + 1
+  me.notices = [...(me.notices ?? []).slice(-3), { id: run.noticeSeq, kind, text }]
+}
+
+/** Ce que `pid` vient de faire concerne les autres joueurs de sa carte : journal et avis à l'écran. */
+function tellOthersHere(run, pid, text) {
+  const me = playerOf(run, pid)
+  for (const other of playerList(run)) {
+    if (other.id === pid || other.away || other.mapId !== me.mapId) continue
+    writeLog(run, other.id, text)
+    notifyPlayer(run, other.id, 'info', text)
+  }
+}
+
+/** Un don est fait : celui qui donne et celui qui reçoit en sont avertis, dans leur journal et à l'écran. */
+function giftDone(run, pid, target, label) {
+  const me = playerOf(run, pid)
+  appendLog(run, pid, `Tu donnes ${label} à ${target.name}.`)
+  appendLog(run, target.id, `${me.name} te donne ${label}.`)
+  notifyPlayer(run, pid, 'gift', `Tu as donné ${label} à ${target.name}.`)
+  notifyPlayer(run, target.id, 'gift', `${me.name} t’a donné ${label}.`)
+  return { ok: true, given: label }
+}
+
 export function giveToAlly(run, pid, targetPid, gift = {}) {
   const me = playerOf(run, pid)
   const target = alliesInReach(run, pid).find((other) => other.id === targetPid)
@@ -4061,10 +4186,7 @@ export function giveToAlly(run, pid, targetPid, gift = {}) {
       removeInventoryItem(run, pid, item.id)
       addInventoryItem(run, targetPid, item)
     }
-    const label = `${item.name}${quantity > 1 ? ` x${quantity}` : ''}`
-    appendLog(run, pid, `Tu donnes ${label} à ${target.name}.`)
-    appendLog(run, targetPid, `${me.name} te donne ${label}.`)
-    return { ok: true, given: label }
+    return giftDone(run, pid, target, `${item.name}${quantity > 1 ? ` x${quantity}` : ''}`)
   }
   if (gift.material) {
     const material = String(gift.material)
@@ -4075,10 +4197,7 @@ export function giveToAlly(run, pid, targetPid, gift = {}) {
     const quantity = clamp(Math.floor(Number(gift.quantity) || 1), 1, owned)
     me.materials[material] = owned - quantity
     addMaterial(run, targetPid, material, quantity)
-    const label = `${MATERIAL_LABELS[material]} x${quantity}`
-    appendLog(run, pid, `Tu donnes ${label} à ${target.name}.`)
-    appendLog(run, targetPid, `${me.name} te donne ${label}.`)
-    return { ok: true, given: label }
+    return giftDone(run, pid, target, `${MATERIAL_LABELS[material]} x${quantity}`)
   }
   const gold = Math.floor(Number(gift.gold) || 0)
   if (gold > 0) {
@@ -4087,9 +4206,7 @@ export function giveToAlly(run, pid, targetPid, gift = {}) {
     }
     me.gold -= gold
     target.gold += gold
-    appendLog(run, pid, `Tu donnes ${gold} or à ${target.name}.`)
-    appendLog(run, targetPid, `${me.name} te donne ${gold} or.`)
-    return { ok: true, given: `${gold} or` }
+    return giftDone(run, pid, target, `${gold} or`)
   }
   return { ok: false, reason: 'Rien à donner.' }
 }
@@ -5648,7 +5765,7 @@ function resolveGroupDeath(run, pid) {
       persistAllFoes(run, combat)
       closeCombat(run, pid)
     } else {
-      maybeStartEnemyPhase(run, combat)
+      advanceTurn(run, combat)
     }
   } else if (combat) {
     persistBattleEnemy(run, pid)
@@ -6136,12 +6253,16 @@ export function endPlayerTurn(run, pid) {
   endTurn(run, pid)
 }
 
+/**
+ * La chance de fuir de `pid`, face à l'ennemi qu'il vise. Simple lecture : l'écran la demande à chaque
+ * affichage, y compris sur la copie d'un invité — elle ne doit donc rien changer au combat (faire
+ * passer le joueur au premier plan y mélangeait les points d'action reçus ensuite de l'hôte).
+ */
 export function getFleeChance(run, pid) {
-  if (!combatOf(run, pid)) {
+  const battle = combatViewOf(run, pid)
+  if (!battle) {
     return 0
   }
-  focusCombat(run, pid)
-  const battle = combatOf(run, pid)
   const stats = derivedStats(run, pid)
   const speedDelta = stats.speed - battle.enemyStats.speed
   const bossPenalty = battle.enemyIsBoss ? 0.22 : 0
@@ -6639,17 +6760,21 @@ function riddleOnMap(mapState, npc) {
 }
 
 /**
- * La tentative d'un joueur sur une énigme : « joueur/pnj:énigme ». Chaque joueur a la sienne, réussie
- * (`solvedRiddles`) ou ratée (`failedRiddles`) ; avant les PNJ par joueur la clé était « pnj:énigme ».
+ * Une énigme n'a qu'une tentative, pour tout le groupe : si un joueur se trompe, personne ne peut
+ * retenter sa chance ; si un joueur trouve, elle est résolue pour tous (décidé par l'utilisateur le
+ * 2026-12-07 — le défi aux dés, lui, reste par joueur). La clé « joueur/pnj:énigme » garde seulement
+ * qui a répondu, réussi (`solvedRiddles`) ou raté (`failedRiddles`) ; avant le jeu à plusieurs elle
+ * s'écrivait « pnj:énigme ».
  */
 function riddleAttemptKey(pid, npcId, riddleId) {
   return `${pid}/${npcId}:${riddleId}`
 }
 
-/** Une énigme que quelqu'un, peu importe qui, a déjà résolue (son portail secret est déjà ouvert). */
-function riddleSolvedBySomeone(mapState, npcId, riddleId) {
+/** Le joueur qui a répondu à cette énigme dans `list` (peu importe lequel), ou null. */
+function riddleAnsweredBy(list, npcId, riddleId) {
   const suffix = `/${npcId}:${riddleId}`
-  return mapState.solvedRiddles.some((key) => typeof key === 'string' && key.endsWith(suffix))
+  const key = (list ?? []).find((entry) => typeof entry === 'string' && entry.endsWith(suffix))
+  return key ? key.slice(0, key.length - suffix.length) : null
 }
 
 /** Les anciennes clés « pnj:énigme » valaient pour tout le monde : une par personnage d'alors. */
@@ -6682,14 +6807,16 @@ export function getNpcRiddle(run, pid, npcId) {
     return null
   }
   const mapState = currentMapState(run, pid)
-  const key = riddleAttemptKey(pid, npc.id, riddle.id)
-  const solved = mapState.solvedRiddles.includes(key)
-  const failed = mapState.failedRiddles.includes(key)
+  // une seule tentative pour tout le groupe : ce qu'un joueur a fait vaut pour tous
+  const solvedBy = riddleAnsweredBy(mapState.solvedRiddles, npc.id, riddle.id)
+  const failedBy = riddleAnsweredBy(mapState.failedRiddles, npc.id, riddle.id)
   return {
     ...riddle,
-    solved,
-    failed,
-    locked: solved || failed,
+    solved: Boolean(solvedBy),
+    failed: Boolean(failedBy),
+    locked: Boolean(solvedBy || failedBy),
+    // qui a répondu, pour le dire aux autres
+    answeredBy: solvedBy ?? failedBy ?? null,
   }
 }
 
@@ -6704,19 +6831,24 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
   const mapState = currentMapState(run, pid)
   const wasPortalRevealed = Boolean(mapState.secretPortalRevealed)
   const key = riddleAttemptKey(pid, npc.id, riddle.id)
-  // un autre joueur l'a déjà résolue : la récompense reste à prendre, le portail est déjà ouvert
-  const alreadyOpened = riddleSolvedBySomeone(mapState, npc.id, riddle.id)
-  if (mapState.solvedRiddles.includes(key)) {
-    return { ok: false, reason: 'Enigme déjà resolue.' }
+  // une seule tentative, pour tout le groupe
+  const solvedBy = riddleAnsweredBy(mapState.solvedRiddles, npc.id, riddle.id)
+  if (solvedBy) {
+    return { ok: false, reason: solvedBy === pid ? 'Enigme déjà resolue.' : `${run.players[solvedBy]?.name ?? 'Un allié'} a déjà résolu cette énigme.` }
   }
-  if (mapState.failedRiddles.includes(key)) {
-    return { ok: false, reason: 'Tentative déjà utilisee sur cette énigme.' }
+  const failedBy = riddleAnsweredBy(mapState.failedRiddles, npc.id, riddle.id)
+  if (failedBy) {
+    return {
+      ok: false,
+      reason: failedBy === pid ? 'Tentative déjà utilisee sur cette énigme.' : `${run.players[failedBy]?.name ?? 'Un allié'} s’est trompé : il n’y a pas de seconde chance.`,
+    }
   }
 
   const correct = optionId === riddle.correctOptionId
   if (!correct) {
     mapState.failedRiddles.push(key)
     appendLog(run, pid, riddle.failText ?? 'Mauvaise reponse.')
+    tellOthersHere(run, pid, `${me.name} s’est trompé à l’énigme de ${npc.name} : plus personne ne peut y répondre.`)
     return {
       ok: true,
       correct: false,
@@ -6736,7 +6868,7 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
       addMaterial(run, pid, material, qty)
     }
   }
-  if (reward.revealSecretPortal && mapState.secretPortal && !alreadyOpened) {
+  if (reward.revealSecretPortal && mapState.secretPortal) {
     // Génère un donjon secret frais et recalibré sur le niveau de cette map, plutôt
     // que de renvoyer toujours vers la même destination fixe partagée par tout le jeu.
     mapState.secretPortal.targetMapId = generateProceduralSecretDungeon(run, pid)
@@ -6744,6 +6876,7 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
   }
 
   appendLog(run, pid, riddle.successText ?? 'Enigme resolue.')
+  tellOthersHere(run, pid, `${me.name} a résolu l’énigme de ${npc.name}.`)
   return {
     ok: true,
     correct: true,
@@ -6761,7 +6894,7 @@ export function progressSummary(run, pid) {
     remainingEnemies: state.enemies.filter((enemy) => enemy.alive).length,
     openedChests: state.chests.filter((chest) => chest.opened).length,
     totalChests: state.chests.length,
-    solvedRiddles: state.solvedRiddles.filter((key) => key.startsWith(`${pid}/`)).length,
+    solvedRiddles: state.solvedRiddles.length,
     secretPortalRevealed: state.secretPortalRevealed,
   }))
   const allItems = [...me.inventory, ...Object.values(me.equipment ?? {}).filter(Boolean)]
@@ -6825,8 +6958,8 @@ export const WORLD_TIMING = Object.freeze({
   combatIntro: 2800,
   /** Délai entre le moment où la main passe à l'ennemi et son action. */
   enemyTurnDelay: 650,
-  /** À plusieurs, temps laissé à l'équipe pour jouer : ensuite, ceux qui n'ont pas fini passent leur tour. */
-  teamPhase: 45000,
+  /** À plusieurs, temps laissé à chaque joueur pour jouer son tour : ensuite, il le passe d'office. */
+  playerTurn: 45000,
   /** Un marchand ambulant repart ce temps après la dernière arrivée d'un joueur sur sa carte. */
   merchantStay: 5 * 60 * 1000,
   /** Un tic ne fait jamais avancer le monde de plus que ça (onglet endormi, appareil en veille). */
@@ -7003,26 +7136,33 @@ function tickCombat(run, combat, events) {
   if (combat.actor !== 'enemy') {
     timer.enemyActsAt = null
     if (isGroupCombat(combat)) {
-      // à plusieurs, la phase de l'équipe a une durée : un joueur absent ou distrait ne bloque pas les autres
-      timer.phaseEndsAt ??= now + WORLD_TIMING.teamPhase
+      // à plusieurs, le tour de chaque joueur a une durée : un joueur absent ou distrait ne bloque pas les autres
+      const current = currentTurn(run, combat)
+      if (timer.turnOf !== current) {
+        timer.turnOf = current
+        timer.phaseEndsAt = now + WORLD_TIMING.playerTurn
+      }
+      timer.phaseEndsAt ??= now + WORLD_TIMING.playerTurn
       // ce qu'il reste, par pas de cinq secondes : c'est ce que les joueurs voient (invités compris)
       const left = Math.max(0, Math.ceil((timer.phaseEndsAt - now) / 5000) * 5)
       if (combat.phaseLeft !== left) combat.phaseLeft = left
       if (now >= timer.phaseEndsAt) {
         timer.phaseEndsAt = null
-        const party = partyOf(combat)
-        for (const pid of standingMembers(combat)) {
-          if (!party[pid].ready && run.combats.includes(combat) && combat.actor === 'player') {
-            appendLog(run, pid, 'Temps écoulé : tu passes ton tour.')
-            groupEndTurn(run, pid, combat)
-          }
+        timer.turnOf = null
+        if (current && run.combats.includes(combat) && combat.actor === 'player') {
+          appendLog(run, current, 'Temps écoulé : tu passes ton tour.')
+          // un tour passé d'office ne donne pas de tour bonus
+          bringMemberForward(combat, current)
+          combat.bonusTurnUsed = true
+          groupEndTurn(run, current, combat)
         }
-        events.push({ type: 'teamPhaseOver', mapId: combat.mapId, combatId: combat.id })
+        events.push({ type: 'teamPhaseOver', mapId: combat.mapId, combatId: combat.id, pid: current })
       }
     }
     return
   }
   if (timer.phaseEndsAt != null) timer.phaseEndsAt = null
+  timer.turnOf = null
   if (combat.phaseLeft !== undefined) delete combat.phaseLeft
   timer.enemyActsAt ??= now + WORLD_TIMING.enemyTurnDelay
   if (now < timer.enemyActsAt) {
@@ -7034,12 +7174,12 @@ function tickCombat(run, combat, events) {
   events.push({ type: 'enemyTurn', mapId: combat.mapId, pid, combatId: combat.id, over: !run.combats.includes(combat) })
 }
 
-/** Le temps qui reste à l'équipe pour jouer, en millisecondes (null hors phase de l'équipe ou en duel). */
+/** Le temps qui reste au joueur dont c'est le tour, en millisecondes (null hors tour des joueurs ou en duel). */
 export function teamPhaseRemaining(run, pid) {
   const combat = combatOf(run, pid)
   if (!combat || !isGroupCombat(combat) || combat.actor !== 'player') return null
   const timer = clockOf(run).combats[combat.id]
-  return timer?.phaseEndsAt == null ? WORLD_TIMING.teamPhase : Math.max(0, timer.phaseEndsAt - clockOf(run).t)
+  return timer?.phaseEndsAt == null ? WORLD_TIMING.playerTurn : Math.max(0, timer.phaseEndsAt - clockOf(run).t)
 }
 
 /**

@@ -418,7 +418,18 @@ test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun re
   await until(() => fallen.mirror.run, 'retour à terre')
   assert.equal(holder.run.players.p2.dead, true, 'rejoindre ne relève pas')
   assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour à terre')
-  assert.ok(engine.nearbyInteractions(holder.run, 'p1').some((entry) => entry.kind === 'corpse'), 'le corps est à portée de l’hôte')
+  // le corps est tout près de l'hôte : en venant contre lui, l'hôte peut le relever
+  const body = holder.run.players.p2.position
+  const beside = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: body.x + dx, y: body.y + dy }))
+  assert.ok(
+    beside.some((cell) => {
+      holder.run.players.p1.position = cell
+      return engine.nearbyInteractions(holder.run, 'p1').some((entry) => entry.kind === 'corpse')
+    }),
+    'contre le corps, l’hôte peut le relever',
+  )
+  host.flush()
+  await tick(10)
   assert.deepEqual(fallen.mirror.run, sharedView(holder.run))
   host.close()
 })
@@ -450,5 +461,107 @@ test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène q
   assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour par le salon')
   assert.equal(holder.run.players.p2.away, false)
   assert.deepEqual(again.mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('combat partagé : ce que l’écran de l’invité lit ne mélange pas les points d’action des joueurs', async () => {
+  await modules()
+  const { engine, data } = game
+  await seeded(61, async () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const { host, code, network, holder } = await hostWith(run)
+    const { mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+    await until(() => mirror.run, 'arrivée')
+    const live = holder.run
+    // Ana engage un monstre, Bo la rejoint : un combat partagé, tous deux avec leurs points d'action
+    const mapId = live.players.p1.mapId
+    const state = live.world.maps[mapId]
+    const map = engine.mapOf(live, mapId)
+    const free = (x, y) => data.mapIsWalkable(map, x, y, state.tiles) && !engine.enemyAtPosition(live, x, y, mapId)
+    const enemy = state.enemies
+      .filter((entry) => entry.alive && !entry.isBoss)
+      .find((entry) => [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => free(entry.x + dx, entry.y + dy)).length >= 2)
+    assert.ok(enemy, 'un monstre avec de la place autour')
+    const cells = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: enemy.x + dx, y: enemy.y + dy })).filter((cell) => free(cell.x, cell.y))
+    live.players.p1.position = cells[0]
+    live.players.p2.mapId = mapId
+    live.players.p2.position = cells[1]
+    engine.syncVitals(live, 'p1', true)
+    engine.syncVitals(live, 'p2', true)
+    engine.startCombat(live, 'p1', enemy)
+    const combat = engine.combatOf(live, 'p1')
+    combat.actor = 'enemy'
+    engine.startCombat(live, 'p2', enemy)
+    // les ennemis jouent, puis un tour de joueurs commence
+    for (let guard = 0; guard < 12 && combat.actor !== 'player'; guard += 1) engine.tickWorld(live, 1000)
+    assert.equal(combat.actor, 'player')
+    host.flush()
+    await until(() => mirror.run.combats.length === 1, 'le combat arrive chez l’invité')
+
+    const apOf = (source, pid) => engine.combatViewOf(source, pid)?.playerAp
+    const same = (label) => {
+      assert.deepEqual(mirror.run, sharedView(live), label)
+      for (const pid of ['p1', 'p2']) assert.equal(apOf(mirror.run, pid), apOf(live, pid), `${label} — points d’action de ${pid}`)
+    }
+    same('au début du tour')
+    // l'écran de chacun lit sa chance de fuite à chaque affichage : cela ne doit rien changer au combat
+    for (let round = 0; round < 6 && live.combats.includes(combat); round += 1) {
+      const before = JSON.stringify(mirror.run.combats)
+      assert.ok(engine.getFleeChance(mirror.run, 'p2') > 0)
+      assert.ok(engine.getFleeChance(mirror.run, 'p1') > 0)
+      assert.equal(JSON.stringify(mirror.run.combats), before, 'lire la chance de fuite ne touche pas au combat')
+      // celui dont c'est le tour frappe, puis passe la main ; l'autre ne perd aucun point d'action
+      const view = engine.combatViewOf(live, 'p1')
+      const actor = view.turnOf ?? (view.party.p1.ready ? 'p2' : 'p1')
+      const other = actor === 'p1' ? 'p2' : 'p1'
+      const otherAp = apOf(live, other)
+      const actorAp = apOf(live, actor)
+      if (engine.playerNormalAttack(live, actor).ok && live.combats.includes(combat)) {
+        assert.ok(apOf(live, actor) < actorAp, `${actor} a dépensé ses points d’action`)
+        assert.equal(apOf(live, other), otherAp, `ceux de ${other} n’ont pas bougé`)
+      }
+      host.flush()
+      await tick(10)
+      if (!live.combats.includes(combat)) break
+      same(`après l’attaque de ${actor}`)
+      engine.endPlayerTurn(live, actor)
+      for (let guard = 0; guard < 12 && live.combats.includes(combat) && combat.actor !== 'player'; guard += 1) engine.tickWorld(live, 1000)
+      host.flush()
+      await tick(10)
+      if (live.combats.includes(combat)) same(`après le tour de ${actor}`)
+    }
+    host.close()
+  })
+})
+
+test('un invité propose le départ en groupe : au campement ou directement, rien d’autre', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const live = holder.run
+  const state = live.world.maps[live.players.p2.mapId]
+  state.bossDefeated = true
+  live.players.p2.position = { x: state.exit.x, y: state.exit.y }
+  // au campement
+  const offer = await guest.act('proposeGroupTravel', ['hub'])
+  assert.equal(offer.ok, true, offer.reason)
+  assert.equal(live.travel.to, 'hub')
+  assert.equal(mirror.run.travel.to, 'hub', 'l’invité lit la même proposition')
+  await guest.act('cancelGroupTravel', [])
+  assert.equal(live.travel, null)
+  // directement ; une destination inventée vaut « directement »
+  assert.equal((await guest.act('proposeGroupTravel', ['next'])).to, 'next')
+  await guest.act('cancelGroupTravel', [])
+  assert.equal((await guest.act('proposeGroupTravel', [{ mapId: data.MAP_ORDER.at(-1) }])).to, 'next')
+  assert.equal(live.travel.to, 'next')
+  // l'hôte accepte : tous deux partent ensemble vers la carte suivante
+  engine.answerGroupTravel(live, 'p1', true)
+  assert.deepEqual([live.players.p1.mapId, live.players.p2.mapId], [data.MAP_ORDER[1], data.MAP_ORDER[1]])
+  host.flush()
+  await tick(10)
+  assert.deepEqual(mirror.run, sharedView(live))
   host.close()
 })

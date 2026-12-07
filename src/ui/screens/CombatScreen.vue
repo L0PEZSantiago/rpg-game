@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import ItemSlot from '../components/ItemSlot.vue'
 import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
@@ -45,21 +45,48 @@ const props = defineProps({
   highlight: { type: String, default: '' },
   sceneStyle: { type: Object, default: null },
   /**
-   * Combat à plusieurs (null en duel) :
+   * Combat à plusieurs (null en duel). La scène montre alors tous les combattants :
    *   phase     : 'mine' | 'allies' | 'enemies' | 'down'      detail : une phrase sur ce qu'on attend
-   *   timer     : { seconds, urgent } | null                   le temps qui reste à l'équipe
-   *   me        : { state, flash, acting, popups }             aimedAtMe : les ennemis me visent d'abord
-   *   allies    : [{ pid, name, icon, hp, maxHp, state: 'play' | 'done' | 'late' | 'down' | 'idle', stateLabel,
-   *                 aimed, flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }] }]
-   *   foes      : [{ id, name, hp, maxHp, boss, selected, flash, acting, popups }]
+   *   timer     : { seconds, urgent, whose } | null            le temps qui reste au joueur qui a la main
+   *   order     : [{ key, name, icon, me, foes?, state }]      l'ordre de jeu du tour, les ennemis en dernier
+   *   fighters  : [{ pid, me, name, sprite, filter, hp, maxHp, turn,
+   *                 state: 'play' | 'wait' | 'done' | 'late' | 'down' | 'idle', stateLabel,
+   *                 flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }] }]   le héros d'abord
+   *   foes      : [{ id, name, rank (numéro si plusieurs ont ce nom, sinon 0), sprite, filter, hp, maxHp, boss,
+   *                 selected, flash, acting, popups }]
    *   banner    : { id, tone: 'self' | 'ally' | 'enemy' | 'tick', actor, label, hitsMe,
    *                 targets: [{ name, amount, kind, note, mine }] } | null   l'action en cours
    *   canRevive : le héros peut relever un allié à terre
+   * Rien n'y dit à l'avance qui les ennemis viseront.
    */
   group: { type: Object, default: null },
+  /** (source) => style qui anime la planche de sprites ; (source, retourné) => style qui la cadre. */
+  spriteStrip: { type: Function, default: () => ({}) },
+  spriteFit: { type: Function, default: () => ({}) },  group: { type: Object, default: null },
 })
 
 const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive'])
+
+/*
+ * À plusieurs, chaque changement de main s'annonce en grand au milieu de la scène, un instant :
+ * « À toi de jouer », « Tour de Ana », « Tour des ennemis ». On sait toujours qui joue.
+ */
+const herald = ref(null)
+let heraldTimer = null
+let heraldSeq = 0
+watch(
+  () => (props.group && !props.outro ? `${props.group.phase}|${props.turnLabel}` : ''),
+  (key, previous) => {
+    if (!key || key === previous || !props.turnLabel) return
+    heraldSeq += 1
+    herald.value = { id: heraldSeq, text: props.turnLabel, tone: props.group.phase }
+    clearTimeout(heraldTimer)
+    heraldTimer = setTimeout(() => {
+      herald.value = null
+    }, 1500)
+  },
+)
+onBeforeUnmount(() => clearTimeout(heraldTimer))
 
 const coarse = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 const root = ref(null)
@@ -175,7 +202,6 @@ watch(itemCount, (count) => {
         <strong class="cb__name">
           {{ player.name }}
           <em v-if="group" class="cb__me">toi</em>
-          <span v-if="group?.aimedAtMe" class="cb__aim" v-tip="'Les ennemis visent le plus souvent le joueur le plus menaçant : toi, en ce moment.'"><img :src="GLYPHS.target" alt="" />visé</span>
         </strong>
         <RpgBar kind="hp" :value="player.hp" :max="player.maxHp" show-value label="Points de vie" />
         <RpgBar kind="mana" :value="player.mana" :max="player.maxMana" show-value label="Mana" />
@@ -185,38 +211,6 @@ watch(itemCount, (count) => {
         <div v-if="player.effects.length" class="cb__effects">
           <span v-for="pill in player.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
         </div>
-        <ul v-if="group?.allies?.length" class="cb__allies" aria-label="Tes alliés dans ce combat">
-          <li
-            v-for="ally in group.allies"
-            :key="ally.pid"
-            class="cb__tok"
-            :class="[`is-${ally.state}`, { 'is-acting': ally.acting, 'is-hit': ally.flash === 'hit', 'is-healed': ally.flash === 'heal' }]"
-          >
-            <img class="cb__tok-icon" :src="ally.icon" alt="" />
-            <span class="cb__tok-name">
-              <span class="cb__tok-label">{{ ally.name }}</span>
-              <img v-if="ally.aimed" class="cb__tok-aim" :src="GLYPHS.target" alt="Visé par les ennemis" v-tip="'Les ennemis le visent le plus souvent : c’est le joueur le plus menaçant.'" />
-            </span>
-            <small v-if="ally.stateLabel" class="cb__tok-state">{{ ally.stateLabel }}</small>
-            <span class="cb__tok-hp" :aria-label="`${ally.hp} points de vie sur ${ally.maxHp}`">
-              <i :style="{ width: `${Math.max(0, Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100))}%` }"></i>
-              <b>{{ ally.hp }} / {{ ally.maxHp }}</b>
-            </span>
-            <span class="cb__tok-pops" aria-hidden="true">
-              <b v-for="popup in ally.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
-            </span>
-            <button
-              v-if="ally.state === 'down' && group.canRevive"
-              type="button"
-              class="cb__ally-revive"
-              :disabled="!canAct"
-              v-tip="'Utiliser une pierre de résurrection (3 PA)'"
-              @click="emit('revive', ally.pid)"
-            >
-              Relever
-            </button>
-          </li>
-        </ul>
       </div>
 
       <div class="cb__turn">
@@ -228,10 +222,24 @@ watch(itemCount, (count) => {
         <p v-if="hint" class="cb__hint">{{ hint }}</p>
         <p v-if="group && !outro" class="cb__phase" :class="`is-${group.phase}`" role="status">
           <span v-if="group.detail">{{ group.detail }}</span>
-          <b v-if="group.timer" class="cb__clock" :class="{ 'is-urgent': group.timer.urgent }" v-tip="'Temps qu’il reste à l’équipe avant que les ennemis jouent'">
-            <img :src="GLYPHS.hourglass" alt="Temps restant" />{{ group.timer.seconds }} s
+          <b v-if="group.timer" class="cb__clock" :class="{ 'is-urgent': group.timer.urgent }" v-tip="group.timer.whose">
+            <img :src="GLYPHS.hourglass" :alt="group.timer.whose" />{{ group.timer.seconds }} s
           </b>
         </p>
+        <!-- l'ordre de jeu : un joueur à la fois, du plus rapide au plus lent, puis les ennemis -->
+        <ol v-if="group?.order?.length > 1 && !outro" class="cb__order" aria-label="Ordre de jeu de ce tour">
+          <li
+            v-for="(entry, index) in group.order"
+            :key="entry.key"
+            class="cb__order-item"
+            :class="[`is-${entry.state}`, { 'is-me': entry.me, 'is-foes': entry.foes }]"
+            :aria-current="entry.state === 'play' ? 'step' : undefined"
+          >
+            <i v-if="index > 0" class="cb__order-sep" aria-hidden="true"></i>
+            <span class="cb__order-coin"><img :src="trimmedIcon(entry.icon)" alt="" /></span>
+            <span class="cb__order-name">{{ entry.name }}</span>
+          </li>
+        </ol>
       </div>
 
       <div class="cb__plate cb__plate--enemy" :class="{ 'is-active': actor === 'enemy', 'is-boss': enemy.boss }">
@@ -247,47 +255,102 @@ watch(itemCount, (count) => {
         <div v-if="enemy.effects.length" class="cb__effects">
           <span v-for="pill in enemy.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
         </div>
-        <div v-if="group?.foes?.length > 1" class="cb__foes" role="radiogroup" aria-label="Choisir l’ennemi à viser">
-          <button
-            v-for="foe in group.foes"
-            :key="foe.id"
-            type="button"
-            role="radio"
-            class="cb__tok cb__tok--foe"
-            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
-            :aria-checked="foe.selected"
-            :aria-label="foe.selected ? `${foe.name}, ta cible` : `Viser ${foe.name}`"
-            v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
-            @click="emit('target', foe.id)"
-          >
-            <img class="cb__tok-icon" :src="foe.selected ? GLYPHS.target : foe.boss ? GLYPHS.skull : GLYPHS.sword" alt="" />
-            <span class="cb__tok-name"><span class="cb__tok-label">{{ foe.name }}</span></span>
-            <small class="cb__tok-state">{{ foe.selected ? 'ta cible' : 'viser' }}</small>
-            <span class="cb__tok-hp">
-              <i :style="{ width: `${Math.max(0, Math.min(100, (foe.hp / Math.max(1, foe.maxHp)) * 100))}%` }"></i>
-              <b>{{ foe.hp }} / {{ foe.maxHp }}</b>
-            </span>
-            <span class="cb__tok-pops" aria-hidden="true">
-              <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
-            </span>
-          </button>
-          <p class="cb__foes-hint">Choisis l’ennemi à viser.</p>
-        </div>
       </div>
 
       <i class="cb__torch cb__torch--left" aria-hidden="true"></i>
       <i class="cb__torch cb__torch--right" aria-hidden="true"></i>
 
-      <div class="cb__actors">
+      <!-- duel : deux acteurs animés par le parent -->
+      <div v-if="!group" class="cb__actors">
         <slot name="fx" />
-        <div class="cb__side">
-          <slot name="player" />
-          <span v-if="group" class="cb__tag cb__tag--me">Toi</span>
+        <div class="cb__side"><slot name="player" /></div>
+        <div class="cb__side"><slot name="enemy" /></div>
+      </div>
+
+      <!-- à plusieurs : tout le monde est dans la scène, le groupe à gauche, les ennemis à droite -->
+      <div v-else class="ps" :class="`is-${group.phase}`">
+        <div class="ps__side ps__side--allies" :data-count="Math.min(5, group.fighters.length)" role="group" aria-label="Ton groupe">
+          <div
+            v-for="fighter in group.fighters"
+            :key="fighter.pid"
+            class="ps__actor"
+            :class="[
+              `is-${fighter.state}`,
+              { 'is-me': fighter.me, 'is-turn': fighter.turn, 'is-acting': fighter.acting, 'is-hit': fighter.flash === 'hit', 'is-healed': fighter.flash === 'heal' },
+            ]"
+          >
+            <span v-if="fighter.turn" class="ps__mark" aria-hidden="true"></span>
+            <em v-if="fighter.me" class="ps__you">toi</em>
+            <span class="ps__pops" aria-hidden="true">
+              <b v-for="popup in fighter.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+            </span>
+            <span class="ps__sprite-box">
+              <span class="ps__sprite" :style="spriteFit(fighter.sprite, false)">
+                <img :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
+              </span>
+            </span>
+            <span class="ps__plate">
+              <span class="ps__name"><b>{{ fighter.name }}</b></span>
+              <span class="ps__hp" :aria-label="`${fighter.hp} points de vie sur ${fighter.maxHp}`">
+                <i :style="{ width: `${Math.max(0, Math.min(100, (fighter.hp / Math.max(1, fighter.maxHp)) * 100))}%` }"></i>
+                <b>{{ fighter.hp }}<span class="ps__hp-max"> / {{ fighter.maxHp }}</span></b>
+              </span>
+              <small v-if="fighter.stateLabel" class="ps__state">{{ fighter.stateLabel }}</small>
+            </span>
+            <button
+              v-if="fighter.state === 'down' && !fighter.me && group.canRevive"
+              type="button"
+              class="ps__revive"
+              :disabled="!canAct"
+              v-tip="'Utiliser une pierre de résurrection (3 PA)'"
+              @click="emit('revive', fighter.pid)"
+            >
+              Relever
+            </button>
+          </div>
         </div>
-        <div class="cb__side">
-          <slot name="enemy" />
-          <span v-if="group" class="cb__tag cb__tag--foe">Ta cible</span>
+
+        <div class="ps__side ps__side--foes" :data-count="Math.min(5, group.foes.length)" role="radiogroup" aria-label="Choisir l’ennemi à viser">
+          <button
+            v-for="foe in group.foes"
+            :key="foe.id"
+            type="button"
+            role="radio"
+            class="ps__actor ps__actor--foe"
+            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
+            :aria-checked="foe.selected"
+            :aria-label="foe.selected ? `${foe.name}${foe.rank ? ` ${foe.rank}` : ''}, ta cible` : `Viser ${foe.name}${foe.rank ? ` ${foe.rank}` : ''}`"
+            v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
+            @click="emit('target', foe.id)"
+          >
+            <img v-if="foe.selected" class="ps__reticle" :src="GLYPHS.target" alt="" />
+            <span class="ps__pops" aria-hidden="true">
+              <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+            </span>
+            <span class="ps__sprite-box">
+              <span class="ps__sprite" :style="spriteFit(foe.sprite, true)">
+                <img :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
+              </span>
+            </span>
+            <span class="ps__plate">
+              <span class="ps__name">
+                <img v-if="foe.boss" class="ps__boss" :src="GLYPHS.skull" alt="Boss" />
+                <b v-if="foe.rank" class="ps__rank">{{ foe.rank }}</b>
+                <b>{{ foe.name }}</b>
+              </span>
+              <span class="ps__hp">
+                <i :style="{ width: `${Math.max(0, Math.min(100, (foe.hp / Math.max(1, foe.maxHp)) * 100))}%` }"></i>
+                <b>{{ foe.hp }}<span class="ps__hp-max"> / {{ foe.maxHp }}</span></b>
+              </span>
+              <small v-if="foe.selected" class="ps__state">ta cible</small>
+            </span>
+          </button>
         </div>
+
+        <!-- le changement de main, annoncé en grand un instant -->
+        <Transition name="cb-herald">
+          <p v-if="herald" :key="herald.id" class="cb__herald" :class="`is-${herald.tone}`" aria-hidden="true">{{ herald.text }}</p>
+        </Transition>
       </div>
 
       <!-- combat à plusieurs : l'action en cours, dite en clair (qui, quoi, sur qui, combien) -->
@@ -442,267 +505,15 @@ watch(itemCount, (count) => {
 </template>
 
 <style>
-/* ── combat à plusieurs ── */
-/* grand écran : les deux plaques sur les côtés, toute la hauteur ; la scène au milieu, plus grande */
-@media (min-width: 761px) and (min-height: 521px) {
-  .cb.is-group .cb__stage {
-    grid-template-columns: minmax(220px, 290px) minmax(0, 1fr) minmax(220px, 290px);
-    grid-template-areas:
-      'player turn enemy'
-      'player actors enemy'
-      'say say say';
-  }
+/* ══════════ combat à plusieurs ══════════ */
 
-  .cb.is-group .cb__turn {
-    max-width: none;
-  }
-
-  .cb.is-group .cb__actors {
-    --cb-actor: min(70cqh, 46cqw, 280px);
-  }
-}
-
-/* de la place sous les pieds pour « Toi » et « Ta cible » */
-.cb.is-group .cb__side {
-  padding-bottom: 24px;
-}
-
-.cb__allies {
-  display: grid;
-  gap: 4px;
-  margin: 4px 0 0;
-  padding: 0;
-  list-style: none;
-}
-
-.cb__foes {
-  display: grid;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.cb.cb .cb__foes-hint {
-  margin: 0;
-  color: var(--text-dim);
-  font-size: 0.8rem;
-  line-height: 1.2;
-}
-
-/* un jeton : un allié, ou un ennemi qu'on peut viser */
-.cb__tok {
-  position: relative;
-  display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto;
-  grid-template-areas:
-    'icon name state'
-    'icon hp hp';
-  align-items: center;
-  gap: 2px 6px;
-  min-height: 44px;
-  box-sizing: border-box;
-  padding: 4px 8px;
-  border: 0;
-  background: rgba(10, 6, 3, 0.66);
-  box-shadow: inset 0 0 0 1px rgba(240, 198, 123, 0.22);
-  color: var(--text);
-  font: 600 0.9rem/1.15 var(--font-ui);
-  text-align: left;
-}
-
-button.cb__tok {
-  width: 100%;
-  cursor: pointer;
-}
-
-button.cb__tok:hover {
-  box-shadow: inset 0 0 0 1px var(--gold);
-}
-
-.cb__tok:focus-visible {
-  outline: 2px solid var(--gold-hi);
-  outline-offset: 1px;
-}
-
-.cb__tok-icon {
-  grid-area: icon;
-  width: 24px;
-  height: 24px;
-  image-rendering: pixelated;
-}
-
-.cb__tok-name {
-  grid-area: name;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  overflow: hidden;
-  font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cb__tok-label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.cb__tok-aim {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  image-rendering: pixelated;
-}
-
-.cb__tok-state {
-  grid-area: state;
-  color: var(--text-dim);
-  font-size: 0.8rem;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.cb__tok-hp {
-  grid-area: hp;
-  position: relative;
-  display: block;
-  height: 13px;
-  background: #2a0f0c;
-  box-shadow: 0 0 0 1px #000;
-}
-
-.cb__tok-hp i {
-  position: absolute;
-  inset: 0 auto 0 0;
-  background: linear-gradient(#ff6e5a, #c42a1e);
-  transition: width 220ms steps(4);
-}
-
-.cb__tok-hp b {
-  position: absolute;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  color: #fff;
-  font-size: 0.72rem;
-  font-weight: 700;
-  line-height: 1;
-  text-shadow: 0 1px 0 #000, 0 0 3px #000;
-}
-
-/* états d'un allié pendant le tour de l'équipe */
-.cb__tok.is-play {
-  box-shadow: inset 0 0 0 1px var(--gold);
-}
-
-.cb__tok.is-play .cb__tok-state {
-  color: var(--gold-hi);
-}
-
-.cb__tok.is-done .cb__tok-state {
-  color: #a6e3a1;
-}
-
-.cb__tok.is-late .cb__tok-state {
-  color: #9fd0ff;
-}
-
-.cb__tok.is-done .cb__tok-state::before {
-  content: '✓ ';
-}
-
-.cb__tok.is-down {
-  box-shadow: inset 0 0 0 1px var(--danger);
-}
-
-.cb__tok.is-down .cb__tok-icon,
-.cb__tok.is-down .cb__tok-name {
-  opacity: 0.6;
-}
-
-.cb__tok.is-down .cb__tok-state {
-  color: #ff9d8a;
-}
-
-/* l'ennemi visé */
-.cb__tok--foe .cb__tok-name {
-  color: #ffc2b4;
-}
-
-.cb__tok--foe.is-selected {
-  background: rgba(60, 38, 8, 0.8);
-  box-shadow: inset 0 0 0 2px var(--gold-hi);
-}
-
-.cb__tok--foe.is-selected .cb__tok-name,
-.cb__tok--foe.is-selected .cb__tok-state {
-  color: var(--gold-hi);
-}
-
-/* celui qui agit, celui qui encaisse, celui qui récupère */
-.cb__tok.is-acting {
-  box-shadow: inset 0 0 0 2px #fff, 0 0 12px rgba(255, 255, 255, 0.45);
-}
-
-.cb__tok.is-hit {
-  animation: cb-tok-hit 460ms steps(4) 1;
-}
-
-.cb__tok.is-healed {
-  animation: cb-tok-heal 460ms steps(4) 1;
-}
-
-.cb__tok-pops {
-  position: absolute;
-  top: -4px;
-  right: 6px;
-  z-index: 2;
-  display: grid;
-  justify-items: end;
-  pointer-events: none;
-}
-
-.cb__tok-pops b {
-  grid-area: 1 / 1;
-  font-size: 1.25rem;
-  font-weight: 800;
-  line-height: 1;
-  text-shadow: 0 2px 0 #000, 0 0 6px #000;
-  animation: cb-tok-pop 1050ms ease-out forwards;
-}
-
-.cb__tok-pops .damage {
-  color: #ff8f78;
-}
-
-.cb__tok-pops .heal {
-  color: #9bf0b0;
-}
-
-.cb__ally-revive {
-  grid-column: 1 / -1;
-  min-height: 36px;
-  margin-top: 2px;
-  border: 0;
-  background: var(--gold);
-  color: #2f1b0e;
-  font: 700 0.9rem/1 var(--font-ui);
-  cursor: pointer;
-}
-
-.cb__ally-revive:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-/* « toi », « ta cible », « visé » : à côté des noms */
+/* « toi », « ta cible » : à côté des noms */
 .cb__me {
   flex: none;
   padding: 0 6px;
   background: var(--gold);
   color: #3a1d08;
-  font-size: 0.72rem;
+  font-size: 0.7rem;
   font-style: normal;
   font-weight: 800;
   line-height: 1.5;
@@ -716,27 +527,7 @@ button.cb__tok:hover {
   color: #fff;
 }
 
-.cb__aim {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: none;
-  padding: 0 5px;
-  box-shadow: 0 0 0 1px var(--danger);
-  color: #ffb1a1;
-  font-size: 0.72rem;
-  font-weight: 700;
-  line-height: 1.5;
-  text-shadow: none;
-}
-
-.cb__aim img.cb__aim-icon,
-.cb__name .cb__aim img {
-  width: 12px;
-  height: 12px;
-}
-
-/* la phase : ce qu'on attend, et le temps qu'il reste à l'équipe */
+/* la phase : ce qu'on attend, et le temps qu'il reste à celui qui joue */
 .cb.cb .cb__phase {
   display: flex;
   flex-wrap: wrap;
@@ -792,12 +583,589 @@ button.cb__tok:hover {
   color: var(--text);
 }
 
-/* le bandeau de l'action en cours, au-dessus de la scène */
+/* ── le ruban de l'ordre de jeu : un médaillon par joueur, les ennemis en dernier ── */
+.cb__order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cb__order-item {
+  --coin: 34px;
+  position: relative;
+  display: grid;
+  grid-template-columns: auto auto;
+  grid-template-areas:
+    'sep coin'
+    '.   name';
+  align-items: center;
+  justify-items: center;
+  color: var(--text-dim);
+}
+
+.cb__order-item:first-child {
+  grid-template-columns: auto;
+  grid-template-areas:
+    'coin'
+    'name';
+}
+
+.cb__order-coin {
+  grid-area: coin;
+  display: grid;
+  place-items: center;
+  width: var(--coin);
+  height: var(--coin);
+  background: var(--img-medallion) center / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  transition: width 160ms steps(3), height 160ms steps(3);
+}
+
+.cb__order-coin img {
+  width: 56%;
+  height: 56%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.cb__order-name {
+  grid-area: name;
+  max-width: 76px;
+  overflow: hidden;
+  font-size: 0.76rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cb__order-item.is-me .cb__order-name {
+  color: var(--gold-hi);
+}
+
+/* celui qui a la main : médaillon d'or, plus grand, qui bat */
+.cb__order-item.is-play {
+  --coin: 46px;
+  color: var(--text);
+}
+
+.cb__order-item.is-play .cb__order-coin {
+  background-image: var(--img-medallion-gold);
+  filter: drop-shadow(0 0 6px rgba(255, 200, 80, 0.85));
+  animation: cb-coin 1.2s steps(4) infinite;
+}
+
+.cb__order-item.is-foes.is-play .cb__order-coin {
+  filter: drop-shadow(0 0 6px rgba(240, 80, 60, 0.9)) hue-rotate(-28deg) saturate(1.5);
+}
+
+.cb__order-item.is-foes.is-play .cb__order-name {
+  color: #ffb1a1;
+}
+
+/* ceux qui ont joué : médaillon de pierre, coché */
+.cb__order-item.is-done .cb__order-coin,
+.cb__order-item.is-down .cb__order-coin {
+  background-image: var(--img-medallion-stone);
+}
+
+.cb__order-item.is-done .cb__order-coin img,
+.cb__order-item.is-down .cb__order-coin img {
+  filter: grayscale(1) brightness(0.6);
+}
+
+.cb__order-item.is-done .cb__order-coin::after {
+  content: '';
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  margin: 18px 0 0 22px;
+  background: url('../theme/gen/gl-check.png') center / contain no-repeat;
+  image-rendering: pixelated;
+}
+
+.cb__order-item.is-down .cb__order-name {
+  text-decoration: line-through;
+}
+
+/* une flèche dessinée entre deux médaillons */
+.cb__order-sep {
+  grid-area: sep;
+  width: 12px;
+  height: 8px;
+  margin: 0 4px;
+  background: var(--text-dim);
+  clip-path: polygon(0 35%, 55% 35%, 55% 0, 100% 50%, 55% 100%, 55% 65%, 0 65%);
+}
+
+/* ── la scène : le groupe à gauche, les ennemis à droite ── */
+.ps {
+  grid-area: actors;
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: calc(var(--px-ui) * 8);
+  min-width: 0;
+  min-height: 0;
+}
+
+.ps__side {
+  /*
+   * Côté d'un combattant : ce que laissent la largeur de son camp (`--ps-cols` de front) et la hauteur
+   * de la scène (`--ps-rows` rangs, chacun avec sa plaque de `--ps-plate`). Personne ne dépasse.
+   */
+  --ps-cols: 2;
+  --ps-rows: 1;
+  --ps-plate: 48px;
+  --ps-max: 168px;
+  --ps-actor: clamp(
+    40px,
+    min(calc((100cqh - var(--ps-rows) * var(--ps-plate)) / var(--ps-rows)), calc((100cqw - (var(--ps-cols) - 1) * 6px) / var(--ps-cols))),
+    var(--ps-max)
+  );
+  /* chaque camp prend la largeur que demande son rang de front, et sert de repère à ses combattants */
+  flex: var(--ps-cols) 1 0;
+  container-type: size;
+  display: flex;
+  /* les rangs s'empilent du bas vers le haut : le premier rang a les pieds au sol, les autres derrière */
+  flex-wrap: wrap-reverse;
+  align-content: flex-start;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px 6px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ps__side[data-count='1'] {
+  --ps-cols: 1;
+  --ps-max: 190px;
+}
+
+.ps__side[data-count='3'] {
+  --ps-cols: 3;
+}
+
+.ps__side[data-count='4'] {
+  --ps-cols: 4;
+}
+
+.ps__side[data-count='5'] {
+  --ps-cols: 5;
+}
+
+/* le héros de l'écran est le plus proche du centre de la scène */
+.ps__side--allies {
+  flex-direction: row-reverse;
+}
+
+.ps .ps__actor {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  width: var(--ps-actor);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--text);
+  font: 600 0.82rem/1.15 var(--font-ui);
+  text-align: center;
+}
+
+.ps button.ps__actor {
+  cursor: pointer;
+}
+
+.ps button.ps__actor:hover {
+  background: none;
+  filter: none;
+}
+
+.ps .ps__actor:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 2px;
+}
+
+.ps__sprite-box {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1;
+  transition: transform 200ms steps(4);
+}
+
+/* l'ombre au sol ; elle devient un halo sous celui dont c'est le tour */
+.ps__sprite-box::before {
+  content: '';
+  position: absolute;
+  right: 12%;
+  bottom: 1%;
+  left: 12%;
+  height: 13%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.62), transparent 70%);
+}
+
+.ps__sprite {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 6px 6px rgba(0, 0, 0, 0.5));
+}
+
+.ps__sprite img {
+  display: block;
+  max-width: none;
+  height: 100%;
+  image-rendering: pixelated;
+}
+
+/* la plaque sous chaque combattant : nom, vie, état */
+.ps__plate {
+  display: grid;
+  gap: 1px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 2px 4px 3px;
+  background: rgba(10, 6, 3, 0.8);
+  box-shadow: inset 0 0 0 1px rgba(240, 198, 123, 0.28);
+}
+
+/* le nom : deux lignes au plus sur grand écran, une seule (coupée) quand la place manque */
+.ps__name {
+  display: block;
+  min-width: 0;
+  max-height: 2.35em;
+  overflow: hidden;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.ps__name > b {
+  font-weight: 700;
+}
+
+.ps__boss {
+  width: 12px;
+  height: 12px;
+  margin-right: 3px;
+  vertical-align: -1px;
+  image-rendering: pixelated;
+}
+
+/* le numéro d'un ennemi quand plusieurs portent le même nom */
+.ps__name > .ps__rank {
+  display: inline-block;
+  min-width: 1.2em;
+  margin-right: 4px;
+  padding: 0 3px;
+  background: var(--wood-900);
+  box-shadow: 0 0 0 1px currentColor;
+  font-size: 0.74rem;
+  line-height: 1.3;
+}
+
+.ps__hp {
+  position: relative;
+  display: block;
+  height: 12px;
+  background: #2a0f0c;
+  box-shadow: 0 0 0 1px #000;
+}
+
+.ps__hp i {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: linear-gradient(#ff6e5a, #c42a1e);
+  transition: width 220ms steps(4);
+}
+
+.ps__hp b {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  color: #fff;
+  white-space: nowrap;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 0 #000, 0 0 3px #000;
+}
+
+.ps__hp-max {
+  white-space: pre;
+}
+
+.ps__state {
+  color: var(--text-dim);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+/* le mien */
+.ps__actor.is-me .ps__plate {
+  box-shadow: inset 0 0 0 2px var(--gold);
+}
+
+.ps__actor.is-me .ps__name > b {
+  color: var(--gold-hi);
+}
+
+/* celui dont c'est le tour : un pas en avant, un halo d'or sous les pieds, une flèche au-dessus */
+.ps__actor.is-turn .ps__sprite-box {
+  transform: translateX(10%) scale(1.08);
+}
+
+.ps__actor.is-turn .ps__sprite-box::before {
+  right: 4%;
+  left: 4%;
+  height: 18%;
+  background: radial-gradient(ellipse at center, rgba(255, 205, 90, 0.85), rgba(255, 170, 60, 0.3) 55%, transparent 72%);
+  animation: ps-halo 1.1s steps(4) infinite;
+}
+
+.ps__actor.is-turn .ps__plate {
+  background: rgba(60, 38, 8, 0.9);
+  box-shadow: inset 0 0 0 2px var(--gold-hi), 0 0 10px rgba(255, 200, 80, 0.55);
+}
+
+.ps__actor.is-turn .ps__state {
+  color: var(--gold-hi);
+}
+
+/* « toi » : une étiquette d'or au-dessus de son propre personnage */
+.ps__you {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  padding: 0 5px;
+  background: var(--gold);
+  box-shadow: 0 0 0 1px var(--wood-900);
+  color: #3a1d08;
+  font-size: 0.68rem;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1.45;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ps__mark {
+  position: absolute;
+  top: -6px;
+  left: 50%;
+  z-index: 2;
+  width: 16px;
+  height: 12px;
+  margin-left: -8px;
+  background: var(--gold-hi);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+  filter: drop-shadow(0 2px 0 #000);
+  animation: ps-mark 0.8s steps(4) infinite;
+}
+
+.ps__actor.is-done .ps__state {
+  color: #a6e3a1;
+}
+
+.ps__actor.is-done .ps__state::before {
+  content: '✓ ';
+}
+
+.ps__actor.is-late .ps__state {
+  color: #9fd0ff;
+}
+
+/* à terre : couché, éteint */
+.ps__actor.is-down .ps__sprite-box {
+  transform: rotate(-82deg) translate(-18%, 8%) scale(0.86);
+}
+
+.ps__actor.is-down .ps__sprite {
+  filter: grayscale(1) brightness(0.55);
+}
+
+.ps__actor.is-down .ps__plate {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.ps__actor.is-down .ps__state {
+  color: #ff9d8a;
+}
+
+/* « Relever » se pose sur le corps de l'allié à terre : il ne prend pas de hauteur à la scène */
+.ps .ps__revive {
+  position: absolute;
+  top: calc(var(--ps-actor) - 36px);
+  right: 0;
+  left: 0;
+  z-index: 3;
+  width: 100%;
+  min-height: 34px;
+  border: 0;
+  border-radius: 0;
+  padding: 0 4px;
+  background: var(--gold);
+  box-shadow: none;
+  color: #2f1b0e;
+  font: 700 0.85rem/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.ps .ps__revive:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* un ennemi : nom rouge ; celui que je vise porte une cible et un cadre d'or */
+.ps__actor--foe .ps__name > b {
+  color: #ffc2b4;
+}
+
+.ps__actor--foe.is-selected .ps__plate {
+  background: rgba(60, 38, 8, 0.9);
+  box-shadow: inset 0 0 0 2px var(--gold-hi);
+}
+
+.ps__actor--foe.is-selected .ps__state {
+  color: var(--gold-hi);
+}
+
+.ps__actor--foe.is-selected .ps__sprite-box::before {
+  background: radial-gradient(ellipse at center, rgba(255, 205, 90, 0.5), transparent 70%);
+}
+
+.ps__reticle {
+  position: absolute;
+  top: 2%;
+  right: 4%;
+  z-index: 2;
+  width: 24%;
+  max-width: 30px;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 3px #000);
+  animation: ps-mark 1s steps(4) infinite;
+}
+
+/* celui qui agit s'élance ; celui qui encaisse tremble et rougit ; celui qui récupère verdit */
+.ps__actor.is-acting .ps__sprite-box {
+  animation: ps-lunge 520ms cubic-bezier(0.16, 0.68, 0.4, 1) 1;
+}
+
+.ps__actor--foe.is-acting .ps__sprite-box {
+  animation-name: ps-lunge-foe;
+}
+
+.ps__actor--foe.is-acting .ps__sprite-box::before {
+  background: radial-gradient(ellipse at center, rgba(240, 80, 60, 0.85), transparent 70%);
+}
+
+.ps__actor.is-hit .ps__sprite-box {
+  animation: ps-hit 420ms steps(6) 1;
+}
+
+.ps__actor.is-hit .ps__sprite {
+  filter: drop-shadow(0 0 0 #000) brightness(1.5) sepia(1) saturate(6) hue-rotate(-38deg);
+}
+
+.ps__actor.is-healed .ps__sprite {
+  filter: brightness(1.35) drop-shadow(0 0 8px #7dff9a);
+}
+
+/* les chiffres sautent au-dessus du bon combattant */
+.ps__pops {
+  position: absolute;
+  top: 2px;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  display: grid;
+  justify-items: center;
+  pointer-events: none;
+}
+
+.ps__pops b {
+  grid-area: 1 / 1;
+  font-size: 1.5rem;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 2px 0 #000, 0 0 6px #000;
+  animation: ps-pop 1050ms ease-out forwards;
+}
+
+.ps__pops .damage {
+  color: #ff8f78;
+}
+
+.ps__pops .heal {
+  color: #9bf0b0;
+}
+
+/* ── l'annonce du changement de main, en grand, un instant ── */
+.cb.cb .cb__herald {
+  position: absolute;
+  /* au-dessus des têtes : l'annonce ne cache pas ceux qui se battent */
+  top: 18%;
+  left: 50%;
+  z-index: 4;
+  margin: 0;
+  border: solid transparent;
+  border-width: calc(var(--px-ui) * 5) calc(var(--px-ui) * 12);
+  border-image: var(--img-btn-wood) 5 fill / calc(var(--px-ui) * 5) / 0 stretch;
+  padding: 0 calc(var(--px-ui) * 4) calc(var(--px-ui) * 2);
+  color: var(--text);
+  font: 700 1.9rem/1.15 var(--font-heading);
+  text-shadow: var(--shadow-text);
+  white-space: nowrap;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 8px 0 rgba(0, 0, 0, 0.45));
+  pointer-events: none;
+}
+
+.cb.cb .cb__herald.is-mine {
+  border-image-source: var(--img-btn-gold, var(--img-btn-wood));
+  color: #3a1d08;
+  text-shadow: none;
+}
+
+.cb.cb .cb__herald.is-enemies,
+.cb.cb .cb__herald.is-down {
+  color: #ffb1a1;
+}
+
+.cb-herald-enter-active {
+  animation: cb-herald-in 260ms steps(5) 1;
+}
+
+.cb-herald-leave-active {
+  animation: cb-herald-in 220ms steps(4) 1 reverse;
+}
+
+/* ── le bandeau de l'action en cours, au-dessus de la scène ── */
 .cb.cb .cb__banner {
   grid-area: actors;
   align-self: start;
   justify-self: center;
-  z-index: 3;
+  z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -867,48 +1235,46 @@ button.cb__tok:hover {
   font-size: 0.85em;
 }
 
-/* sous les deux acteurs de la scène : lequel est le mien, lequel je vise */
-.cb__tag {
-  position: absolute;
-  bottom: 0;
-  left: 50%;
-  z-index: 2;
-  padding: 0 8px;
-  background: rgba(8, 5, 3, 0.85);
-  font-size: 0.8rem;
-  font-weight: 800;
-  line-height: 1.5;
-  white-space: nowrap;
-  transform: translateX(-50%);
-  pointer-events: none;
+@keyframes cb-coin {
+  50% { transform: translateY(-2px); }
 }
 
-.cb__tag--me {
-  box-shadow: 0 0 0 1px var(--gold);
-  color: var(--gold-hi);
+@keyframes ps-halo {
+  50% { opacity: 0.65; }
 }
 
-.cb__tag--foe {
-  box-shadow: 0 0 0 1px var(--danger);
-  color: #ffb1a1;
+@keyframes ps-mark {
+  50% { transform: translateY(-4px); }
 }
 
-@keyframes cb-tok-hit {
-  0%, 100% { background-color: rgba(10, 6, 3, 0.66); transform: translateX(0); }
-  25% { background-color: rgba(150, 30, 20, 0.9); transform: translateX(-3px); }
-  75% { background-color: rgba(150, 30, 20, 0.9); transform: translateX(3px); }
+@keyframes ps-lunge {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(38%) scale(1.08); }
 }
 
-@keyframes cb-tok-heal {
-  0%, 100% { background-color: rgba(10, 6, 3, 0.66); }
-  50% { background-color: rgba(30, 110, 50, 0.9); }
+@keyframes ps-lunge-foe {
+  0%, 100% { transform: translateX(0); }
+  45% { transform: translateX(-38%) scale(1.08); }
 }
 
-@keyframes cb-tok-pop {
-  0% { opacity: 0; transform: translateY(6px) scale(0.8); }
-  15% { opacity: 1; transform: translateY(0) scale(1.15); }
-  70% { opacity: 1; transform: translateY(-12px) scale(1); }
-  100% { opacity: 0; transform: translateY(-20px) scale(1); }
+@keyframes ps-hit {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7%); }
+  40% { transform: translateX(7%); }
+  60% { transform: translateX(-5%); }
+  80% { transform: translateX(4%); }
+}
+
+@keyframes ps-pop {
+  0% { opacity: 0; transform: translateY(8px) scale(0.8); }
+  15% { opacity: 1; transform: translateY(0) scale(1.2); }
+  70% { opacity: 1; transform: translateY(-14px) scale(1); }
+  100% { opacity: 0; transform: translateY(-24px) scale(1); }
+}
+
+@keyframes cb-herald-in {
+  from { opacity: 0; transform: translate(-50%, -50%) scale(0.7); }
+  to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
 @keyframes cb-banner-in {
@@ -916,36 +1282,8 @@ button.cb__tok:hover {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* écran étroit : jetons plus serrés, l'état reste lisible */
+/* téléphone en portrait : la plaque de l'ennemi visé reste courte, la scène garde la place */
 @media (max-width: 760px) {
-  .cb__tok {
-    grid-template-columns: 20px minmax(0, 1fr) auto;
-    gap: 2px 4px;
-    padding: 3px 5px;
-    font-size: 0.86rem;
-  }
-
-  .cb__tok-icon {
-    width: 20px;
-    height: 20px;
-  }
-
-  .cb__tok-state {
-    font-size: 0.74rem;
-  }
-
-  /* un ennemi : son nom sur toute la largeur ; « visé » se lit au cadre doré et à la cible */
-  .cb__tok--foe {
-    grid-template-areas:
-      'icon name name'
-      'icon hp hp';
-  }
-
-  .cb__tok--foe .cb__tok-state {
-    display: none;
-  }
-
-  /* la plaque de l'ennemi dit déjà tout dans ses jetons : on garde la place pour la scène */
   .cb.is-group .cb__plate--enemy .cb__aps,
   .cb.is-group .cb__plate--enemy .rpg-bar--mana,
   .cb.is-group .cb__me--foe {
@@ -960,6 +1298,82 @@ button.cb__tok:hover {
   .cb.cb .cb__phase {
     font-size: 0.86rem;
   }
+
+  .cb.cb .cb__herald {
+    font-size: 1.5rem;
+  }
+
+  .cb__order-item {
+    --coin: 30px;
+  }
+
+  .cb__order-item.is-play {
+    --coin: 40px;
+  }
+
+  .cb__order-name {
+    max-width: 58px;
+    font-size: 0.72rem;
+  }
+
+  .ps {
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  /* deux de front ; à trois et plus, un second rang derrière */
+  .ps__side {
+    --ps-plate: 52px;
+    --ps-max: 120px;
+    gap: 2px 4px;
+  }
+
+  .ps__side[data-count='1'] {
+    --ps-max: 150px;
+  }
+
+  .ps__side[data-count='3'],
+  .ps__side[data-count='4'] {
+    --ps-cols: 2;
+    --ps-rows: 2;
+  }
+
+  .ps__side[data-count='5'] {
+    --ps-cols: 3;
+    --ps-rows: 2;
+  }
+
+  /* à trois et plus les plaques sont étroites : la vie s'écrit sans son maximum (la barre le montre) */
+  .ps__side[data-count='3'] .ps__hp-max,
+  .ps__side[data-count='4'] .ps__hp-max,
+  .ps__side[data-count='5'] .ps__hp-max {
+    display: none;
+  }
+
+  .ps .ps__actor {
+    font-size: 0.74rem;
+  }
+
+  /* un ou deux par camp : le nom garde ses deux lignes ; au-delà il tient sur une seule, coupée */
+  .ps__side[data-count='1'],
+  .ps__side[data-count='2'] {
+    --ps-plate: 66px;
+  }
+
+  .ps__side[data-count='3'] .ps__name,
+  .ps__side[data-count='4'] .ps__name,
+  .ps__side[data-count='5'] .ps__name {
+    max-height: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ps__hp b {
+    font-size: 0.66rem;
+  }
+
+  .ps__pops b {
+    font-size: 1.25rem;
+  }
 }
 
 /* téléphone en paysage : la scène n'a qu'une demi-largeur et peu de hauteur — tout se resserre */
@@ -967,42 +1381,18 @@ button.cb__tok:hover {
   .cb.is-group .cb__plate--enemy .cb__aps,
   .cb.is-group .cb__plate--enemy .rpg-bar--mana,
   .cb.is-group .cb__me--foe,
-  .cb.is-group .cb__foes-hint,
-  .cb.is-group .cb__phase > span {
+  .cb.is-group .cb__phase > span,
+  .cb.is-group .cb__order-name {
     display: none;
   }
 
-  /* un jeton tient sur une ligne : icône, nom, barre de vie */
-  .cb.is-group .cb__tok {
-    grid-template-columns: 18px minmax(0, 1fr) minmax(58px, 34%);
-    grid-template-areas: 'icon name hp';
-    min-height: 34px;
-    padding: 2px 5px;
-    font-size: 0.82rem;
-  }
-
-  .cb.is-group .cb__tok-icon {
-    width: 18px;
-    height: 18px;
-  }
-
-  .cb.is-group .cb__tok-state {
-    display: none;
-  }
-
-  .cb.is-group .cb__allies,
-  .cb.is-group .cb__foes {
-    gap: 3px;
-    margin-top: 2px;
-  }
-
-  /* la pastille du tour et le minuteur sur la même ligne */
+  /* la pastille du tour, le minuteur et le ruban sur la même ligne */
   .cb.is-group .cb__turn {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: 4px 8px;
+    gap: 2px 8px;
   }
 
   .cb.cb.is-group .cb__phase {
@@ -1011,25 +1401,70 @@ button.cb__tok:hover {
     box-shadow: none;
   }
 
+  .cb.is-group .cb__order-item {
+    --coin: 24px;
+  }
+
+  .cb.is-group .cb__order-item.is-play {
+    --coin: 30px;
+  }
+
   .cb.cb.is-group .cb__banner {
     padding: 2px 8px;
     font-size: 0.9rem;
   }
 
-  .cb.is-group .cb__side {
-    padding-bottom: 18px;
+  .cb.cb.is-group .cb__herald {
+    font-size: 1.3rem;
   }
 
-  .cb.is-group .cb__tag {
-    font-size: 0.72rem;
+  /* un seul rang : la hauteur manque, pas la largeur */
+  .ps__side {
+    --ps-plate: 34px;
+    --ps-max: 92px;
+    gap: 2px 3px;
+  }
+
+  .ps .ps__actor {
+    font-size: 0.7rem;
+  }
+
+  .ps__side[data-count='3'] .ps__hp-max,
+  .ps__side[data-count='4'] .ps__hp-max,
+  .ps__side[data-count='5'] .ps__hp-max {
+    display: none;
+  }
+
+  .ps__name {
+    max-height: none;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .ps__state {
+    display: none;
+  }
+
+  .ps__hp {
+    height: 10px;
+  }
+
+  .ps__hp b {
+    font-size: 0.6rem;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cb__tok.is-hit,
-  .cb__tok.is-healed,
   .cb__clock.is-urgent,
-  .cb.cb .cb__banner {
+  .cb.cb .cb__banner,
+  .cb__order-item.is-play .cb__order-coin,
+  .ps__mark,
+  .ps__reticle,
+  .ps__actor.is-turn .ps__sprite-box::before,
+  .ps__actor.is-acting .ps__sprite-box,
+  .ps__actor.is-hit .ps__sprite-box,
+  .cb-herald-enter-active,
+  .cb-herald-leave-active {
     animation: none;
   }
 }
