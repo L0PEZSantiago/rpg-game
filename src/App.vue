@@ -2597,6 +2597,7 @@ const spectatorMap = computed(() => {
         dead: Boolean(player.dead),
         filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[Math.max(0, others.indexOf(id)) % ALLY_TINTS.length],
       })),
+    hazards: hazardsOf(state),
     lightRadius: run.value.metadata?.difficulty === 'hardcore' ? 1.9 : 3.1,
     torchLit: (ally.visionBoostSteps ?? 0) > 0,
   }
@@ -4047,8 +4048,16 @@ function announceTrap(trap) {
     playSfx('slam')
     return
   }
+  if (trap.type === 'boulder' && !trap.hpLost) {
+    // la dalle vient de céder : le rocher est en l'air, il reste une seconde pour sortir de sa course
+    setInfo('Rocher ! Il se décroche de la voûte : sors de sa course.')
+    showSpeechBubble('Un rocher\u202f!')
+    playSfx('rumble')
+    return
+  }
   setInfo(`${trap.label} ! −${trap.hpLost} PV`)
   if (trap.type === 'flame') playSfx('burn')
+  if (trap.type === 'boulder') playSfx('slam')
   playUiSound(UI_SOUND_BANK.hurt, 0.35)
   triggerDamageFlash()
 }
@@ -4071,6 +4080,10 @@ function handleWorldEvents(events) {
       // un jet de flammes s'est allumé sous quelqu'un : s'il s'agit de moi, je le sens passer
       if (event.pid === heroId.value) {
         announceTrap(event.trap)
+      }
+    } else if (event.type === 'boulderLanded' || event.type === 'boulderCrashed') {
+      if (here && !heroCombat.value) {
+        playSfx(event.type === 'boulderLanded' ? 'slam' : 'crash')
       }
     } else if (event.type === 'gateOpened') {
       if (here && !heroCombat.value) {
@@ -4285,6 +4298,15 @@ function buildMapCellSprite(cell) {
   return null
 }
 
+/** Ce qui bouge tout seul sur une carte, hors monstres : les rochers qui tombent ou roulent. */
+function hazardsOf(mapState) {
+  return (mapState?.traps ?? [])
+    .filter((trap) => trap.type === 'boulder' && trap.boulder)
+    .map((trap) => ({ kind: 'boulder', id: trap.id, x: trap.boulder.x, y: trap.boulder.y, dx: trap.dir.dx, dy: trap.dir.dy, falling: Boolean(trap.boulder.falling) }))
+}
+
+const caveHazards = computed(() => hazardsOf(activeMapState.value))
+
 /**
  * Les cases de la carte `map` telles que les voit le personnage `viewerId` : sa position, ce qu'il a
  * découvert. `interactive` : c'est la carte du héros de cet appareil, avec ses repères (cible choisie,
@@ -4365,7 +4387,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         trap,
         // jet de flammes : 'idle', 'warn' (il rougeoie) ou 'fire' ; dalle de herse ; mur de herse
         flame: trap?.type === 'flame' ? (trap.phase ?? 'idle') : null,
-        plate: trap?.type === 'gate',
+        plate: trap?.type === 'gate' || trap?.type === 'boulder',
         gate,
         blocked: rawTile === GATE_TILE,
         isExit,
@@ -4401,6 +4423,7 @@ const trapSoundKey = computed(() => {
   for (const trap of activeMapState.value?.traps ?? []) {
     if (trap.type === 'flame' && trap.phase === 'fire' && Math.abs(trap.x - x) + Math.abs(trap.y - y) <= 4) parts.push(`f:${trap.id}`)
     if (trap.type === 'gate' && trap.closed) parts.push(`g:${trap.id}`)
+    if (trap.type === 'boulder' && trap.boulder && !trap.boulder.falling) parts.push(`r:${trap.id}:${trap.boulder.x},${trap.boulder.y}`)
   }
   return `${hero.value.mapId}|${parts.join(',')}`
 })
@@ -4412,6 +4435,7 @@ watch(trapSoundKey, (key, before) => {
   const old = new Set(listBefore.split(','))
   const fresh = list.split(',').filter((part) => part && !old.has(part))
   if (fresh.some((part) => part.startsWith('f:'))) playSfx('flame')
+  if (fresh.some((part) => part.startsWith('r:'))) playSfx('roll')
   // le mur qu'on vient de faire tomber soi-même a déjà fait son bruit (announceTrap)
   if (fresh.some((part) => part.startsWith('g:')) && !infoMessage.value.startsWith('Herse')) playSfx('slam')
 })
@@ -7862,6 +7886,7 @@ onBeforeUnmount(() => {
             :player="cavePlayer"
             :enemies="caveEnemies"
             :allies="caveAllies"
+            :hazards="caveHazards"
             :light-radius="caveLightRadius"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
             :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"

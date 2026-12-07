@@ -82,6 +82,9 @@ const WANDERING_MERCHANT_SPAWN_CHANCE = 0.15
 const RANDOM_TRAP_SPAWN_CHANCE = 0.4
 const FLAME_TRAP_SPAWN_CHANCE = 0.55
 const GATE_TRAP_SPAWN_CHANCE = 0.5
+const BOULDER_TRAP_SPAWN_CHANCE = 0.45
+/** Le rocher tombe à cette distance de la dalle, en cases (l'une ou l'autre, au hasard). */
+const BOULDER_RUN_UPS = [3, 4]
 /** Une herse ne se pose que là où elle gêne : le détour pour revenir en arrière fait au moins ce nombre de pas. */
 const GATE_MIN_DETOUR = 6
 const GAMBLER_NPC_SPAWN_CHANCE = 0.35
@@ -899,7 +902,7 @@ function currentMapById(mapId) {
   return MAPS[mapId] ?? null
 }
 
-/** Une campagne à plusieurs personnages : ses cartes ont une deuxième partie (voir widenMapState). */
+/** Une campagne à plusieurs personnages : ses cartes ont plusieurs parties, une par joueur présent (voir growMapForParty). */
 export function isGroupCampaign(run) {
   return (run?.playerOrder?.length ?? 0) >= 2
 }
@@ -908,7 +911,7 @@ const WIDE_MAPS = new WeakMap()
 
 /**
  * La carte `mapId` telle qu'elle est dans cette campagne. C'est sa définition, sauf si elle a
- * reçu sa deuxième partie : `width` est alors sa largeur entière et `viewWidth` celle d'une
+ * reçu d'autres parties : `width` est alors sa largeur entière et `viewWidth` celle d'une
  * partie, c'est-à-dire ce que l'écran montre à la fois.
  */
 export function mapOf(run, mapId) {
@@ -1378,6 +1381,43 @@ function placeGateTrap(map, tiles, blockedSet, startCell) {
   return { id: uid('trap_gate'), type: 'gate', x: spot.plate.x, y: spot.plate.y, gate: spot.gate, triggered: false, closed: false }
 }
 
+/**
+ * Un rocher : dans un couloir droit, la dalle (`x`, `y`) et, trois ou quatre cases plus loin, l'endroit
+ * de la voûte d'où il se décroche (`from`). Il roule de là vers la dalle (`dir`) et continue tout
+ * droit tant qu'il y a du sol. Là où la carte a un couloir assez long, tout le trajet entre les deux
+ * est ce couloir : on ne l'évite pas d'un pas de côté, il faut courir jusqu'à en sortir. Sur une carte
+ * sans couloir, il est posé en terrain ouvert. Null si rien ne s'y prête.
+ */
+function placeBoulderTrap(map, tiles, blockedSet, startCell) {
+  const free = (x, y) => mapIsWalkable(map, x, y, tiles) && !blockedSet.has(toKey(x, y))
+  const inCorridor = []
+  const inTheOpen = []
+  for (let y = 0; y < tiles.length; y += 1) {
+    for (let x = 0; x < (tiles[y]?.length ?? 0); x += 1) {
+      if (!free(x, y) || manhattanDistance({ x, y }, startCell) < 4) continue
+      const axis = corridorAxis(map, tiles, x, y)
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        for (const runUp of BOULDER_RUN_UPS) {
+          // de la voûte à la dalle : du sol libre, d'un seul tenant
+          const lane = Array.from({ length: runUp }, (_, index) => ({ x: x + dx * (index + 1), y: y + dy * (index + 1) }))
+          if (!lane.every((cell) => free(cell.x, cell.y))) continue
+          const plate = lane.at(-1)
+          if (manhattanDistance(plate, startCell) < 3) continue
+          const walled = axis && (axis.dx !== 0) === (dx !== 0) && lane.every((cell) => corridorAxis(map, tiles, cell.x, cell.y))
+          ;(walled ? inCorridor : inTheOpen).push({ from: { x, y }, plate, dir: { dx, dy } })
+        }
+      }
+    }
+  }
+  // de préférence un couloir (on ne l'évite pas d'un pas de côté) ; à défaut, en terrain ouvert
+  const spots = inCorridor.length ? inCorridor : inTheOpen
+  if (!spots.length) return null
+  const spot = randomChoice(spots)
+  blockedSet.add(toKey(spot.from.x, spot.from.y))
+  blockedSet.add(toKey(spot.plate.x, spot.plate.y))
+  return { id: uid('trap_boulder'), type: 'boulder', x: spot.plate.x, y: spot.plate.y, from: spot.from, dir: spot.dir, triggered: false }
+}
+
 function defaultBackPortalForMap(mapId, map) {
   const index = MAP_ORDER.indexOf(mapId)
   if (index <= 0 || !map || mapId === TUTORIAL_MAP_ID) {
@@ -1636,6 +1676,11 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     if (gate) traps.push(gate)
   }
 
+  if (livingTraps && chance(BOULDER_TRAP_SPAWN_CHANCE)) {
+    const boulder = placeBoulderTrap(map, tiles, blocked, start)
+    if (boulder) traps.push(boulder)
+  }
+
   // Spawn aléatoire : PNJ Défi + Marchand itinérant (hors maps secrètes et hors tutoriel)
   if (!map.isSecret && !map.isSecretRoom && mapId !== TUTORIAL_MAP_ID) {
     if (chance(CHALLENGER_NPC_SPAWN_CHANCE)) {
@@ -1726,27 +1771,50 @@ function canWiden(mapId, map) {
   return Boolean(map) && MAP_ORDER.includes(mapId) && map.width === MAP_EXTENSION_WIDTH && map.height === MAP_EXTENSION_HEIGHT
 }
 
-/** Nombre de monstres de la deuxième partie : autant que dans la première, entre 2 et 6. */
+/** Nombre de monstres d'une partie ajoutée : autant que dans la première, entre 2 et 6. */
 function extensionEnemyCount(map) {
   return (map.enemies ?? []).length ? clamp(map.enemies.length, 2, 6) : 0
 }
 
+/** Nombre de parties d'une carte : une seule tant qu'elle n'a pas été agrandie. */
+function mapParts(state, map) {
+  return state?.width && map?.width ? Math.round(state.width / map.width) : 1
+}
+
 /**
- * Donne sa deuxième partie à une carte (campagnes à plusieurs) : même hauteur, un écran de plus
- * à droite, relié au premier par un ou deux passages percés dans le mur commun. Rien ne bouge
- * dans la première partie — positions, ennemis, coffres et cases connues restent valables — et
- * les passages ne donnent que sur ce qu'on rejoint déjà à pied depuis le départ : un mur fermé
- * par un levier ne se contourne pas par la deuxième partie.
+ * Nombre de parties qu'une carte de la progression doit avoir pour le groupe : une par joueur présent
+ * (`extra` : un joueur en train d'arriver, pas encore inscrit), deux au moins dès que la campagne
+ * compte plusieurs personnages, quatre au plus. En solo, une seule.
+ */
+function partsWanted(run, extra = 0) {
+  if (run.playerOrder.length + extra < 2) return 1
+  const present = playerList(run).filter((player) => !player.away).length + extra
+  return clamp(present, 2, MAX_PLAYERS)
+}
+
+/** Donne sa deuxième partie à une carte qui n'en a qu'une (la campagne devient une campagne à plusieurs). */
+function widenMapState(run, mapId) {
+  return run.world?.maps?.[mapId]?.width ? false : addMapPart(run, mapId)
+}
+
+/**
+ * Ajoute une partie à une carte (campagnes à plusieurs) : même hauteur, un écran de plus à droite de
+ * la dernière, relié à elle par un ou deux passages percés dans le mur commun. Rien ne bouge dans les
+ * parties existantes — positions, ennemis, coffres et cases connues restent valables — et les passages
+ * ne donnent que sur ce qu'on rejoint déjà à pied depuis le départ : un mur fermé par un levier ne se
+ * contourne pas par la partie voisine.
  * Rend true si la carte a été agrandie.
  */
-function widenMapState(run, mapId) {
+function addMapPart(run, mapId) {
   const map = currentMapById(mapId)
   const state = run.world?.maps?.[mapId]
-  if (!state || state.width || !canWiden(mapId, map) || state.tiles?.length !== map.height) {
+  if (!state || !canWiden(mapId, map) || state.tiles?.length !== map.height || mapParts(state, map) >= MAX_PLAYERS) {
     return false
   }
-  const base = map.width
-  const layout = transformTiles(randomChoice(MAP_EXTENSION_LAYOUTS), randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', base, map.height)
+  // `part` : largeur d'une partie ; `base` : largeur de la carte avant cet ajout
+  const part = map.width
+  const base = state.width ?? part
+  const layout = transformTiles(randomChoice(MAP_EXTENSION_LAYOUTS), randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', part, map.height)
   const grid = state.tiles.map((row, y) => [...String(row).padEnd(base, '#').slice(0, base), ...layout[y]])
 
   // Où percer : de part et d'autre du mur commun, jusqu'à la première case de sol.
@@ -1758,11 +1826,12 @@ function widenMapState(run, mapId) {
   }
   const candidates = []
   for (let y = 1; y < map.height - 1; y += 1) {
+    // à gauche, on reste dans la dernière partie ; à droite, dans la nouvelle
     let left = base - 1
-    while (left > 0 && grid[y][left] !== '.') left -= 1
+    while (left > base - part && grid[y][left] !== '.') left -= 1
     let right = base
-    while (right < base * 2 - 1 && grid[y][right] !== '.') right += 1
-    if (left <= 0 || right >= base * 2 - 1 || !reachable.has(toKey(left, y))) {
+    while (right < base + part - 1 && grid[y][right] !== '.') right += 1
+    if (left <= base - part || right >= base + part - 1 || !reachable.has(toKey(left, y))) {
       continue
     }
     // une case percée ne doit toucher aucune zone encore fermée de la première partie
@@ -1797,7 +1866,7 @@ function widenMapState(run, mapId) {
     }
   }
   state.tiles = grid.map((row) => row.join(''))
-  state.width = base * 2
+  state.width = base + part
 
   // Peuplement : rien sur les passages ni à leur débouché, pour ne pas tomber nez à nez en arrivant.
   const wide = mapOf(run, mapId)
@@ -1821,7 +1890,7 @@ function widenMapState(run, mapId) {
     ...placeRandomizedEntities(wide, state.tiles, spawns, pool, blocked, door, 4, (spawn, cell) => createEnemyInstance(spawn, cell, false)),
   )
 
-  // un coffre au fond, et de quoi récolter : la deuxième partie vaut le détour
+  // un coffre au fond, et de quoi récolter : chaque partie vaut le détour
   const biases = (map.chests ?? []).map((chest) => chest.rarityBias).filter(Boolean)
   state.chests.push(
     ...placeRandomizedEntities(wide, state.tiles, [{ id: uid('chest'), rarityBias: randomChoice(biases) ?? 'uncommon' }], pool, blocked, door, 8, (chest, cell) => ({
@@ -1842,6 +1911,94 @@ function widenMapState(run, mapId) {
     ...placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y })),
   )
   return true
+}
+
+/**
+ * Une partie vient de s'ajouter à la carte (`part`, son rang à partir de zéro) : les PNJ que personne
+ * n'a encore rencontrés ont chacun une chance sur le nombre de parties d'y déménager — sans cela ils
+ * resteraient tous dans la première, et les autres parties n'auraient que des monstres. Partie après
+ * partie, ils se retrouvent répartis au hasard entre toutes. Un PNJ déjà rencontré (salué, défié,
+ * énigme entamée) ne bouge pas : on sait où il est ; et celui qui reste garde sa case. Les arrivants
+ * sont posés sur du sol libre qu'on rejoint à pied depuis le départ, à l'écart des passages.
+ * Rend le nombre de PNJ déplacés.
+ */
+function scatterNpcs(run, mapId, part) {
+  const map = currentMapById(mapId)
+  const state = run.world?.maps?.[mapId]
+  const parts = mapParts(state, map)
+  if (!state || parts < 2 || part < 1 || part >= parts || !(state.npcs ?? []).length) {
+    return 0
+  }
+  const wide = mapOf(run, mapId)
+  const start = state.start ?? map.start
+  const reachable = walkingDistances(wide, state.tiles, [start])
+  const taken = new Set()
+  const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
+  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []), ...(state.npcs ?? []), ...(map.levers ?? [])]) {
+    hold(entity)
+  }
+  for (const trap of state.traps ?? []) {
+    hold(trap)
+    hold(trap.gate)
+    hold(trap.from)
+  }
+  for (const player of playerList(run)) {
+    if (player.mapId === mapId) hold(player.position)
+  }
+  markNoSpawnZones(wide, state.tiles, taken, state.noSpawnZones ?? [])
+  const free = []
+  for (const key of reachable.keys()) {
+    const [x, y] = key.split(',').map(Number)
+    const local = x % map.width
+    // à deux cases au moins des murs de côté : ni dans un passage, ni à son débouché
+    if (taken.has(key) || Math.floor(x / map.width) !== part || local < 2 || local > map.width - 3) continue
+    free.push({ x, y })
+  }
+  let moved = 0
+  for (const npc of state.npcs) {
+    const known = npc.fixed || npc.metBy?.length || npc.completedBy?.length || npc.hintGivenBy?.length
+    if (known || !chance(1 / (part + 1))) continue
+    const cells = free.filter((cell) => !taken.has(toKey(cell.x, cell.y)))
+    if (!cells.length) break
+    const cell = randomChoice(cells)
+    taken.add(toKey(cell.x, cell.y))
+    npc.x = cell.x
+    npc.y = cell.y
+    moved += 1
+  }
+  return moved
+}
+
+/**
+ * La carte grandit avec le groupe : une partie par joueur présent — deux à deux, trois à trois, quatre
+ * à quatre. La deuxième vient dès que la campagne compte plusieurs personnages ; la troisième et la
+ * quatrième s'ajoutent quand un joueur de plus est là, tant que le boss de la carte vit encore. Une
+ * carte ne rétrécit jamais : les parties restent si le groupe diminue ensuite. À chaque partie
+ * ajoutée, une part des PNJ que personne n'a encore rencontrés y déménage (voir scatterNpcs). `extra` : un joueur en train d'arriver, pas encore inscrit dans la campagne ;
+ * `fresh` : la carte vient d'être créée. Rend le nombre de parties ajoutées.
+ */
+export function growMapForParty(run, mapId, { extra = 0, fresh = false } = {}) {
+  const map = currentMapById(mapId)
+  const state = run.world?.maps?.[mapId]
+  if (!state || !canWiden(mapId, map)) {
+    return 0
+  }
+  // Une carte restée d'une seule partie dans une campagne à plusieurs n'a pas pu être agrandie, ou sa
+  // largeur enregistrée a été écartée au chargement (cases incohérentes) : on n'y touche plus. La
+  // deuxième partie ne vient qu'à la création (`fresh`) ou quand la campagne devient une campagne à
+  // plusieurs (voir addPlayer).
+  if (!state.width && !fresh) {
+    return 0
+  }
+  const wanted = partsWanted(run, extra)
+  let added = 0
+  while (mapParts(state, map) < wanted) {
+    if (mapParts(state, map) >= 2 && state.bossDefeated) break
+    if (!addMapPart(run, mapId)) break
+    added += 1
+    scatterNpcs(run, mapId, mapParts(state, map) - 1)
+  }
+  return added
 }
 
 function starterWeaponForClass(classId) {
@@ -2277,6 +2434,8 @@ function bringToMapOf(run, me, leader) {
   me.returnMapId = hidden ? (leader.returnMapId ?? null) : null
   me.hubReturnMapId = null
   me.phase = 'exploring'
+  // un joueur de plus sur cette carte : elle gagne sa partie avant qu'on l'y pose (il peut y commencer)
+  growMapForParty(run, mapId, { extra: run.players?.[me.id] === me ? 0 : 1 })
   me.position = me.dead ? freeCellNear(run, mapId, leader.position ?? mapState.start) : startCellFor(run, mapId, me)
   noteHiddenArrival(run, me, map)
   return true
@@ -2316,13 +2475,16 @@ export function addPlayer(run, { name, classId, device = null, join = null, shee
     // La campagne devient une campagne à plusieurs : ses cartes déjà visitées reçoivent leur
     // deuxième partie, et le nouveau venu peut y commencer, loin des autres.
     for (const visited of Object.keys(run.world.maps ?? {})) {
-      widenMapState(run, visited)
+      if (widenMapState(run, visited)) scatterNpcs(run, visited, 1)
     }
   }
   character.mapId = mapId
   character.mapIndex = 0
   const leader = join ? run.players[join] : null
   if (!leader || !bringToMapOf(run, character, leader)) {
+    // un joueur de plus : la carte où il commence gagne sa partie avant qu'on l'y pose
+    ensureMapState(run, mapId)
+    growMapForParty(run, mapId, { extra: 1 })
     character.position = startCellFor(run, mapId)
   }
   run.players[id] = character
@@ -2388,9 +2550,8 @@ function ensureMapState(run, mapId) {
     // un autel n'a de raison d'être que si quelqu'un peut encore y recevoir sa bénédiction
     const shrineWanted = Object.values(run.players ?? {}).some((player) => !player.lunarBlessingReceived)
     run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters, { shrineWanted })
-    if (isGroupCampaign(run)) {
-      widenMapState(run, mapId)
-    }
+    // à plusieurs, la carte naît avec une partie par joueur présent, PNJ répartis entre elles
+    growMapForParty(run, mapId, { fresh: true })
   }
   return run.world.maps[mapId]
 }
@@ -2588,10 +2749,11 @@ export function hydrateRun(rawSnapshot) {
     if (!map) continue
     const state = run.world.maps[mapId]
     state.tiles ??= [...map.tiles]
-    // Carte en deux parties : la largeur enregistrée ne vaut que si les cases la confirment.
+    // Carte en plusieurs parties (deux à quatre) : la largeur enregistrée ne vaut que si les cases la confirment.
     if (state.width != null) {
       const rows = Array.isArray(state.tiles) ? state.tiles : []
-      const sound = state.width === map.width * 2 && rows.length === map.height && rows.every((row) => typeof row === 'string' && row.length === state.width)
+      const parts = state.width / map.width
+      const sound = Number.isInteger(parts) && parts >= 2 && parts <= MAX_PLAYERS && rows.length === map.height && rows.every((row) => typeof row === 'string' && row.length === state.width)
       if (!sound) {
         delete state.width
       }
@@ -3430,6 +3592,49 @@ function raiseGate(run, mapId, mapState, trap) {
   }
 }
 
+/**
+ * `pid` marche sur la dalle d'un rocher : celui-ci se décroche de la voûte (`trap.boulder`, d'abord
+ * `falling`), puis l'horloge le fait rouler (voir tickTraps). Une seule fois.
+ */
+function dropBoulder(run, pid, trap) {
+  const me = playerOf(run, pid)
+  const def = TRAP_TYPES.boulder
+  trap.triggered = true
+  trap.boulder = { x: trap.from.x, y: trap.from.y, falling: true, hit: [] }
+  const mapClock = mapClockOf(run, me.mapId)
+  mapClock.boulders ??= {}
+  mapClock.boulders[trap.id] = clockOf(run).t + TRAP_TIMING.boulderFall
+  appendLog(run, pid, `${def.label} ! ${def.triggerText}`)
+  tellOthersHere(run, pid, `Un rocher se décroche de la voûte près de ${me.name} !`)
+  return { type: 'boulder', label: def.label, icon: def.icon, hpLost: 0, x: trap.from.x, y: trap.from.y }
+}
+
+/** Le rocher du piège `trap` passe sur `pid` : un quart de sa vie, jamais le dernier point ; une fois par rocher. */
+function boulderHit(run, pid, trap) {
+  const me = playerOf(run, pid)
+  const def = TRAP_TYPES.boulder
+  const before = me.hp
+  me.hp = Math.max(1, me.hp - Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent)))
+  const hpLost = before - me.hp
+  trap.boulder.hit.push(pid)
+  appendLog(run, pid, `${def.label} ! ${def.hitText} (−${hpLost} PV)`)
+  return { type: 'boulder', label: def.label, icon: def.icon, hpLost, x: trap.boulder.x, y: trap.boulder.y }
+}
+
+/** Le rocher qui roule sur la case (x, y), ou null (un rocher encore en l'air ne touche personne). */
+function rollingBoulderAt(mapState, x, y) {
+  return (mapState.traps ?? []).find((trap) => trap.boulder && !trap.boulder.falling && trap.boulder.x === x && trap.boulder.y === y) ?? null
+}
+
+/** Le rocher vient d'arriver sur une case : ceux qui s'y tiennent (hors combat) le prennent de plein fouet. */
+function boulderCrush(run, mapId, trap, events) {
+  for (const player of playersOnMap(run, mapId)) {
+    if (player.position.x !== trap.boulder.x || player.position.y !== trap.boulder.y) continue
+    if (combatOf(run, player.id) || trap.boulder.hit.includes(player.id)) continue
+    events.push({ type: 'trapHit', mapId, pid: player.id, trap: boulderHit(run, player.id, trap) })
+  }
+}
+
 /** Ce qui arrive à `pid` en posant le pied sur le piège `trap` (il venait de la case `from`), ou null. */
 function triggerTrap(run, pid, trap, from = null) {
   if (trap.type === 'flame') {
@@ -3437,6 +3642,9 @@ function triggerTrap(run, pid, trap, from = null) {
   }
   if (trap.type === 'gate') {
     return dropGate(run, pid, trap, from)
+  }
+  if (trap.type === 'boulder') {
+    return dropBoulder(run, pid, trap)
   }
   const me = playerOf(run, pid)
   trap.triggered = true
@@ -4518,8 +4726,19 @@ function persistBattleEnemy(run, pid) {
   enemy.currentMana = Math.max(0, Math.floor(battle.enemyMana))
 }
 
-/** À plusieurs, la part de l'expérience d'un monstre que reçoit chaque joueur présent au combat. */
+/** À plusieurs, la part de l'expérience d'un monstre que reçoit chaque joueur présent au combat (carte en deux parties au plus). */
 export const GROUP_XP_SHARE = 0.5
+
+/**
+ * La part de l'expérience d'un monstre de la carte `mapId` pour chacun : la moitié sur une carte en
+ * deux parties (deux fois plus de monstres qu'en solo), le tiers sur une carte en trois, le quart en
+ * quatre — on ne monte pas plus vite parce qu'on est plus nombreux. Les zones secrètes, d'une seule
+ * partie, restent à la moitié.
+ */
+export function groupXpShare(run, mapId) {
+  const parts = mapParts(run.world?.maps?.[mapId], currentMapById(mapId))
+  return parts > 2 ? 1 / parts : GROUP_XP_SHARE
+}
 
 /**
  * À plusieurs, un monstre vaincu rapporte à chaque participant la moitié de son expérience et une part
@@ -4538,9 +4757,9 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
   const template = enemyById(enemy.templateId)
   const name = template?.name ?? 'Ennemi'
   const difficulty = difficultyFor(run)
-  // à plusieurs, chacun reçoit la moitié de l'expérience du monstre : les cartes y ont deux fois plus de
-  // monstres, et l'on montait deux fois trop vite (niveau 5 ou 6 dès la première carte)
-  const xp = Math.max(1, Math.floor((template?.xpReward ?? 50) * difficulty.xpMultiplier * GROUP_XP_SHARE))
+  // à plusieurs, chacun reçoit une part de l'expérience du monstre : les cartes y ont deux, trois ou quatre
+  // fois plus de monstres, et l'on montait trop vite (niveau 5 ou 6 dès la première carte)
+  const xp = Math.max(1, Math.floor((template?.xpReward ?? 50) * difficulty.xpMultiplier * groupXpShare(run, playerOf(run, pid).mapId)))
   const bossMultiplier = enemy.isBoss ? BOSS_GOLD_MULTIPLIER : 1
   const gold = Math.max(1, Math.floor((template?.goldReward ?? 20) * difficulty.lootMultiplier * ENEMY_GOLD_REWARD_FACTOR * bossMultiplier))
   const members = participants.filter((id) => run.players[id])
@@ -4980,7 +5199,12 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
 
   const trap = trapAtPosition(run, nx, ny, map.id)
-  const trapEvent = trap ? triggerTrap(run, pid, trap, { x: px, y: py }) : null
+  let trapEvent = trap ? triggerTrap(run, pid, trap, { x: px, y: py }) : null
+  // se jeter sous un rocher qui roule, c'est le prendre aussi
+  const rock = rollingBoulderAt(mapState, nx, ny)
+  if (rock && !rock.boulder.hit.includes(pid)) {
+    trapEvent = boulderHit(run, pid, rock)
+  }
 
   const enemy = enemyAtPosition(run, nx, ny, map.id)
   if (enemy) {
@@ -7526,60 +7750,22 @@ function mapClockOf(run, mapId) {
     merchant: null,
     // murs de herse abattus : identifiant du piège → heure à laquelle il se relève
     gates: {},
+    // rochers en mouvement : identifiant du piège → heure de son prochain pas (ou de son arrivée au sol)
+    boulders: {},
   }
   return clock.maps[mapId]
 }
 
 /** Un joueur arrive sur cette carte : le marchand ambulant qui s'y trouve reste encore un moment. */
-/**
- * Équilibrage à plusieurs : la difficulté passe par le nombre de monstres, pas par leur force. À
- * deux, chaque carte a déjà une deuxième partie aussi peuplée que la première ; à trois et à
- * quatre joueurs présents, chaque partie d'une carte dont le boss vit encore reçoit un monstre de
- * plus par joueur au-delà de deux, loin des joueurs. Les monstres ajoutés restent si le groupe
- * rétrécit ensuite ; ceux qui sont tombés ne reviennent pas. Rend le nombre de monstres ajoutés.
+/*
+ * Équilibrage à plusieurs : la difficulté passe par le nombre de monstres, pas par leur force. Chaque
+ * joueur présent vaut une partie de carte, aussi peuplée que la première (voir growMapForParty) :
+ * deux parties à deux, trois à trois, quatre à quatre. Avant le 2026-12-07 la carte s'arrêtait à deux
+ * parties et recevait, à trois et quatre joueurs, un monstre de plus par partie (`partyExtras` dans
+ * les anciennes sauvegardes : ces monstres-là restent, on n'en ajoute plus).
  */
-export function reinforceMapForParty(run, mapId) {
-  if (!isGroupCampaign(run) || !MAP_ORDER.includes(mapId)) return 0
-  const state = run.world?.maps?.[mapId]
-  if (!state || state.bossDefeated) return 0
-  const present = playerList(run).filter((player) => !player.away).length
-  const wanted = Math.max(0, present - 2)
-  const done = state.partyExtras ?? 0
-  if (wanted <= done) return 0
-  const map = currentMapById(mapId)
-  const wide = mapOf(run, mapId)
-  const templates = (map.enemies ?? []).map((spawn) => spawn.templateId).filter(Boolean)
-  if (!templates.length) return 0
-  const blocked = new Set()
-  for (const entity of [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.npcs ?? []), ...(state.chests ?? []), ...(state.enemies ?? [])]) {
-    if (entity) blocked.add(toKey(entity.x, entity.y))
-  }
-  for (const player of playerList(run)) {
-    if (player.mapId !== mapId) continue
-    for (let dy = -3; dy <= 3; dy += 1) {
-      for (let dx = -3; dx <= 3; dx += 1) blocked.add(toKey(player.position.x + dx, player.position.y + dy))
-    }
-  }
-  const half = wide.viewWidth ?? map.width
-  const parts = wide.width > half ? [[0, half], [half, wide.width]] : [[0, wide.width]]
-  let added = 0
-  for (let extra = done; extra < wanted; extra += 1) {
-    for (const [from, to] of parts) {
-      const pool = walkablePool(wide, state.tiles, blocked).filter((cell) => cell.x >= from && cell.x < to)
-      const spawn = { id: uid('enemy'), templateId: randomChoice(templates) }
-      const [placed] = placeRandomizedEntities(wide, state.tiles, [spawn], pool, blocked, state.start ?? map.start, 3, (entry, cell) => createEnemyInstance(entry, cell, false))
-      if (placed) {
-        state.enemies.push(placed)
-        added += 1
-      }
-    }
-  }
-  state.partyExtras = wanted
-  return added
-}
-
 function noteArrival(run, mapId) {
-  reinforceMapForParty(run, mapId)
+  growMapForParty(run, mapId)
   if (isGroupCampaign(run)) {
     chooseRiddlesOnMap(run, mapId)
   }
@@ -7699,6 +7885,32 @@ function tickTraps(run, mapId, mapState, mapClock, now, events) {
         // il tremble avant de se relever : l'écran le montre
         trap.opening = true
       }
+    } else if (trap.type === 'boulder' && trap.boulder) {
+      mapClock.boulders ??= {}
+      // l'horloge repart de zéro après un chargement : un rocher surpris en route reprend sa course
+      const due = (mapClock.boulders[trap.id] ??= now + TRAP_TIMING.boulderStep)
+      if (now < due) continue
+      const rock = trap.boulder
+      mapClock.boulders[trap.id] = now + TRAP_TIMING.boulderStep
+      if (rock.falling) {
+        // il touche le sol, puis se met à rouler
+        rock.falling = false
+        events.push({ type: 'boulderLanded', mapId, trapId: trap.id, x: rock.x, y: rock.y })
+        boulderCrush(run, mapId, trap, events)
+        continue
+      }
+      const nx = rock.x + trap.dir.dx
+      const ny = rock.y + trap.dir.dy
+      if (!mapIsWalkable(mapOf(run, mapId), nx, ny, mapState.tiles)) {
+        // une paroi (ou un mur de herse) : il s'y fracasse, c'est fini
+        delete trap.boulder
+        delete mapClock.boulders[trap.id]
+        events.push({ type: 'boulderCrashed', mapId, trapId: trap.id, x: rock.x, y: rock.y })
+        continue
+      }
+      rock.x = nx
+      rock.y = ny
+      boulderCrush(run, mapId, trap, events)
     }
   }
 }
@@ -7767,6 +7979,8 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'merchantLeft', mapId, npcId, npcName }              un marchand ambulant est reparti
  *   { type: 'trapHit', mapId, pid, trap: { type, label, hpLost, x, y } }   un jet de flammes a brûlé un joueur
  *   { type: 'gateOpened', mapId, trapId, x, y }                  le mur d'une herse s'est relevé
+ *   { type: 'boulderLanded', mapId, trapId, x, y }               un rocher a touché le sol : il va rouler
+ *   { type: 'boulderCrashed', mapId, trapId, x, y }              un rocher s'est fracassé contre une paroi
  * Seules les cartes où se trouve au moins un personnage présent sont simulées.
  */
 export function tickWorld(run, elapsedMs) {

@@ -27,6 +27,8 @@ const props = defineProps({
   enemies: { type: Array, default: () => [] },
   /** Les autres joueurs sur cette carte : [{ id, name, x, y, walking, fighting, filter }]. */
   allies: { type: Array, default: () => [] },
+  /** Ce qui bouge tout seul sur la carte, hors monstres : [{ kind: 'boulder', id, x, y, dx, dy, falling }]. */
+  hazards: { type: Array, default: () => [] },
   /** Rayon du halo de la torche, en cases. */
   lightRadius: { type: Number, default: 2.8 },
   torchLit: { type: Boolean, default: false },
@@ -87,6 +89,10 @@ const viewAllies = computed(() => {
   return props.allies.filter((ally) => ally.x > from - 1 && ally.x < from + span.value).map((ally) => ({ ...ally, x: ally.x - from }))
 })
 
+/** Les rochers gardent tous leur place dans la liste (même hors de la partie montrée) : le moteur de rendu
+    sait ainsi qu'un rocher sorti de l'écran roule encore, et ne le fait pas voler en éclats au bord. */
+const viewHazards = computed(() => (origin.value ? props.hazards.map((hazard) => ({ ...hazard, x: hazard.x - origin.value })) : props.hazards))
+
 function fit() {
   const root = rootRef.value
   if (!root || !renderer) return
@@ -104,6 +110,7 @@ function loop(now) {
       player: viewPlayer.value,
       enemies: viewEnemies.value,
       allies: viewAllies.value,
+      hazards: viewHazards.value,
       lightRadius: props.lightRadius,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),

@@ -61,6 +61,9 @@ const FLAME_FALL_MS = 220
 const GATE_DROP_MS = 170
 const GATE_RISE_MS = 460
 const SHAKE_MS = 300
+/** Le rocher : durée de sa chute, et d'un pas de sa course (les mêmes que dans le moteur). */
+const BOULDER_FALL_MS = 650
+const BOULDER_STEP_MS = 280
 
 /** Silhouette d'un jet de flammes : hauteur de chacune de ses huit colonnes, en pixels d'art. */
 const FLAME_PROFILE = [6, 10, 14, 17, 17, 14, 10, 6]
@@ -109,6 +112,8 @@ export function createCaveRenderer(canvas) {
   const puffs = []
   /** Secousse de l'écran quand un mur s'abat : { start, power }. */
   let shake = null
+  /** Les rochers en mouvement, tels qu'on les dessine : identifiant → position affichée, chute, chemin roulé. */
+  const rocks = new Map()
   const stats = { frameMs: 0, frames: 0 }
 
   let hover = null
@@ -686,23 +691,13 @@ export function createCaveRenderer(canvas) {
         }
       }
       if (cell.plate) {
-        // une dalle à peine plus claire que le sol, sertie d'un clou de bronze : on la voit si on regarde
-        art(x, y, 3, 5, 10, 9, 'rgba(13, 9, 6, 0.6)')
-        art(x, y, 4, 6, 8, 7, 'rgba(150, 138, 120, 0.5)')
-        art(x, y, 4, 6, 8, 1, 'rgba(226, 210, 176, 0.5)')
-        art(x, y, 4, 6, 1, 7, 'rgba(226, 210, 176, 0.35)')
-        art(x, y, 4, 12, 8, 1, 'rgba(0, 0, 0, 0.42)')
-        art(x, y, 11, 6, 1, 7, 'rgba(0, 0, 0, 0.3)')
-        art(x, y, 7, 9, 2, 2, 'rgba(196, 146, 54, 0.85)')
-      }
-      if (cell.gate === 'armed') {
-        // là où le mur tombera : une rainure au sol, et ses dents de fer qui dépassent du plafond
-        art(x, y, 1, 14, 14, 1, 'rgba(8, 5, 3, 0.55)')
-        for (let tooth = 0; tooth < 5; tooth += 1) {
-          art(x, y, 1 + tooth * 3, 0, 2, 2, '#2a221c')
-          art(x, y, 1 + tooth * 3, 2, 1, 1, '#2a221c')
-          art(x, y, 1 + tooth * 3, 0, 2, 1, '#5a4c40')
-        }
+        // la dalle d'un piège (herse, rocher) : presque rien — un joint à peine plus sombre que le sol,
+        // qu'on ne remarque qu'en le cherchant. Rien ne signale la case où le mur tombera.
+        const seam = 'rgba(0, 0, 0, 0.12)'
+        art(x, y, 4, 6, 8, 1, seam)
+        art(x, y, 4, 12, 8, 1, seam)
+        art(x, y, 4, 7, 1, 5, seam)
+        art(x, y, 11, 7, 1, 5, seam)
       }
     }
   }
@@ -764,6 +759,124 @@ export function createCaveRenderer(canvas) {
       }
       ctx.globalAlpha = 1
     }
+  }
+
+  /**
+   * Les rochers : où en est chacun. Le moteur le déplace d'une case à la fois ; ici il glisse d'une
+   * case à l'autre, soulève la poussière, secoue l'écran en touchant le sol, et vole en éclats quand
+   * il disparaît de la scène (il s'est fracassé contre une paroi).
+   */
+  function syncRocks(scene, now) {
+    const seen = new Set()
+    const calm = scene.reducedMotion
+    for (const hazard of scene.hazards ?? []) {
+      if (hazard.kind !== 'boulder') continue
+      seen.add(hazard.id)
+      let rock = rocks.get(hazard.id)
+      if (!rock) {
+        rock = { x: hazard.x, y: hazard.y, fromX: hazard.x, fromY: hazard.y, toX: hazard.x, toY: hazard.y, start: now, falling: Boolean(hazard.falling), since: hazard.falling ? now : -1e9, dx: hazard.dx, dy: hazard.dy, rolled: 0 }
+        rocks.set(hazard.id, rock)
+      }
+      if (rock.falling && !hazard.falling) {
+        rock.falling = false
+        if (!calm) {
+          shake = { start: now, power: tile * 0.09 }
+          for (let n = 0; n < 18; n += 1) {
+            const angle = (n / 18) * Math.PI * 2
+            puff(rock.x + 0.5 + Math.cos(angle) * 0.3, rock.y + 0.85, { vx: Math.cos(angle) * (0.8 + Math.random()), vy: -0.2 - Math.random() * 0.7, span: 0.5 + Math.random() * 0.4, color: [196, 184, 160], size: Math.random() < 0.3 ? 2 : 1 })
+          }
+        }
+      }
+      if (hazard.x !== rock.toX || hazard.y !== rock.toY) {
+        Object.assign(rock, { fromX: rock.x, fromY: rock.y, toX: hazard.x, toY: hazard.y, start: now })
+      }
+      const t = calm ? 1 : clamp01((now - rock.start) / BOULDER_STEP_MS)
+      const beforeX = rock.x
+      const beforeY = rock.y
+      rock.x = rock.fromX + (rock.toX - rock.fromX) * t
+      rock.y = rock.fromY + (rock.toY - rock.fromY) * t
+      const moved = Math.abs(rock.x - beforeX) + Math.abs(rock.y - beforeY)
+      rock.rolled += moved
+      if (moved > 0 && !calm && Math.random() < 0.55) {
+        // la poussière dans son sillage
+        puff(rock.x + 0.5 - rock.dx * 0.45 + (Math.random() - 0.5) * 0.4, rock.y + 0.82 - rock.dy * 0.3, { vx: -rock.dx * 0.5, vy: -0.25 - Math.random() * 0.4, span: 0.4 + Math.random() * 0.3, color: [176, 164, 144] })
+      }
+    }
+    for (const [id, rock] of rocks) {
+      if (seen.has(id)) continue
+      rocks.delete(id)
+      if (calm || rock.x < -1 || rock.x > cols || rock.y < -1 || rock.y > rows) continue
+      // fracassé contre la paroi : éclats de pierre et poussière
+      shake = { start: now, power: tile * 0.08 }
+      const cx = rock.x + 0.5 + rock.dx * 0.35
+      const cy = rock.y + 0.5 + rock.dy * 0.35
+      for (let n = 0; n < 26; n += 1) {
+        const angle = Math.random() * Math.PI * 2
+        const speed = 0.8 + Math.random() * 2.4
+        const chip = n % 3 === 0
+        puff(cx, cy, {
+          vx: Math.cos(angle) * speed - rock.dx * 0.8,
+          vy: Math.sin(angle) * speed - 0.9,
+          span: 0.45 + Math.random() * 0.5,
+          color: chip ? [110, 102, 92] : [198, 186, 162],
+          size: chip ? 2 : 1,
+          gravity: chip ? 4.5 : 0.6,
+        })
+      }
+    }
+  }
+
+  /** Un rocher : un disque de pierre éclairé d'en haut à gauche, dont le grain défile quand il roule. */
+  function drawBoulders(scene, now, alpha) {
+    if (!rocks.size) return
+    const u = tile / ART
+    const dot = Math.max(1, Math.ceil(u))
+    for (const rock of rocks.values()) {
+      const cellX = Math.round(rock.x)
+      const cellY = Math.round(rock.y)
+      if (cellX < 0 || cellY < 0 || cellX >= cols || cellY >= rows || !scene.cells[cellY * cols + cellX]?.discovered) continue
+      let lift = 0
+      let near = 1
+      if (rock.falling) {
+        // il tombe de plus en plus vite ; son ombre grandit sur le sol
+        const t = scene.reducedMotion ? 1 : clamp01((now - rock.since) / BOULDER_FALL_MS)
+        lift = (1 - t * t) * tile * 2.4
+        near = 0.3 + 0.7 * t
+      }
+      const cx = (rock.x + 0.5) * tile
+      const cy = (rock.y + 0.5) * tile
+      ctx.globalAlpha = alpha * 0.5 * near
+      ctx.fillStyle = '#000'
+      ctx.beginPath()
+      ctx.ellipse(cx, cy + tile * 0.36, tile * 0.42 * near, tile * 0.13 * near, 0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.globalAlpha = alpha
+      const left = cx - 7 * u
+      const top = cy - 7 * u - tile * 0.08 - lift
+      const scroll = rock.rolled * 9
+      for (let j = 0; j < 14; j += 1) {
+        for (let i = 0; i < 14; i += 1) {
+          const dx = i - 6.5
+          const dy = j - 6.5
+          const far = dx * dx + dy * dy
+          if (far > 49.5) continue
+          let color = '#1d1814'
+          if (far <= 38) {
+            // le grain de la pierre avance avec elle : c'est ce qui la fait rouler à l'œil
+            const gi = ((Math.floor(i - rock.dx * scroll) % 14) + 14) % 14
+            const gj = ((Math.floor(j - rock.dy * scroll) % 14) + 14) % 14
+            const grain = hash2(gi, gj, 77)
+            const lit = (-dx - dy) / 13
+            if (grain > 0.87) color = '#3a342d'
+            else if (grain < 0.08) color = '#b9ae9c'
+            else color = lit > 0.3 ? '#a2988a' : lit > -0.25 ? '#7d7469' : '#554d44'
+          }
+          ctx.fillStyle = color
+          ctx.fillRect(Math.round(left + i * u), Math.round(top + j * u), dot, dot)
+        }
+      }
+    }
+    ctx.globalAlpha = 1
   }
 
   /** Le feu lui-même, par-dessus la pénombre : il éclaire, il ne se laisse pas assombrir. */
@@ -870,6 +983,8 @@ export function createCaveRenderer(canvas) {
     actorSprites(sprites, scene, now, withHero)
     drawSprites(sprites, 1, true)
     drawGates(scene, now, 1)
+    syncRocks(scene, now)
+    drawBoulders(scene, now, 1)
 
     drawLight(scene, now)
 
@@ -877,6 +992,7 @@ export function createCaveRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over'
     drawSprites(sprites, 0.42, false)
     drawGates(scene, now, 0.5)
+    drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
     drawMarkers(scene, now)
     drawAllyNames(scene)
@@ -900,6 +1016,7 @@ export function createCaveRenderer(canvas) {
     if (view.mapId !== scene.mapId || moved) {
       // d'autres cases : les pièges qu'on y voit n'ont pas de transition en cours
       trapFx.clear()
+      rocks.clear()
       puffs.length = 0
       shake = null
     }

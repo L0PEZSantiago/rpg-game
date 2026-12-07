@@ -7,7 +7,10 @@
 //          rougeoie juste avant. On passe entre deux jets. Elle ne s'épuise jamais.
 //   gate   herse : une dalle dans un couloir ; quand on marche dessus en venant de l'entrée, un mur
 //          de pierre s'abat sur la case qu'on vient de quitter. Il faut avancer (ou faire le tour) :
-//          il ne se relève qu'au bout d'un moment. Une seule fois.
+//          il ne se relève qu'au bout d'un moment. Une seule fois. Rien ne la signale, ou presque.
+//   boulder rocher : une dalle dans un couloir ; quand on marche dessus, un rocher se décroche de la
+//          voûte quelques cases plus loin, puis roule droit vers la dalle et au-delà, jusqu'à se
+//          fracasser contre une paroi. Il blesse ceux qu'il rattrape : il faut sortir de sa course.
 
 export const TRAP_TYPES = {
   spike: {
@@ -31,6 +34,14 @@ export const TRAP_TYPES = {
     icon: '/assets/Icons/trap_spike.svg',
     triggerText: 'Un mur de pierre s’abat derrière toi : impossible de reculer !',
   },
+  boulder: {
+    id: 'boulder',
+    label: 'Rocher',
+    icon: '/assets/Icons/trap_spike.svg',
+    damagePercent: 0.25,
+    triggerText: 'Un rocher se décroche de la voûte et roule droit sur toi : sors de sa course !',
+    hitText: 'Le rocher te passe dessus !',
+  },
 }
 
 /** La case d'un mur de herse abattu, dans les cases d'une carte : ni sol, ni mur du décor. */
@@ -44,6 +55,9 @@ export const TRAP_TIMING = Object.freeze({
   flameWarn: 700,
   /** Les bouches d'une même rangée s'allument l'une après l'autre, à cet écart. */
   flameStagger: 500,
+  /** Un rocher met `boulderFall` à toucher le sol, puis avance d'une case tous les `boulderStep` (le héros court à 190). */
+  boulderFall: 650,
+  boulderStep: 280,
   /** Un mur de herse reste abattu ce temps ; il tremble pendant les dernières `gateWarning`. */
   gateClosed: 20000,
   gateWarning: 3000,

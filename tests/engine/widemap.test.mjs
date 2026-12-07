@@ -1,6 +1,8 @@
 /**
- * Cartes en deux parties : dans une campagne à plusieurs, chaque carte de la progression reçoit
- * une deuxième partie à sa droite, reliée par des passages dans le mur commun. En solo, rien ne change.
+ * Cartes en plusieurs parties : dans une campagne à plusieurs, chaque carte de la progression a une
+ * partie par joueur présent (deux, trois, quatre), chacune à droite de la précédente et reliée à elle
+ * par des passages dans le mur commun. Les PNJ que personne n'a encore rencontrés sont répartis au
+ * hasard entre les parties. En solo, rien ne change.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -140,9 +142,19 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         }
 
         // ce qui existait n'a pas bougé
-        for (const field of ['start', 'exit', 'secretPortal', 'backPortal', 'campPortal', 'npcs', 'traps', 'layoutVariant']) {
+        for (const field of ['start', 'exit', 'secretPortal', 'backPortal', 'campPortal', 'traps', 'layoutVariant']) {
           assert.deepEqual(saved(state[field]), before[field], `${label} : ${field}`)
         }
+        // les PNJ sont les mêmes ; ceux que personne n'a rencontrés ont pu changer de place (voir plus bas)
+        const strip = (npc) => ({ ...npc, x: 0, y: 0 })
+        assert.deepEqual(saved(state.npcs).map(strip), before.npcs.map(strip), `${label} : mêmes PNJ`)
+        // celui qui reste garde sa case ; celui qui déménage va dans la nouvelle partie, sur du sol qu'on rejoint à pied
+        const walkable = reachableFrom(state.tiles, state.start)
+        state.npcs.forEach((npc, index) => {
+          const was = before.npcs[index]
+          if (npc.x === was.x && npc.y === was.y) return
+          assert.ok(npc.x >= VIEW && walkable.has(key(npc.x, npc.y)), `${label} : ${npc.name} a déménagé dans la deuxième partie, sur du sol accessible`)
+        })
         // les cases déjà découvertes le restent (l'arrivée du nouveau venu en découvre d'autres autour de lui)
         for (const cell of before.discovered) assert.ok(state.discovered.includes(cell), `${label} : case ${cell} toujours découverte`)
         assert.deepEqual(saved(state.enemies.slice(0, before.enemies.length)), before.enemies, `${label} : ennemis de la première partie`)
@@ -200,37 +212,194 @@ test('les six tracés de deuxième partie sont utilisés, retournements compris'
   }
 })
 
-test('une carte ne s’agrandit qu’une fois, et seulement les cartes de la progression', () => {
+/** Les passages entre la partie `index` et la suivante : les lignes où leur mur commun est ouvert des deux côtés. */
+const gatesAfter = (state, index) => state.tiles.map((row, y) => (row[VIEW * (index + 1) - 1] === '.' && row[VIEW * (index + 1)] === '.' ? y : -1)).filter((y) => y >= 0)
+const partOf = (entity) => Math.floor(entity.x / VIEW)
+
+test('une partie par joueur présent : trois à trois, quatre à quatre, chacune reliée à la précédente', () => {
+  const { engine, data } = game
+  for (const mapId of [data.MAP_ORDER[0], data.MAP_ORDER[1], data.MAP_ORDER[4], data.MAP_ORDER[9]]) {
+    for (const seed of [1, 2, 3, 4]) {
+      seeded(seed, () => {
+        const run = soloOn(mapId)
+        const label = `${mapId}, graine ${seed}`
+        const names = [['Bo', 'mage'], ['Cy', 'archer'], ['Di', 'druid']]
+        names.forEach(([name, classId], index) => {
+          const before = saved(run.world.maps[mapId])
+          // chacun rejoint Ana, là où elle est
+          engine.addPlayer(run, { name, classId, join: 'p1' })
+          const state = run.world.maps[mapId]
+          const parts = index + 2
+          assert.equal(state.width, VIEW * parts, `${label} : ${parts} parties à ${parts} joueurs`)
+          assert.ok(state.tiles.every((row) => typeof row === 'string' && row.length === VIEW * parts), `${label} : lignes de même largeur`)
+          const map = engine.mapOf(run, mapId)
+          assert.deepEqual([map.width, map.viewWidth, map.height], [VIEW * parts, VIEW, ROWS])
+          assert.ok(/^#+$/.test(state.tiles[0]) && /^#+$/.test(state.tiles[ROWS - 1]) && state.tiles.every((row) => row.at(-1) === '#'), `${label} : murs extérieurs`)
+          // ce qui existait n'a pas bougé : seules des cases du mur commun ont été percées
+          const gates = gatesAfter(state, parts - 2)
+          assert.ok(gates.length >= 1 && gates.length <= 2, `${label} : ${gates.length} passage(s) vers la partie ${parts}`)
+          for (let y = 0; y < ROWS; y += 1) {
+            for (let x = 0; x < before.tiles[y].length; x += 1) {
+              if (state.tiles[y][x] === before.tiles[y][x]) continue
+              assert.equal(state.tiles[y][x], '.', `${label} : case ${x},${y} percée`)
+              assert.ok(gates.includes(y) && x >= VIEW * (parts - 2), `${label} : on ne perce que le dernier mur commun, sur une ligne de passage`)
+            }
+          }
+          // tout le sol de la nouvelle partie se rejoint à pied depuis le départ
+          const reach = reachableFrom(state.tiles, state.start)
+          let floor = 0
+          for (let y = 0; y < ROWS; y += 1) {
+            for (let x = VIEW * (parts - 1); x < VIEW * parts; x += 1) {
+              if (state.tiles[y][x] !== '.') continue
+              floor += 1
+              assert.ok(reach.has(key(x, y)), `${label} : case ${x},${y} de la partie ${parts} accessible`)
+            }
+          }
+          assert.ok(floor >= 90, `${label} : ${floor} cases de sol dans la partie ${parts}`)
+          // elle est peuplée comme les autres : ses monstres, un coffre, de quoi récolter
+          const fresh = (list, old) => list.slice(old.length)
+          const enemies = fresh(state.enemies, before.enemies)
+          const wanted = data.MAPS[mapId].enemies.length ? Math.min(6, Math.max(2, data.MAPS[mapId].enemies.length)) : 0
+          assert.equal(enemies.length, wanted, `${label} : monstres de la partie ${parts}`)
+          assert.ok(enemies.every((enemy) => partOf(enemy) === parts - 1 && enemy.alive && !enemy.isBoss && state.tiles[enemy.y][enemy.x] === '.'))
+          const chests = fresh(state.chests, before.chests)
+          assert.deepEqual(chests.map(partOf), [parts - 1], `${label} : un coffre dans la partie ${parts}`)
+          assert.ok(fresh(state.resources, before.resources).every((entry) => partOf(entry) === parts - 1))
+          assert.deepEqual(saved(state.enemies.slice(0, before.enemies.length)), before.enemies, `${label} : les monstres déjà là n’ont pas bougé`)
+          for (const cell of before.discovered) assert.ok(state.discovered.includes(cell))
+          const taken = [...state.enemies.filter((enemy) => enemy.alive), ...state.chests, ...state.resources, ...state.npcs].map((entity) => key(entity.x, entity.y))
+          assert.equal(new Set(taken).size, taken.length, `${label} : une seule chose par case`)
+          state.npcs.forEach((npc, at) => {
+            const was = before.npcs[at]
+            if (npc.x === was.x && npc.y === was.y) return
+            assert.ok(partOf(npc) === parts - 1 && reach.has(key(npc.x, npc.y)), `${label} : ${npc.name} a déménagé dans la partie ${parts}, sur du sol accessible`)
+          })
+          // le nouveau venu est posé sur la carte agrandie, loin des autres
+          const newcomer = run.players[run.playerOrder.at(-1)]
+          assert.ok(reach.has(key(newcomer.position.x, newcomer.position.y)), `${label} : le nouveau venu est sur du sol`)
+          assert.deepEqual(campaignProblems(engine, run), [], label)
+        })
+        // l'expérience suit : la moitié à deux parties, le tiers à trois, le quart à quatre
+        assert.equal(engine.groupXpShare(run, mapId), 1 / 4)
+      })
+    }
+  }
+})
+
+test('les parties suivent le nombre de joueurs présents ; une carte ne rétrécit pas, et ne grandit plus une fois son boss tombé', () => {
   const { engine, data } = game
   seeded(8, () => {
     const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
-    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
     const first = data.MAP_ORDER[0]
-    const once = saved(run.world.maps[first])
+    const width = (mapId = first) => run.world.maps[mapId].width
+    assert.equal(width(), undefined, 'seule : une partie')
+    assert.equal(engine.groupXpShare(run, first), 0.5)
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    assert.equal(width(), VIEW * 2, 'à deux : deux parties')
+    assert.equal(engine.groupXpShare(run, first), 0.5)
+    assert.equal(engine.growMapForParty(run, first), 0, 'rien de plus tant qu’on est deux')
+    // un absent ne compte pas : Bo parti, Cy arrive, ils ne sont que deux présents
+    engine.setPlayerPresence(run, 'p2', false)
     engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
-    engine.addPlayer(run, { name: 'Di', classId: 'druid' })
-    assert.deepEqual(saved(run.world.maps[first].tiles), once.tiles, 'les cases ne changent plus')
-    // la carte ne s'agrandit pas deux fois ; à quatre, chaque partie reçoit deux monstres de plus (équilibrage à plusieurs)
-    assert.equal(run.world.maps[first].partyExtras, 2)
-    assert.equal(run.world.maps[first].enemies.length, once.enemies.length + 2 * 2, 'deux monstres de plus par partie, pas une deuxième partie')
-    assert.equal(run.world.maps[first].chests.length, once.chests.length)
-
-    // une carte où l'on arrive ensuite est agrandie dès sa création
+    assert.equal(width(), VIEW * 2, 'deux présents : toujours deux parties')
+    // Bo revient : ils sont trois
+    const monsters = run.world.maps[first].enemies.length
+    engine.setPlayerPresence(run, 'p2', true)
+    assert.equal(width(), VIEW * 3, 'à trois : une troisième partie')
+    assert.ok(run.world.maps[first].enemies.length > monsters, 'avec ses monstres')
+    assert.equal(engine.groupXpShare(run, first), 1 / 3)
+    // partir ne retire rien, revenir n'ajoute rien
+    const tiles = saved(run.world.maps[first].tiles)
+    engine.setPlayerPresence(run, 'p3', false)
+    assert.equal(width(), VIEW * 3, 'une carte ne rétrécit pas')
+    engine.setPlayerPresence(run, 'p3', true)
+    assert.deepEqual(saved(run.world.maps[first].tiles), tiles, 'ni ne se refait')
+    // une carte où l'on arrive ensuite naît avec ses trois parties
     engine.navigateToMap(run, 'p2', data.MAP_ORDER[3])
-    assert.equal(run.world.maps[data.MAP_ORDER[3]].width, VIEW * 2)
+    assert.equal(width(data.MAP_ORDER[3]), VIEW * 3)
     assert.equal(engine.currentMap(run, 'p2').viewWidth, VIEW)
     assert.equal(engine.currentMap(run, 'p1').id, first)
+    // le boss de la première carte tombe : un quatrième joueur n'y ajoute plus rien, mais ailleurs si
+    run.world.maps[first].bossDefeated = true
+    engine.addPlayer(run, { name: 'Di', classId: 'druid' })
+    assert.equal(width(), VIEW * 3, 'boss tombé : la carte ne grandit plus')
+    engine.navigateToMap(run, 'p4', data.MAP_ORDER[3])
+    assert.equal(width(data.MAP_ORDER[3]), VIEW * 4, 'à quatre sur une carte dont le boss vit : quatre parties')
+    assert.equal(engine.groupXpShare(run, data.MAP_ORDER[3]), 1 / 4)
+    engine.navigateToMap(run, 'p4', data.MAP_ORDER[5])
+    assert.equal(width(data.MAP_ORDER[5]), VIEW * 4, 'et une carte neuve en a quatre d’emblée')
 
-    // les zones secrètes gardent leur taille
+    // les zones secrètes gardent leur taille, et l'expérience y reste à la moitié
     const secret = engine.generateProceduralSecretDungeon(run, 'p1')
     engine.navigateToMap(run, 'p1', secret)
-    assert.equal(run.world.maps[secret].width, undefined, 'un donjon secret n’a pas de deuxième partie')
+    assert.equal(run.world.maps[secret].width, undefined, 'un donjon secret n’a qu’une partie')
+    assert.equal(engine.groupXpShare(run, secret), 0.5)
     const room = engine.generateProceduralSecretRoom(run, 'p3')
     engine.navigateToMap(run, 'p3', room)
     assert.equal(run.world.maps[room].width, undefined, 'une salle secrète non plus')
     assert.equal(engine.currentMap(run, 'p3').viewWidth, undefined)
     assert.deepEqual(campaignProblems(engine, run), [])
   })
+  // en solo, jamais
+  seeded(81, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    assert.equal(engine.growMapForParty(run, data.MAP_ORDER[0]), 0)
+    assert.equal(run.world.maps[data.MAP_ORDER[0]].width, undefined)
+  })
+})
+
+test('les PNJ que personne n’a rencontrés sont répartis au hasard entre les parties ; les autres ne bougent pas', () => {
+  const { engine, data } = game
+  const perPart = [0, 0, 0]
+  let placed = 0
+  const mapId = data.MAP_ORDER[1]
+  for (let seed = 1; seed <= 40; seed += 1) {
+    seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+      engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+      engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+      // une carte neuve, créée pour trois joueurs
+      engine.navigateToMap(run, 'p1', mapId)
+      const state = run.world.maps[mapId]
+      assert.equal(state.width, VIEW * 3)
+      const reach = reachableFrom(state.tiles, state.start)
+      const others = [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.chests, ...state.resources, ...state.enemies, ...state.traps].filter(Boolean).map((entity) => key(entity.x, entity.y))
+      assert.ok(state.npcs.length >= data.MAPS[mapId].npcs.filter((npc) => (npc.spawnChance ?? 1) >= 1).length, 'tous les PNJ de la carte sont là')
+      for (const npc of state.npcs) {
+        assert.equal(state.tiles[npc.y][npc.x], '.', `graine ${seed} : ${npc.name} sur du sol`)
+        assert.ok(!others.includes(key(npc.x, npc.y)), `graine ${seed} : ${npc.name} seul sur sa case`)
+        if (partOf(npc) > 0) {
+          // ceux qui ont déménagé : sur du sol qu'on rejoint à pied, à l'écart des passages
+          assert.ok(reach.has(key(npc.x, npc.y)), `graine ${seed} : ${npc.name} sur du sol qu’on rejoint à pied`)
+          const local = npc.x % VIEW
+          assert.ok(local >= 2 && local <= VIEW - 3, `graine ${seed} : ${npc.name} à l’écart des passages`)
+        }
+        perPart[partOf(npc)] += 1
+        placed += 1
+      }
+      assert.equal(new Set(state.npcs.map((npc) => key(npc.x, npc.y))).size, state.npcs.length, 'un PNJ par case')
+    })
+  }
+  for (const [index, count] of perPart.entries()) {
+    assert.ok(count > placed * 0.2 && count < placed * 0.5, `partie ${index + 1} : ${count} PNJ sur ${placed}`)
+  }
+  // un PNJ déjà rencontré reste où il est quand la carte grandit ; les autres peuvent partir
+  let moved = 0
+  for (let seed = 1; seed <= 20; seed += 1) {
+    seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+      const state = run.world.maps[data.MAP_ORDER[0]]
+      const [known, ...unknown] = state.npcs
+      engine.markNpcMet(run, 'p1', known.id)
+      const before = saved(state.npcs)
+      engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+      engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+      assert.deepEqual([known.x, known.y], [before[0].x, before[0].y], `graine ${seed} : ${known.name}, déjà rencontré, n’a pas bougé`)
+      assert.deepEqual(state.npcs.map((npc) => npc.id), before.map((npc) => npc.id), 'les mêmes PNJ, dans le même ordre')
+      moved += unknown.filter((npc, index) => npc.x !== before[index + 1].x || npc.y !== before[index + 1].y).length
+    })
+  }
+  assert.ok(moved > 20, `des PNJ pas encore rencontrés ont changé de place (${moved})`)
 })
 
 test('un passage ne part jamais d’une zone fermée de la première partie, et ne la longe pas', () => {
@@ -380,9 +549,23 @@ test('une carte agrandie s’enregistre et se recharge à l’identique ; une la
     assert.deepEqual(engine.runProblems(loaded), [])
     assert.equal(engine.mapOf(loaded, mapId).width, VIEW * 2)
 
+    // trois et quatre parties s'enregistrent et se rechargent de même
+    for (const [name, classId] of [['Cy', 'archer'], ['Di', 'druid']]) {
+      engine.addPlayer(run, { name, classId })
+      const wide = run.world.maps[mapId].width
+      assert.equal(wide, VIEW * run.playerOrder.length)
+      const back = engine.hydrateRun(saved(run))
+      assert.equal(back.world.maps[mapId].width, wide)
+      assert.deepEqual(saved(back.world.maps[mapId].tiles), saved(run.world.maps[mapId].tiles))
+      assert.deepEqual(saved(back.world.maps[mapId].npcs), saved(run.world.maps[mapId].npcs), 'les PNJ ne sont pas redistribués au chargement')
+      assert.deepEqual(engine.runProblems(back), [])
+      assert.deepEqual(campaignProblems(engine, back), [])
+    }
+
     // largeur annoncée sans les cases qui vont avec
     for (const tamper of [
-      (state) => { state.width = VIEW * 4 },
+      (state) => { state.width = VIEW * 5 },
+      (state) => { state.width = VIEW * 3 },
       (state) => { state.tiles = state.tiles.map((row) => row.slice(0, VIEW)) },
       (state) => { state.tiles[3] = state.tiles[3].slice(0, VIEW + 5) },
       (state) => { state.width = '32' },

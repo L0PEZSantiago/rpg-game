@@ -718,14 +718,15 @@ test('enregistrer en plein combat de groupe : tout se retrouve', () => {
 test('quatre joueurs automatiques se battent ensemble sans rien casser', () => {
   const { engine } = game
   for (const size of [2, 4]) {
-    seeded(70 + size, () => {
+    // plusieurs campagnes par taille de groupe : qu'il y ait des combats partagés ne doit pas tenir au hasard d'une seule
+    let shared = 0
+    for (const seed of [70 + size, 170 + size, 270 + size]) seeded(seed, () => {
       const holder = { run: engine.createRun({ name: 'J1', classId: 'warrior', difficulty: 'normal' }) }
       for (const classId of ['mage', 'archer', 'druid'].slice(0, size - 1)) engine.addPlayer(holder.run, { name: classId, classId })
       // tout le monde commence au même endroit : les combats partagés sont fréquents
       const start = holder.run.players.p1.position
       for (const pid of holder.run.playerOrder) holder.run.players[pid].position = { ...start }
-      const bots = botsFor(game, holder, 70 + size)
-      let shared = 0
+      const bots = botsFor(game, holder, seed)
       for (let step = 0; step < 600; step += 1) {
         if (holder.run.gameOver) break
         for (const { pid, bot } of bots) {
@@ -737,30 +738,30 @@ test('quatre joueurs automatiques se battent ensemble sans rien casser', () => {
         assert.deepEqual(campaignProblems(engine, holder.run), [], `pas ${step}`)
         if (step % 50 === 0) assert.deepEqual(campaignProblems(engine, engine.hydrateRun(saved(holder.run))), [])
       }
-      assert.ok(shared > 5, `${size} joueurs : combats partagés pendant ${shared} pas`)
     })
+    assert.ok(shared > 5, `${size} joueurs : combats partagés pendant ${shared} pas`)
   }
 })
 
-test('à trois et quatre joueurs présents, une carte encore à faire reçoit des monstres en plus', () => {
+test('à trois et quatre joueurs présents, une carte encore à faire gagne une partie et ses monstres', () => {
   const { engine, data } = game
   seeded(80, () => {
     const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
     const first = data.MAP_ORDER[0]
     const count = () => run.world.maps[first].enemies.length
+    const perPart = Math.min(6, Math.max(2, data.MAPS[first].enemies.length))
     engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
     const duo = count()
-    assert.equal(engine.reinforceMapForParty(run, first), 0, 'à deux : rien de plus que la deuxième partie')
     // un absent ne compte pas : Bo parti, Cy arrive, ils ne sont que deux présents
     engine.setPlayerPresence(run, 'p2', false)
     engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
     assert.equal(count(), duo, 'deux présents : rien de plus')
     engine.setPlayerPresence(run, 'p2', true)
-    assert.equal(count(), duo + 2, 'à trois : un monstre de plus dans chaque partie')
+    assert.equal(count(), duo + perPart, 'à trois : une partie de plus, peuplée comme les autres')
     // ce qui a été ajouté ne l'est pas deux fois
     engine.setPlayerPresence(run, 'p3', false)
     engine.setPlayerPresence(run, 'p3', true)
-    assert.equal(count(), duo + 2)
+    assert.equal(count(), duo + perPart)
     // les monstres ajoutés ne tombent jamais sur un joueur
     for (const enemy of run.world.maps[first].enemies) {
       for (const player of engine.playerList(run)) {
@@ -770,13 +771,8 @@ test('à trois et quatre joueurs présents, une carte encore à faire reçoit de
     // une carte dont le boss est tombé ne bouge plus
     run.world.maps[first].bossDefeated = true
     engine.addPlayer(run, { name: 'Di', classId: 'druid' })
-    assert.equal(count(), duo + 2)
+    assert.equal(count(), duo + perPart)
     assert.deepEqual(campaignProblems(engine, run), [])
-  })
-  // en solo, jamais
-  seeded(81, () => {
-    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
-    assert.equal(engine.reinforceMapForParty(run, data.MAP_ORDER[0]), 0)
   })
 })
 
@@ -941,6 +937,8 @@ test('un joueur étourdi ou endormi ne fait attendre personne : son tour passe t
       const [first, second] = combat.order
       const sheet = combat.participants[0] === first ? combat : combat.allies[first]
       sheet.playerEffects.push({ id: 'ko', type: 'debuff', stat, value: 1, turns: 2 })
+      // le monstre ne fait rien de son tour : un coup réveillerait le dormeur, et ce n'est pas ce qu'on regarde ici
+      combat.enemyStats.ap = 0
       allEndTurn(run, combat)
       const turnBefore = combat.turn
       const logs = { [first]: run.players[first].eventLog.length, [second]: run.players[second].eventLog.length }
@@ -1600,12 +1598,12 @@ test('niveau nettoyé à plusieurs : la partie cachée de la carte et les monstr
     const mapId = data.MAP_ORDER[0]
     const state = run.world.maps[mapId]
     const map = engine.mapOf(run, mapId)
-    assert.equal(map.width, 32, 'carte en deux parties')
+    assert.equal(map.width, 48, 'à trois : une carte en trois parties')
     const part = map.viewWidth
     const near = state.enemies.filter((enemy) => enemy.alive && enemy.x < part)
     const far = state.enemies.filter((enemy) => enemy.alive && enemy.x >= part)
     assert.ok(near.length && far.length, 'des monstres dans chaque partie')
-    assert.ok((state.partyExtras ?? 0) > 0 || state.enemies.length > near.length + far.length - 1, 'un monstre de plus pour le troisième joueur')
+    assert.ok(state.enemies.some((enemy) => enemy.x >= part * 2), 'des monstres dans la troisième partie, pour le troisième joueur')
     // Cy est parti au campement, Bo sur une autre carte : seule Ana est là pour l'annonce
     run.players.p3.phase = 'hub'
     engine.navigateToMap(run, 'p2', data.MAP_ORDER[1])

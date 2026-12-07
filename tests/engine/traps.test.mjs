@@ -385,3 +385,250 @@ test('herse : enregistrée mur abattu, la campagne se recharge et le mur se rel�
     assert.equal(state.tiles[trap.gate.y][trap.gate.x], '.')
   })
 })
+
+/** Une carte avec un rocher, monstres écartés ; Ana posée à côté de la dalle, prête à marcher dessus. */
+function boulderSetup(mapId) {
+  const { data } = game
+  const { run, state, me, map } = heroOn(mapId)
+  clearEnemies(state)
+  const trap = state.traps.find((entry) => entry.type === 'boulder')
+  // on arrive sur la dalle par le côté opposé au rocher
+  me.position = { x: trap.x + trap.dir.dx, y: trap.y + trap.dir.dy }
+  const walkable = (cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles)
+  // la course du rocher : de la voûte jusqu'à la dernière case de sol dans sa direction
+  const path = [{ ...trap.from }]
+  for (let guard = 0; guard < 40; guard += 1) {
+    const next = { x: path.at(-1).x + trap.dir.dx, y: path.at(-1).y + trap.dir.dy }
+    if (!walkable(next)) break
+    path.push(next)
+  }
+  return { run, state, me, map, trap, path, walkable }
+}
+
+function boulderMap() {
+  const { data } = game
+  const mapId = data.MAP_ORDER[1]
+  return { mapId, seed: seedWith(mapId, 'boulder') }
+}
+
+test('rocher : la dalle à trois ou quatre cases de la voûte d’où il tombe, dans un couloir quand la carte en a un', () => {
+  const { engine, data } = game
+  let checked = 0
+  let maps = 0
+  let walled = 0
+  for (const mapId of data.MAP_ORDER) {
+    for (let seed = 1; seed <= 20; seed += 1) {
+      seeded(seed, () => {
+        const { state, map } = heroOn(mapId)
+        maps += 1
+        const traps = state.traps.filter((entry) => entry.type === 'boulder')
+        assert.ok(traps.length <= 1, `${mapId} : un rocher au plus`)
+        const trap = traps[0]
+        if (!trap) return
+        checked += 1
+        const distance = Math.abs(trap.x - trap.from.x) + Math.abs(trap.y - trap.from.y)
+        assert.ok(distance === 3 || distance === 4, `${mapId} : dalle à ${distance} cases`)
+        assert.ok(trap.x === trap.from.x || trap.y === trap.from.y, 'sur la même ligne')
+        assert.deepEqual({ x: trap.from.x + trap.dir.dx * distance, y: trap.from.y + trap.dir.dy * distance }, { x: trap.x, y: trap.y }, 'le rocher roule vers la dalle')
+        assert.equal(Math.abs(trap.dir.dx) + Math.abs(trap.dir.dy), 1)
+        const lane = Array.from({ length: distance + 1 }, (_, step) => ({ x: trap.from.x + trap.dir.dx * step, y: trap.from.y + trap.dir.dy * step }))
+        for (const cell of lane) assert.ok(data.mapIsWalkable(map, cell.x, cell.y, state.tiles), `${mapId} : du sol tout du long`)
+        const inCorridor = lane.every((cell) => isCorridor(data, map, state.tiles, cell.x, cell.y))
+        if (inCorridor) walled += 1
+        assert.equal(trap.triggered, false)
+        assert.equal(trap.boulder, undefined, 'rien ne roule avant qu’on marche sur la dalle')
+        assert.ok(Math.abs(trap.x - state.start.x) + Math.abs(trap.y - state.start.y) >= 3, 'pas au pied du départ')
+      })
+    }
+  }
+  const share = checked / maps
+  assert.ok(share > 0.3 && share < 0.6, `un rocher sur ${Math.round(share * 100)} % des cartes`)
+  // beaucoup de cartes n'ont pas de couloir assez long et libre : là, le rocher est posé en terrain ouvert
+  assert.ok(walled > checked * 0.2, `dans un couloir : ${walled} sur ${checked}`)
+  assert.deepEqual(campaignProblems(engine, heroOn(data.MAP_ORDER[1]).run), [])
+})
+
+test('rocher : il se décroche quand on marche sur la dalle, tombe, puis roule une case à la fois jusqu’à la paroi', () => {
+  const { engine, data } = game
+  const { mapId, seed } = boulderMap()
+  seeded(seed, () => {
+    const { run, me, trap, path } = boulderSetup(mapId)
+    const { boulderFall, boulderStep } = data.TRAP_TIMING
+    engine.syncVitals(run, 'p1', true)
+    const full = me.hp
+    const moved = engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    assert.equal(moved.ok, true)
+    assert.deepEqual([moved.trapEvent.type, moved.trapEvent.hpLost, moved.trapEvent.x, moved.trapEvent.y], ['boulder', 0, trap.from.x, trap.from.y])
+    assert.deepEqual(trap.boulder, { x: trap.from.x, y: trap.from.y, falling: true, hit: [] })
+    assert.equal(trap.triggered, true)
+    assert.ok(me.eventLog.some((line) => /Rocher/.test(line)))
+    // Ana sort tout de suite de la course du rocher (elle recule d'une case puis s'écarte si elle peut) : ici on l'en retire
+    me.position = { x: -5, y: -5 }
+    // la chute
+    let spent = 0
+    const events = []
+    const tick = (ms) => {
+      for (let done = 0; done < ms; done += 20) events.push(...engine.tickWorld(run, 20))
+      spent += ms
+    }
+    tick(boulderFall - 40)
+    assert.equal(trap.boulder.falling, true, 'encore en l’air')
+    tick(80)
+    assert.equal(trap.boulder.falling, false, 'il a touché le sol')
+    assert.ok(events.some((event) => event.type === 'boulderLanded' && event.x === trap.from.x && event.y === trap.from.y))
+    assert.deepEqual([trap.boulder.x, trap.boulder.y], [trap.from.x, trap.from.y])
+    // il roule : une case par pas, dans l'ordre de sa course
+    const seen = [`${trap.boulder.x},${trap.boulder.y}`]
+    for (let guard = 0; guard < 60 && trap.boulder; guard += 1) {
+      tick(boulderStep)
+      if (trap.boulder && seen.at(-1) !== `${trap.boulder.x},${trap.boulder.y}`) seen.push(`${trap.boulder.x},${trap.boulder.y}`)
+    }
+    assert.deepEqual(seen, path.map((cell) => `${cell.x},${cell.y}`), 'il suit sa course, case par case, jusqu’au bout')
+    assert.equal(trap.boulder, undefined, 'il s’est fracassé')
+    const crash = events.find((event) => event.type === 'boulderCrashed')
+    assert.deepEqual([crash?.x, crash?.y], [path.at(-1).x, path.at(-1).y], 'contre la paroi, au bout de sa course')
+    assert.ok(Math.abs(spent - (boulderFall + boulderStep * path.length)) <= boulderStep * 2 + 200, `durée de la course : ${spent} ms`)
+    assert.equal(me.hp, full, 'hors de sa course, on n’a rien')
+    // le piège a servi
+    me.position = { x: trap.x + trap.dir.dx, y: trap.y + trap.dir.dy }
+    const again = engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    assert.equal(again.trapEvent, null)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('rocher : il blesse celui qu’il rattrape, une seule fois, sans le tuer ; il épargne celui qui se bat', () => {
+  const { engine, data } = game
+  const { mapId, seed } = boulderMap()
+  seeded(seed, () => {
+    const { run, state, me, trap, path } = boulderSetup(mapId)
+    engine.syncVitals(run, 'p1', true)
+    const full = me.hp
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    // Ana reste plantée sur la dalle ; Bo se bat un peu plus loin sur la course
+    assert.deepEqual(me.position, { x: trap.x, y: trap.y })
+    const bo = engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    clearEnemies(state)
+    bo.mapId = mapId
+    const beyond = path[path.findIndex((cell) => cell.x === trap.x && cell.y === trap.y) + 1]
+    let fighting = false
+    if (beyond) {
+      bo.position = { ...beyond }
+      const enemy = state.enemies.find((entry) => !entry.isBoss)
+      // le monstre à côté de Bo, hors de la course
+      const side = trap.dir.dx ? { x: beyond.x, y: beyond.y - 1 } : { x: beyond.x - 1, y: beyond.y }
+      enemy.x = side.x
+      enemy.y = side.y
+      engine.startCombat(run, bo.id, enemy)
+      fighting = Boolean(engine.combatOf(run, bo.id))
+    }
+    const boHp = bo.hp
+    const events = []
+    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) events.push(...engine.tickWorld(run, 20))
+    const hits = events.filter((event) => event.type === 'trapHit')
+    const mine = hits.filter((event) => event.pid === 'p1')
+    assert.equal(mine.length, 1, 'Ana est touchée une fois')
+    const expected = Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * data.TRAP_TYPES.boulder.damagePercent))
+    assert.deepEqual([mine[0].trap.type, mine[0].trap.hpLost, mine[0].trap.x, mine[0].trap.y], ['boulder', expected, trap.x, trap.y])
+    assert.equal(me.hp, full - expected)
+    assert.ok(me.eventLog.some((line) => /Le rocher te passe dessus/.test(line)))
+    if (fighting) {
+      assert.equal(hits.filter((event) => event.pid === bo.id).length, 0, 'Bo, en plein combat, est épargné')
+      assert.ok(bo.hp >= boHp - 60, 'ses seuls dégâts viennent du monstre')
+    }
+    assert.equal(trap.boulder, undefined, 'le rocher a continué jusqu’à la paroi')
+  })
+  // rattrapée une seconde fois par le même rocher : pas de second coup
+  seeded(seed, () => {
+    const { run, me, trap, path } = boulderSetup(mapId)
+    engine.syncVitals(run, 'p1', true)
+    const full = me.hp
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    const plate = path.findIndex((cell) => cell.x === trap.x && cell.y === trap.y)
+    const further = path[plate + 2] ?? path[plate + 1]
+    assert.ok(further, 'la course continue après la dalle')
+    let hits = 0
+    let ranAhead = false
+    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) {
+      hits += engine.tickWorld(run, 20).filter((event) => event.type === 'trapHit' && event.pid === 'p1').length
+      if (hits && !ranAhead) {
+        // sitôt touchée, elle court devant lui puis s'arrête sur sa course
+        ranAhead = true
+        me.position = { ...further }
+      }
+    }
+    assert.equal(ranAhead, true)
+    assert.equal(hits, 1, 'un seul coup par rocher')
+    assert.equal(me.hp, full - Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * data.TRAP_TYPES.boulder.damagePercent)))
+  })
+  // il ne tue pas
+  seeded(seed, () => {
+    const { run, me, trap } = boulderSetup(mapId)
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    me.hp = 2
+    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) engine.tickWorld(run, 20)
+    assert.equal(me.hp, 1)
+    assert.ok(!me.dead)
+  })
+})
+
+test('rocher : se jeter dessous pendant qu’il roule, c’est le prendre aussi — une fois', () => {
+  const { engine, data } = game
+  const { mapId, seed } = boulderMap()
+  seeded(seed, () => {
+    const { run, me, trap, path } = boulderSetup(mapId)
+    engine.syncVitals(run, 'p1', true)
+    const full = me.hp
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    me.position = { x: -5, y: -5 }
+    // on laisse le rocher tomber et faire un pas
+    for (let spent = 0; spent < data.TRAP_TIMING.boulderFall + data.TRAP_TIMING.boulderStep + 60; spent += 20) engine.tickWorld(run, 20)
+    assert.equal(trap.boulder.falling, false)
+    const rock = { x: trap.boulder.x, y: trap.boulder.y }
+    assert.deepEqual(rock, path[1], 'il a avancé d’une case')
+    // Ana arrive par la case suivante de sa course et marche droit dedans
+    me.position = { x: rock.x + trap.dir.dx, y: rock.y + trap.dir.dy }
+    const moved = engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    assert.equal(moved.ok, true)
+    assert.equal(moved.trapEvent?.type, 'boulder')
+    assert.ok(moved.trapEvent.hpLost > 0)
+    assert.equal(me.hp, full - moved.trapEvent.hpLost)
+    // le rocher continue sur elle : pas de second coup
+    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) engine.tickWorld(run, 20)
+    assert.equal(me.hp, full - moved.trapEvent.hpLost)
+  })
+})
+
+test('rocher : enregistré en pleine course, il la reprend ; un mur de herse l’arrête', () => {
+  const { engine, data } = game
+  const { mapId, seed } = boulderMap()
+  seeded(seed, () => {
+    const { run, me, trap, path } = boulderSetup(mapId)
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    me.position = { x: -5, y: -5 }
+    for (let spent = 0; spent < data.TRAP_TIMING.boulderFall + data.TRAP_TIMING.boulderStep + 60; spent += 20) engine.tickWorld(run, 20)
+    const text = JSON.stringify(run)
+    assert.deepEqual(engine.runProblems(JSON.parse(text)).filter((line) => !/position/.test(line)), [])
+    const copy = JSON.parse(text)
+    copy.players.p1.position = { ...run.world.maps[mapId].start }
+    const back = engine.hydrateRun(copy)
+    const kept = back.world.maps[mapId].traps.find((entry) => entry.id === trap.id)
+    assert.deepEqual(kept.boulder, trap.boulder, 'le rocher est là où on l’a laissé')
+    let crashed = null
+    for (let spent = 0; spent < 12000 && !crashed; spent += 20) crashed = engine.tickWorld(back, 20).find((event) => event.type === 'boulderCrashed') ?? null
+    assert.deepEqual([crashed?.x, crashed?.y], [path.at(-1).x, path.at(-1).y], 'il finit sa course après le chargement')
+    assert.equal(kept.boulder, undefined)
+    assert.deepEqual(campaignProblems(engine, back), [])
+  })
+  // un mur en travers de sa course : il s'y fracasse
+  seeded(seed, () => {
+    const { run, state, me, trap, path } = boulderSetup(mapId)
+    engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
+    me.position = { x: -5, y: -5 }
+    const wall = path[2]
+    state.tiles[wall.y] = state.tiles[wall.y].substring(0, wall.x) + data.GATE_TILE + state.tiles[wall.y].substring(wall.x + 1)
+    let crashed = null
+    for (let spent = 0; spent < 12000 && !crashed; spent += 20) crashed = engine.tickWorld(run, 20).find((event) => event.type === 'boulderCrashed') ?? null
+    assert.deepEqual([crashed?.x, crashed?.y], [path[1].x, path[1].y], 'arrêté juste avant le mur')
+  })
+})

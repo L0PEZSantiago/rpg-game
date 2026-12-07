@@ -142,7 +142,10 @@ test('les points de vie des monstres montent à chaque carte, dans chaque diffic
     const { hp } = basicStatsByMap({ engine, data, difficulty })
     hp.forEach((value, index) => {
       if (index === 0) return
-      assert.ok(value >= hp[index - 1], `${difficulty}, carte ${index + 1} : ${Math.round(value)} PV en moyenne après ${Math.round(hp[index - 1])}`)
+      // à 6 % près : sur les dernières cartes une partie des monstres (les araignées) est tirée au hasard, la
+      // moyenne de douze tirages bouge de quelques points, et tout nouveau tirage dans la création d'une carte
+      // déplace ceux-là. Une vraie baisse (un réglage oublié, une carte affaiblie) se voit bien au-delà.
+      assert.ok(value >= hp[index - 1] * 0.94, `${difficulty}, carte ${index + 1} : ${Math.round(value)} PV en moyenne après ${Math.round(hp[index - 1])}`)
     })
     assert.ok(hp.at(-1) >= hp[0] * 5, `${difficulty} : ${Math.round(hp[0])} PV au début, ${Math.round(hp.at(-1))} à la fin`)
   }

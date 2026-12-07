@@ -162,6 +162,22 @@ const RECIPES = {
     noise({ from: 260, to: 90, dur: 0.3, gain: 0.16, q: 0.6 })
     noise({ from: 1800, to: 500, at: 0.08, dur: 0.35, gain: 0.04, q: 0.9 })
   },
+  /** rocher qui se décroche de la voûte : un grondement qui enfle */
+  rumble: () => {
+    noise({ from: 90, to: 240, dur: 0.6, gain: 0.14, q: 0.7 })
+    tone({ type: 'sine', from: 62, to: 44, dur: 0.55, gain: 0.18 })
+  },
+  /** rocher qui roule : un coup sourd à chaque case */
+  roll: () => {
+    noise({ from: 150 + Math.random() * 60, to: 90, dur: 0.16, gain: 0.1, q: 0.9 })
+    tone({ type: 'sine', from: 72, to: 50, dur: 0.12, gain: 0.11 })
+  },
+  /** rocher qui se fracasse contre la paroi */
+  crash: () => {
+    tone({ type: 'sine', from: 110, to: 36, dur: 0.4, gain: 0.3 })
+    noise({ from: 900, to: 160, dur: 0.45, gain: 0.2, q: 0.6 })
+    noise({ from: 2600, to: 700, at: 0.05, dur: 0.3, gain: 0.06, q: 1.2 })
+  },
   /** mur de pierre qui se relève : la pierre frotte la pierre */
   grind: () => {
     noise({ from: 180, to: 320, dur: 0.5, gain: 0.1, q: 1.6 })
