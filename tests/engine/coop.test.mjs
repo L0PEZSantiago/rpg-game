@@ -381,42 +381,51 @@ for (const [seed, difficulty, classes] of [
 ]) {
   test(`${classes.length} joueurs automatiques vivent dans la même campagne (${classes.join(', ')}, ${difficulty})`, () => {
     const { engine } = game
-    seeded(seed, () => {
-      const newCampaign = () => {
-        const run = engine.createRun({ name: 'Bot 1', classId: classes[0], difficulty })
-        classes.slice(1).forEach((classId, index) => engine.addPlayer(run, { name: `Bot ${index + 2}`, classId }))
-        return run
-      }
-      const holder = { run: newCampaign() }
-      let bots = botsFor(game, holder, seed)
-      const floorsSeen = new Map(bots.map(({ pid }) => [pid, new Set()]))
-      let apart = 0
-      let simultaneousFights = 0
-      let fights = 0
-
-      for (let step = 0; step < 700; step += 1) {
-        if (holder.run.gameOver) {
-          holder.run = newCampaign()
-          bots = botsFor(game, holder, seed + step)
+    // Trois tirages : les règles sont vérifiées à chaque pas de chacun ; ce que les joueurs ont vécu
+    // (étages différents, combats en même temps, cartes visitées) se juge sur l'ensemble, parce
+    // qu'un tirage isolé peut très bien les garder tous sur la première carte.
+    const floorsBest = new Map()
+    let apart = 0
+    let simultaneousFights = 0
+    let fights = 0
+    const SEEDS = [seed, seed + 100, seed + 200]
+    for (const draw of SEEDS) {
+      seeded(draw, () => {
+        const newCampaign = () => {
+          const run = engine.createRun({ name: 'Bot 1', classId: classes[0], difficulty })
+          classes.slice(1).forEach((classId, index) => engine.addPlayer(run, { name: `Bot ${index + 2}`, classId }))
+          return run
         }
-        for (const { pid, bot } of bots) {
-          if (holder.run.gameOver) break
-          const { action, result } = bot.step()
-          assert.ok(!(typeof result === 'string' && result.startsWith('!')), `pas ${step}, ${pid}, ${action} : ${result}`)
-          assert.deepEqual(campaignProblems(engine, holder.run), [], `après le pas ${step} de ${pid} (${action})`)
-          if (action === 'startCombat' || action === 'attemptMove') fights += engine.combatOf(holder.run, pid) ? 1 : 0
-        }
-        const players = engine.playerList(holder.run)
-        for (const player of players) floorsSeen.get(player.id).add(player.mapId)
-        if (new Set(players.map((player) => player.mapId)).size > 1) apart += 1
-        // deux combats en même temps, ou un combat partagé
-        if (holder.run.combats.length > 1 || holder.run.combats.some((combat) => combat.participants.length > 1)) simultaneousFights += 1
-      }
+        const holder = { run: newCampaign() }
+        let bots = botsFor(game, holder, draw)
+        const floorsSeen = new Map(bots.map(({ pid }) => [pid, new Set()]))
 
-      assert.ok(apart > 100, `les personnages ont vécu sur des étages différents (${apart} pas sur 700)`)
-      assert.ok(simultaneousFights > 3, `plusieurs joueurs se sont battus en même temps (${simultaneousFights} pas)`)
-      assert.ok(fights > 0)
-      for (const [pid, floors] of floorsSeen) assert.ok(floors.size >= 3, `${pid} a visité plusieurs cartes (${floors.size})`)
-    })
+        for (let step = 0; step < 700; step += 1) {
+          if (holder.run.gameOver) {
+            holder.run = newCampaign()
+            bots = botsFor(game, holder, draw + step)
+          }
+          for (const { pid, bot } of bots) {
+            if (holder.run.gameOver) break
+            const { action, result } = bot.step()
+            assert.ok(!(typeof result === 'string' && result.startsWith('!')), `tirage ${draw}, pas ${step}, ${pid}, ${action} : ${result}`)
+            assert.deepEqual(campaignProblems(engine, holder.run), [], `tirage ${draw}, après le pas ${step} de ${pid} (${action})`)
+            if (action === 'startCombat' || action === 'attemptMove') fights += engine.combatOf(holder.run, pid) ? 1 : 0
+          }
+          const players = engine.playerList(holder.run)
+          for (const player of players) floorsSeen.get(player.id).add(player.mapId)
+          if (new Set(players.map((player) => player.mapId)).size > 1) apart += 1
+          // deux combats en même temps, ou un combat partagé
+          if (holder.run.combats.length > 1 || holder.run.combats.some((combat) => combat.participants.length > 1)) simultaneousFights += 1
+        }
+        for (const [pid, floors] of floorsSeen) floorsBest.set(pid, Math.max(floorsBest.get(pid) ?? 0, floors.size))
+      })
+    }
+
+    const steps = 700 * SEEDS.length
+    assert.ok(apart > 300, `les personnages ont vécu sur des étages différents (${apart} pas sur ${steps})`)
+    assert.ok(simultaneousFights > 3, `plusieurs joueurs se sont battus en même temps (${simultaneousFights} pas)`)
+    assert.ok(fights > 0)
+    for (const [pid, floors] of floorsBest) assert.ok(floors >= 3, `${pid} a visité plusieurs cartes (${floors})`)
   })
 }

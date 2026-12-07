@@ -3,6 +3,7 @@
  * Médaillon cliquable : une icône, pas de texte visible.
  * `label` est obligatoire (nom accessible + infobulle au survol / focus).
  */
+import { GLYPHS } from '../icons/glyphs'
 import { trimmedIcon } from '../icons/trimIcon'
 
 defineProps({
@@ -10,6 +11,8 @@ defineProps({
   label: { type: String, required: true },
   active: { type: Boolean, default: false },
   badge: { type: [Number, String], default: 0 },
+  /** 'up' : la pastille signale quelque chose de mieux (dorée, flèche, elle palpite). */
+  badgeTone: { type: String, default: '' },
   size: { type: String, default: 'md' },
   tipSide: { type: String, default: 'bottom' },
 })
@@ -19,17 +22,57 @@ defineProps({
   <button
     type="button"
     class="rpg-ibtn"
-    :class="[size === 'lg' && 'rpg-ibtn--lg', active && 'is-active']"
+    :class="[size === 'lg' && 'rpg-ibtn--lg', active && 'is-active', badge && badgeTone === 'up' && 'has-upgrade']"
     :aria-label="label"
     :aria-pressed="active || undefined"
   >
     <img class="rpg-ibtn__icon" :src="trimmedIcon(icon)" alt="" />
-    <span v-if="badge" class="rpg-badge">{{ badge }}</span>
+    <span v-if="badge" class="rpg-badge" :class="{ 'rpg-badge--up': badgeTone === 'up' }">
+      <img v-if="badgeTone === 'up'" :src="GLYPHS.up" alt="" />{{ badge }}
+    </span>
     <span class="rpg-ibtn__tip" :class="`rpg-ibtn__tip--${tipSide}`" aria-hidden="true">{{ label }}</span>
   </button>
 </template>
 
 <style>
+/* pastille « mieux que ce que tu portes » : dorée, avec une flèche, et le médaillon palpite */
+.rpg-badge.rpg-badge--up {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 1);
+  min-width: calc(var(--px-ui) * 13);
+  height: calc(var(--px-ui) * 11);
+  background: var(--gold);
+  box-shadow:
+    0 0 0 var(--px-ui) var(--wood-900),
+    inset var(--px-ui) var(--px-ui) 0 var(--gold-glint),
+    0 0 10px rgba(255, 200, 80, 0.8);
+  color: #3a1d08;
+  font-size: 0.9rem;
+  animation: rpg-badge-up 1s steps(4) infinite;
+}
+
+.rpg-badge--up img {
+  width: calc(var(--px-ui) * 6);
+  height: calc(var(--px-ui) * 6);
+  image-rendering: pixelated;
+  filter: brightness(0.25);
+}
+
+.rpg-ibtn.has-upgrade .rpg-ibtn__icon {
+  filter: drop-shadow(0 0 5px rgba(255, 205, 90, 0.95));
+}
+
+@keyframes rpg-badge-up {
+  50% { translate: 0 calc(var(--px-ui) * -2); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpg-badge.rpg-badge--up {
+    animation: none;
+  }
+}
+
 .rpg-ibtn__tip {
   position: absolute;
   left: 50%;

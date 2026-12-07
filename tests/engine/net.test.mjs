@@ -6,7 +6,7 @@
 import process from 'node:process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, seeded, useGame } from './lib/harness.mjs'
 
 const game = useGame()
 let net = null
@@ -289,4 +289,166 @@ test('à trois, chacun voit la même campagne pendant que le monde tourne', asyn
   assert.ok(bo.mirror.events.length > 0, 'les événements du monde arrivent aussi')
   host.close()
   await until(() => bo.mirror.status.some((entry) => entry.startsWith('closed')), 'fin de partie annoncée')
+})
+
+test('une carte secrète générée chez l’hôte existe aussi sur l’appareil de l’invité', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  // l'hôte ouvre un portail secret : le donjon est généré chez lui, et voyage avec la campagne
+  const secretId = engine.generateProceduralSecretDungeon(holder.run, 'p1')
+  const hostMap = data.MAPS[secretId]
+  host.flush()
+  await until(() => mirror.run.world.generatedMaps?.[secretId], 'la carte générée arrive chez l’invité')
+  try {
+    // l'appareil de l'invité a son propre registre de cartes, qui ne connaît pas celle-ci
+    delete data.MAPS[secretId]
+    assert.equal(engine.mapOf(mirror.run, secretId), null)
+    assert.equal(engine.nextLevelInfo({ ...mirror.run, players: { p2: { ...mirror.run.players.p2, hubReturnMapId: secretId } } }, 'p2').name, 'la zone secrète', 'jamais un identifiant à l’écran')
+    assert.equal(engine.adoptGeneratedMaps(mirror.run), 1)
+    assert.equal(engine.adoptGeneratedMaps(mirror.run), 0, 'une fois suffit')
+    assert.equal(data.MAPS[secretId], mirror.run.world.generatedMaps[secretId])
+    assert.equal(engine.mapOf(mirror.run, secretId).name, hostMap.name)
+    assert.deepEqual(mirror.run, sharedView(holder.run), 'la campagne de l’invité n’est pas modifiée')
+    // l'invité passe par le campement puis entre dans le donjon : sa copie le suit jusque-là
+    await guest.act('enterHub', [secretId])
+    assert.equal(engine.nextLevelInfo(mirror.run, 'p2').name, hostMap.name)
+    const arrival = await guest.act('startNextLevel', [])
+    assert.equal(arrival.mapId, secretId)
+    assert.equal(engine.currentMap(mirror.run, 'p2').name, hostMap.name)
+    assert.equal(mirror.run.players.p2.returnMapId, run.players.p1.mapId, 'le portail de retour ramène à la carte d’origine')
+    // ni une carte du jeu ni un identifiant étranger n'entrent par là
+    const first = data.MAPS[run.players.p1.mapId]
+    const fake = { world: { generatedMaps: { [first.id]: { id: first.id, name: 'Piège' }, autre: { id: 'autre', name: 'Piège' }, __proto__: null } } }
+    assert.equal(engine.adoptGeneratedMaps(fake), 0)
+    assert.equal(data.MAPS[first.id], first)
+    assert.equal(data.MAPS.autre, undefined)
+    assert.equal(engine.adoptGeneratedMaps(null), 0)
+  } finally {
+    data.MAPS[secretId] = hostMap
+    host.close()
+  }
+})
+
+/** Ce qui doit être vrai de la case où un joueur vient d'être posé près d'un autre. */
+function assertArrivedNextTo(engine, data, run, pid, leaderPid, label) {
+  const me = run.players[pid]
+  const leader = run.players[leaderPid]
+  assert.equal(me.mapId, leader.mapId, `${label} : même carte que l’hôte`)
+  assert.equal(me.mapIndex, leader.mapIndex, `${label} : même étage de la progression`)
+  assert.equal(me.phase, 'exploring', label)
+  const state = run.world.maps[me.mapId]
+  const map = engine.mapOf(run, me.mapId)
+  const distance = Math.abs(me.position.x - leader.position.x) + Math.abs(me.position.y - leader.position.y)
+  assert.ok(distance >= 1 && distance <= 4, `${label} : tout près de l’hôte (${distance} pas)`)
+  assert.ok(data.mapIsWalkable(map, me.position.x, me.position.y, state.tiles), `${label} : sur une case où l’on marche`)
+  const at = (entity) => entity && entity.x === me.position.x && entity.y === me.position.y
+  assert.equal(state.enemies.some((enemy) => enemy.alive && at(enemy)), false, `${label} : pas sur un monstre`)
+  assert.equal([...(state.npcs ?? []), ...(state.chests ?? []), ...(state.resources ?? []), ...(state.traps ?? [])].some(at), false, `${label} : pas sur un PNJ, un coffre, une ressource ou un piège`)
+  assert.equal([state.exit, state.secretPortal, state.backPortal, state.campPortal].some(at), false, `${label} : pas sur un portail`)
+  assert.deepEqual(campaignProblems(engine, run), [], label)
+}
+
+test('salon : on arrive à côté de l’hôte, où qu’il soit, puis chacun reste libre de partir', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  // l'hôte a déjà avancé seul jusqu'à la troisième carte
+  engine.navigateToMap(run, 'p1', data.MAP_ORDER[1])
+  engine.navigateToMap(run, 'p1', data.MAP_ORDER[2])
+  const { host, code, network, holder } = await hostWith(run)
+  const first = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => first.mirror.run, 'arrivée')
+  assert.equal(holder.run.players.p2.mapId, data.MAP_ORDER[2], 'le nouveau venu n’est pas laissé sur la première carte')
+  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'nouveau personnage')
+  assert.deepEqual(first.mirror.run.players.p2.position, holder.run.players.p2.position)
+  assert.match(holder.run.players.p2.eventLog.join(' '), /Bo/)
+
+  // une fois là, il part seul vers la carte suivante : l'hôte ne bouge pas, et rien ne le ramène
+  const hostBefore = { mapId: holder.run.players.p1.mapId, position: { ...holder.run.players.p1.position } }
+  const next = await first.guest.act('startNextLevel', [])
+  assert.equal(next.mapId, data.MAP_ORDER[3])
+  assert.deepEqual({ mapId: holder.run.players.p1.mapId, position: holder.run.players.p1.position }, hostBefore)
+  for (let i = 0; i < 5; i += 1) host.shareEvents(engine.tickWorld(holder.run, 500))
+  host.flush()
+  assert.equal(holder.run.players.p2.mapId, data.MAP_ORDER[3], 'chacun son étage, une fois la partie rejointe')
+
+  // une coupure du réseau : l'hôte le voit partir, puis il se reconnecte tout seul et reste où il était
+  const where = { ...holder.run.players.p2.position }
+  first.guest.leave()
+  await until(() => holder.run.players.p2.away, 'coupure')
+  const blip = await network.join(code)
+  let welcomed = false
+  blip.onmessage = (text) => {
+    if (JSON.parse(text).t === 'welcome') welcomed = true
+  }
+  blip.send(JSON.stringify({ t: 'hello', proto: net.PROTOCOL, build: BUILD, device: 'appareil-bo', name: 'Bo', resume: true }))
+  await until(() => welcomed, 'reconnexion')
+  assert.equal(holder.run.players.p2.away, false)
+  assert.equal(holder.run.players.p2.mapId, data.MAP_ORDER[3], 'une reconnexion ne téléporte pas')
+  assert.deepEqual(holder.run.players.p2.position, where)
+  blip.close()
+  await until(() => holder.run.players.p2.away, 'départ')
+
+  // il quitte, l'hôte entre dans un donjon secret ; revenir par le salon l'y amène, avec le bon retour
+  const secretId = engine.generateProceduralSecretDungeon(holder.run, 'p1')
+  engine.navigateToMap(holder.run, 'p1', secretId)
+  const again = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
+  await until(() => again.mirror.run, 'retour')
+  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour dans une zone secrète')
+  assert.equal(holder.run.players.p2.returnMapId, holder.run.players.p1.returnMapId)
+  assert.equal(holder.run.players.p2.returnMapId, data.MAP_ORDER[2], 'le portail de retour ramène d’où vient l’hôte')
+  assert.ok(holder.run.players.p2.discoveredSecretRooms.includes(secretId))
+  assert.equal(holder.run.players.p2.hubReturnMapId, null)
+
+  // tombé puis parti : à son retour son corps est posé près de l'hôte, qui peut le relever
+  holder.run.players.p2.dead = true
+  holder.run.players.p2.hp = 0
+  again.guest.leave()
+  await until(() => holder.run.players.p2.away, 'départ à terre')
+  engine.navigateToMap(holder.run, 'p1', 'return')
+  // et la carte où il était n'existe plus
+  delete holder.run.world.maps[secretId]
+  delete holder.run.world.generatedMaps[secretId]
+  delete data.MAPS[secretId]
+  const fallen = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
+  await until(() => fallen.mirror.run, 'retour à terre')
+  assert.equal(holder.run.players.p2.dead, true, 'rejoindre ne relève pas')
+  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour à terre')
+  assert.ok(engine.nearbyInteractions(holder.run, 'p1').some((entry) => entry.kind === 'corpse'), 'le corps est à portée de l’hôte')
+  assert.deepEqual(fallen.mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('salon : revenir avant que l’hôte ait vu tomber l’ancien lien amène quand même près de lui', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  // un premier lien, tenu à la main : il ne se reconnectera pas tout seul (l'onglet a été fermé)
+  const stale = await network.join(code)
+  let seated = false
+  stale.onmessage = (text) => {
+    const message = JSON.parse(text)
+    if (message.t === 'campaign') stale.send(JSON.stringify({ t: 'claim', create: { name: 'Bo', classId: 'mage' } }))
+    if (message.t === 'welcome') seated = true
+  }
+  stale.send(JSON.stringify({ t: 'hello', proto: net.PROTOCOL, build: BUILD, device: 'appareil-bo', name: 'Bo' }))
+  await until(() => seated, 'premier lien installé')
+  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'à la création')
+  // l'hôte change de carte ; pour lui, Bo est toujours là
+  engine.navigateToMap(holder.run, 'p1', data.MAP_ORDER[1])
+  assert.equal(holder.run.players.p2.away, false)
+  assert.equal(holder.run.players.p2.mapId, data.MAP_ORDER[0])
+  // Bo repasse par le salon depuis le même appareil
+  const again = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
+  await until(() => again.mirror.run, 'retour')
+  assert.equal(again.mirror.pid, 'p2')
+  assertArrivedNextTo(engine, data, holder.run, 'p2', 'p1', 'retour par le salon')
+  assert.equal(holder.run.players.p2.away, false)
+  assert.deepEqual(again.mirror.run, sharedView(holder.run))
+  host.close()
 })

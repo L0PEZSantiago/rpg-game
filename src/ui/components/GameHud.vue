@@ -16,6 +16,8 @@ defineProps({
   xp: { type: Number, default: 0 },
   nextXp: { type: Number, default: 1 },
   gold: { type: Number, default: 0 },
+  /** Vie basse : la jauge palpite, pour le voir du coin de l'œil avant d'engager un monstre. */
+  low: { type: Boolean, default: false },
   torchSteps: { type: Number, default: 0 },
   portrait: { type: String, default: '' },
   /** (source, frames, pace) => style animant la planche de sprites. */
@@ -26,7 +28,7 @@ const ICON = '/assets/Icons'
 </script>
 
 <template>
-  <header class="rpg-hud rpg-panel rpg-panel--stone">
+  <header class="rpg-hud rpg-panel rpg-panel--stone" :class="{ 'is-low': low }">
     <div class="rpg-hud__portrait" aria-hidden="true">
       <div class="rpg-hud__sprite">
         <img :src="portrait" alt="" :style="spriteStyle(portrait, 4, 1)" />
@@ -40,7 +42,7 @@ const ICON = '/assets/Icons'
     </div>
 
     <div class="rpg-hud__bars">
-      <div v-tip="'Points de vie'" class="rpg-hud__bar">
+      <div v-tip="'Points de vie'" class="rpg-hud__bar rpg-hud__bar--hp">
         <img :src="`${ICON}/heart.png`" alt="" />
         <RpgBar :value="hp" :max="maxHp" size="lg" show-value label="Points de vie" />
       </div>
@@ -55,7 +57,7 @@ const ICON = '/assets/Icons'
     </div>
 
     <div class="rpg-hud__purse">
-      <span v-tip="'Or'" class="rpg-chip"><img :src="`${ICON}/gold_coin.png`" alt="Or" />{{ gold }}</span>
+      <span v-tip="'Ton or'" class="rpg-chip rpg-hud__gold"><img :src="`${ICON}/gold_coin.png`" alt="Or" />{{ gold }}</span>
       <span v-if="torchSteps > 0" v-tip="'Torche : pas restants'" class="rpg-chip rpg-hud__torch">
         <img :src="`${ICON}/torche-runique.png`" alt="Torche" />{{ torchSteps }}
       </span>
@@ -177,6 +179,58 @@ const ICON = '/assets/Icons'
   font-size: 1rem;
 }
 
+/* l'or : un chiffre qu'on lit d'un coup d'œil */
+.rpg-hud__purse .rpg-hud__gold {
+  min-height: calc(var(--px-ui) * 16);
+  padding: 0 calc(var(--px-ui) * 5);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold), 0 0 0 calc(var(--px-ui) * 2) var(--wood-900);
+  color: var(--gold-hi);
+  font-size: 1.25rem;
+  font-weight: 800;
+}
+
+.rpg-hud__purse .rpg-hud__gold img {
+  width: calc(var(--px-ui) * 10);
+  height: calc(var(--px-ui) * 10);
+}
+
+/* la vie : chiffres plus gros que ceux du mana */
+.rpg-hud__bar--hp .rpg-bar--lg {
+  height: calc(var(--px-ui) * 14);
+}
+
+.rpg-hud__bar--hp .rpg-bar__label {
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+
+.rpg-hud.is-low .rpg-hud__bar--hp .rpg-bar {
+  animation: rpg-hud-low 0.9s steps(2) infinite;
+}
+
+.rpg-hud.is-low .rpg-hud__bar--hp > img {
+  animation: rpg-hud-beat 0.9s steps(2) infinite;
+}
+
+@keyframes rpg-hud-low {
+  50% { box-shadow: 0 0 0 calc(var(--px-ui) * 2) var(--danger), 0 0 12px rgba(230, 70, 50, 0.7); }
+}
+
+@keyframes rpg-hud-beat {
+  50% { transform: scale(1.25); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpg-hud.is-low .rpg-hud__bar--hp .rpg-bar,
+  .rpg-hud.is-low .rpg-hud__bar--hp > img {
+    animation: none;
+  }
+
+  .rpg-hud.is-low .rpg-hud__bar--hp .rpg-bar {
+    box-shadow: 0 0 0 calc(var(--px-ui) * 2) var(--danger);
+  }
+}
+
 .rpg-hud__torch {
   color: var(--ember);
 }
@@ -223,6 +277,10 @@ const ICON = '/assets/Icons'
     font-size: 0.95rem;
   }
 
+  .rpg-hud__purse .rpg-hud__gold {
+    font-size: 1.15rem;
+  }
+
   .rpg-hud__dock:empty {
     display: none;
   }
@@ -260,8 +318,21 @@ const ICON = '/assets/Icons'
     height: calc(var(--px-ui) * 9);
   }
 
+  .rpg-hud__bar--hp .rpg-bar--lg {
+    height: calc(var(--px-ui) * 11);
+  }
+
+  .rpg-hud__bar--hp .rpg-bar__label {
+    font-size: 1rem;
+  }
+
   .rpg-hud__purse {
     grid-auto-flow: column;
+  }
+
+  .rpg-hud__purse .rpg-hud__gold {
+    min-height: calc(var(--px-ui) * 13);
+    font-size: 1.05rem;
   }
 }
 </style>

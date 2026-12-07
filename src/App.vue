@@ -101,7 +101,7 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { SAVE_VERSION, alliesInReach, combatViewOf, isGroupCampaign, setPlayerPresence } from './game/engine'
+import { SAVE_VERSION, adoptGeneratedMaps, alliesInReach, combatViewOf, isGroupCampaign, npcStateFor, setPlayerPresence } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -300,9 +300,7 @@ async function joinRoom({ code, name, classId }) {
       coop.campaignId = offer.info?.campaignId ?? null
     },
     onWelcome: (pid, state) => enterGuestGame(pid, state),
-    onPatch: (ops) => {
-      if (run.value) applyOps(run.value, ops)
-    },
+    onPatch: (ops) => applyHostPatch(ops),
     onEvents: (list) => handleWorldEvents(list),
     onRoster: (players) => {
       coop.roster = players
@@ -331,11 +329,32 @@ function claimGuestCharacter(choice) {
   guestSession?.claim(choice)
 }
 
+/** Une opération qui touche aux cartes générées par la campagne (salles et donjons secrets). */
+const isGeneratedMapOp = (op) => op?.p?.[0] === 'world' && op.p[1] === 'generatedMaps'
+
+/**
+ * L'invité applique des changements venus de l'hôte. Les cartes générées passent d'abord et sont
+ * inscrites au registre de cet appareil : quand un personnage y arrive, la carte est déjà connue.
+ */
+function applyHostPatch(ops) {
+  if (!run.value) return
+  const maps = ops.filter(isGeneratedMapOp)
+  if (!maps.length) {
+    applyOps(run.value, ops)
+    return
+  }
+  applyOps(run.value, maps)
+  adoptGeneratedMaps(toRaw(run.value))
+  applyOps(run.value, ops.filter((op) => !isGeneratedMapOp(op)))
+}
+
 function enterGuestGame(pid, state) {
   const arriving = !run.value
   coop.localPid = pid
   coop.offer = null
   coop.lobbyOpen = false
+  // les cartes secrètes déjà générées chez l'hôte : à connaître avant le premier affichage
+  adoptGeneratedMaps(state)
   run.value = state
   currentCampaignId.value = null
   syncMapPlayerToRun()
@@ -603,6 +622,7 @@ const tutorialEndModal = ref(false)
 const shrineBlessingModal = ref(null)
 const itemDetailModal = ref(null)
 const locationToast = ref('')
+const locationToastLabel = ref('Vous êtes en')
 let locationToastTimer = null
 const inventoryTab = ref('weapon')
 const inventorySelectedId = ref(null)
@@ -773,6 +793,18 @@ watch(currentLever, (lever) => {
   showSpeechBubble('Des leviers... Il doit sûrement y avoir un ordre à respecter.')
 })
 /**
+ * L'énigme d'un PNJ pour le héros (la sienne : résolue ou ratée par lui). Quand un PNJ en a
+ * plusieurs, c'est l'hôte qui tire laquelle : un invité ne lit que ce qui est déjà tiré.
+ */
+function heroRiddle(npc) {
+  if (!run.value || !npc) return null
+  if (coop.role === 'guest' && (npc.riddlePool?.length ?? 0) > 1 && !activeMapState.value?.selectedRiddles?.[npc.id]) {
+    return null
+  }
+  return getNpcRiddle(run.value, heroId.value, npc.id)
+}
+
+/**
  * Ce qu'un PNJ a encore à offrir : 'todo' (quelque chose d'unique nous attend),
  * 'done' (plus rien : on le signale sur la carte et sa fenêtre ne s'ouvre plus),
  * ou null (service permanent : marchand, soigneur, artisan…).
@@ -781,20 +813,22 @@ function npcStatus(npc) {
   if (!run.value || !npc || run.value.metadata?.isTutorial) {
     return null
   }
+  // « déjà fait » se lit pour le héros de cet écran : un autre joueur peut avoir fini, pas lui
+  const mine = npcStateFor(npc, heroId.value)
   if (npc.role === 'challenger') {
-    return npc.completed ? 'done' : 'todo'
+    return mine.completed ? 'done' : 'todo'
   }
   if (npc.role === 'shrine') {
     return hero.value.lunarBlessingReceived ? 'done' : 'todo'
   }
   if (npc.role === 'lore') {
-    const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
+    const riddle = heroRiddle(npc)
     if (riddle && !riddle.locked) return 'todo'
-    return npc.met ? 'done' : 'todo'
+    return mine.met ? 'done' : 'todo'
   }
   if (npc.role === 'quest') {
     const quests = availableQuestsForNpc(run.value, heroId.value, npc.id)
-    if (!quests.length) return npc.met ? 'done' : 'todo'
+    if (!quests.length) return mine.met ? 'done' : 'todo'
     const active = hero.value.quests.active
     const pending = quests.some((quest) => !active.includes(quest.id) || isQuestComplete(run.value, heroId.value, quest.id))
     return pending ? 'todo' : null
@@ -1143,6 +1177,22 @@ const inventoryGroups = computed(() => {
 })
 const inventoryActiveGroup = computed(() => inventoryGroups.value.find((entry) => entry.id === inventoryTab.value) ?? null)
 const newInventoryCount = computed(() => Object.keys(newInventoryItems).length)
+
+/**
+ * Un objet du sac vaut mieux que celui que le héros porte au même emplacement : il peut le manier
+ * (armes par classe), et il apporte plus d'attaque et de défense au total — ou l'emplacement est vide.
+ */
+function isUpgradeFor(item) {
+  if (!run.value || item?.kind !== 'equipment' || !item.slot) return false
+  if (!canWield(hero.value.classId, item)) return false
+  const worn = hero.value.equipment?.[item.slot] ?? null
+  if (worn?.id === item.id) return false
+  const power = (entry) => (entry?.attack ?? 0) + (entry?.defense ?? 0)
+  return !worn || power(item) > power(worn)
+}
+
+/** Parmi les objets nouveaux pas encore vus, ceux qui valent mieux que l'équipement porté. */
+const newUpgradeCount = computed(() => (run.value ? hero.value.inventory.filter((item) => newInventoryItems[item.id] && isUpgradeFor(item)).length : 0))
 const itemDetailItem = computed(() => {
   if (!run.value || !itemDetailModal.value) return null
   const id = itemDetailModal.value
@@ -1517,6 +1567,31 @@ function clearNewInventoryBadges() {
   }
 }
 
+// l'inventaire s'ouvre sur ce que la pastille annonçait : le nouvel objet meilleur que l'équipement porté ;
+// refermé (ou l'onglet « Sac » du campement quitté), ce qui était nouveau a pu être vu
+watch(
+  () => inventoryModalOpen.value,
+  (open, wasOpen) => {
+    if (wasOpen && !open) {
+      clearNewInventoryBadges()
+      return
+    }
+    if (!open || !run.value) return
+    const better = hero.value.inventory.find((item) => newInventoryItems[item.id] && isUpgradeFor(item))
+    const group = better ? inventoryGroups.value.find((entry) => entry.items.some((item) => item.id === better.id)) : null
+    if (group) {
+      inventoryTab.value = group.id
+      inventorySelectedId.value = better.id
+    }
+  },
+)
+watch(
+  () => hubTab.value,
+  (tab, previous) => {
+    if (previous === 'inventory' && tab !== 'inventory') clearNewInventoryBadges()
+  },
+)
+
 function markInventoryItemSeen(itemId) {
   if (!itemId || !newInventoryItems[itemId]) {
     return
@@ -1839,9 +1914,10 @@ const combatSceneStyle = computed(() => {
 })
 const combatTurnLabel = computed(() => {
   if (heroCombat.value?.group) {
-    if (heroCombat.value.party?.[heroId.value]?.down) return 'À terre'
-    if (heroCombat.value.actor !== 'player') return 'Tour des ennemis'
-    return heroWaiting.value ? 'Tour de l’équipe' : 'Ton tour'
+    if (heroCombat.value.party?.[heroId.value]?.down) return 'Tu es à terre'
+    if (heroCombat.value.actor !== 'player' || combatFeedHold.value) return 'Tour des ennemis'
+    if (heroCombat.value.party?.[heroId.value]?.late) return 'Tu joues au prochain tour'
+    return heroWaiting.value ? 'Tu as fini ton tour' : 'À toi de jouer'
   }
   if (heroCombat.value) {
     return heroCombat.value.actor === 'player' ? 'Ton tour' : 'Tour ennemi'
@@ -1854,42 +1930,293 @@ const combatTurnLabel = computed(() => {
   }
   return ''
 })
-/** Combat à plusieurs : les alliés, les ennemis à viser, qui l'on attend. */
+/*
+ * Combat à plusieurs : le fil des actions (tenu par le moteur, voir observeCombatAction) est rejoué
+ * une action après l'autre. Chaque action s'annonce dans un bandeau (« qui, quoi, sur qui, combien »),
+ * fait briller celui qui agit et fait sauter les chiffres au-dessus de ceux qui encaissent ou
+ * récupèrent — y compris quand tous les ennemis jouent dans le même instant.
+ */
+const combatBanner = ref(null)
+/**
+ * Vrai tant que les attaques des ennemis se rejouent à l'écran. Dans le moteur ils ont déjà tous
+ * joué ; l'écran, lui, montre encore leur tour, et la main ne revient qu'à la fin.
+ */
+const combatFeedHold = ref(false)
+/** 'member:<pid>' ou 'foe:<id>' → { flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }] } */
+const combatMarks = reactive({})
+const combatFeedTimers = new Set()
+let combatFeedSeen = 0
+let combatFeedCombatId = null
+let combatFeedBusyUntil = 0
+let combatMarkSeed = 0
+
+function feedTimer(callback, delayMs) {
+  const timer = window.setTimeout(() => {
+    combatFeedTimers.delete(timer)
+    callback()
+  }, Math.max(0, delayMs))
+  combatFeedTimers.add(timer)
+}
+
+function resetCombatFeed() {
+  for (const timer of combatFeedTimers) window.clearTimeout(timer)
+  combatFeedTimers.clear()
+  combatBanner.value = null
+  combatFeedHold.value = false
+  for (const key of Object.keys(combatMarks)) delete combatMarks[key]
+  combatFeedBusyUntil = 0
+}
+
+function markOf(key) {
+  return (combatMarks[key] ??= { flash: '', acting: false, popups: [] })
+}
+
+function markView(key) {
+  const mark = combatMarks[key]
+  return { flash: mark?.flash ?? '', acting: Boolean(mark?.acting), popups: mark?.popups ?? [] }
+}
+
+/** Deux ennemis du même nom se distinguent par un numéro : { id → nom affiché }. */
+function foeLabelsOf(view) {
+  const foes = view?.foes ?? []
+  const count = {}
+  for (const foe of foes) count[foe.enemyName] = (count[foe.enemyName] ?? 0) + 1
+  const rank = {}
+  const labels = {}
+  for (const foe of foes) {
+    rank[foe.enemyName] = (rank[foe.enemyName] ?? 0) + 1
+    labels[foe.enemyRefId] = count[foe.enemyName] > 1 ? `${foe.enemyName} ${rank[foe.enemyName]}` : foe.enemyName
+  }
+  return labels
+}
+
+/** Joue une ligne du fil : bandeau (affiché `lifeMs`), acteur mis en avant, chiffres sur ceux qu'elle touche. */
+function showFeedEntry(entry, lifeMs = 1600) {
+  const view = heroCombat.value
+  if (!view?.group || !run.value) return
+  const me = heroId.value
+  const foeLabels = foeLabelsOf(view)
+  const foeName = (foe) => foeLabels[foe?.id] ?? foe?.name ?? 'Ennemi'
+  const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
+  const mine = entry.side === 'player' && entry.pid === me
+  const visibleFoe = view.enemyRefId
+
+  // qui agit
+  const actingKey = entry.side === 'player' ? `member:${entry.pid}` : entry.side === 'enemy' ? `foe:${entry.foe?.id}` : ''
+  if (actingKey) {
+    const mark = markOf(actingKey)
+    mark.acting = true
+    feedTimer(() => { mark.acting = false }, 800)
+  }
+
+  // ce que chacun y gagne ou y perd
+  const targets = []
+  for (const effect of entry.effects ?? []) {
+    const kind = effect.delta > 0 ? 'heal' : 'damage'
+    const amount = Math.abs(effect.delta)
+    const key = `${effect.on}:${effect.id}`
+    if (amount) {
+      const mark = markOf(key)
+      const popup = { id: `m${(combatMarkSeed += 1)}`, label: `${kind === 'heal' ? '+' : '−'}${amount}`, kind }
+      mark.flash = kind === 'heal' ? 'heal' : 'hit'
+      mark.popups.push(popup)
+      feedTimer(() => {
+        const index = mark.popups.findIndex((item) => item.id === popup.id)
+        if (index >= 0) mark.popups.splice(index, 1)
+        if (!mark.popups.length) mark.flash = ''
+      }, 1100)
+      // les deux acteurs de la scène : le héros et sa cible
+      if (effect.on === 'member' && effect.id === me) {
+        pushCombatPopup('player', amount, kind)
+        if (kind === 'damage' && (hero.value?.hp ?? 0) > 0) triggerHit('player')
+      } else if (effect.on === 'foe' && effect.id === visibleFoe && !effect.gone) {
+        pushCombatPopup('enemy', amount, kind)
+        if (kind === 'damage') triggerHit('enemy')
+      }
+    }
+    targets.push({
+      name: effect.on === 'member' ? nameOf(effect.id) : foeName(effect),
+      amount: amount ? `${kind === 'heal' ? '+' : '−'}${amount}` : '',
+      kind,
+      note: effect.gone ? 'vaincu' : effect.on === 'member' && run.value.players[effect.id]?.dead ? 'à terre' : '',
+      mine: effect.on === 'member' && effect.id === me,
+    })
+  }
+  if (!targets.length && entry.kind === 'attack') {
+    // un coup sans effet (esquive, parade, bouclier) : on dit quand même qui était visé
+    targets.push(
+      entry.side === 'enemy'
+        ? { name: nameOf(entry.pid), amount: '', kind: 'none', note: 'aucun dégât', mine: entry.pid === me }
+        : { name: foeName(entry.foe), amount: '', kind: 'none', note: 'aucun dégât', mine: false },
+    )
+  }
+  // les ennemis d'abord quand un joueur frappe, les joueurs d'abord quand un ennemi frappe
+  targets.sort((a, b) => Number(b.mine) - Number(a.mine))
+
+  const banner = {
+    id: entry.seq,
+    tone: entry.side === 'enemy' ? 'enemy' : entry.side === 'tick' ? 'tick' : mine ? 'self' : 'ally',
+    actor: entry.side === 'enemy' ? foeName(entry.foe) : entry.side === 'tick' ? '' : nameOf(entry.pid),
+    label: entry.label ?? '',
+    targets,
+    hitsMe: entry.side === 'enemy' && targets.some((target) => target.mine && target.kind === 'damage'),
+  }
+  combatBanner.value = banner
+  feedTimer(() => {
+    if (combatBanner.value?.id === banner.id) combatBanner.value = null
+  }, lifeMs)
+
+  // la scène : le héros frappe ; l'ennemi affiché frappe le héros, ou s'agite quand il vise un allié
+  if (mine && (entry.kind === 'attack' || entry.kind === 'skill')) {
+    animateCombatAction('player', entry.kind === 'skill' ? inferSkillAnimationStyle(findCombatSkillByName('player', entry.label)) : 'physical')
+  } else if (entry.side === 'player' && (entry.kind === 'attack' || entry.kind === 'skill')) {
+    playCombatSound(COMBAT_SOUND_BANK.playerAttack, 0.1)
+  } else if (entry.side === 'enemy') {
+    if (entry.foe?.id === visibleFoe && entry.pid === me) {
+      animateCombatAction('enemy', entry.kind === 'skill' ? inferSkillAnimationStyle(findCombatSkillByName('enemy', entry.label)) : 'physical')
+    } else {
+      if (entry.foe?.id === visibleFoe) setActorState('enemy', 'cast', 360)
+      playCombatSound(COMBAT_SOUND_BANK.enemyAttack, entry.pid === me ? 0.2 : 0.1)
+    }
+  }
+}
+
+/** Met des lignes du fil en file : une action à la fois, sauf celles du héros, jouées tout de suite. */
+function enqueueFeed(entries) {
+  const now = performance.now()
+  const me = heroId.value
+  // une seconde par action, un peu moins quand il y en a beaucoup (jamais sous 0,7 s : il faut pouvoir lire)
+  const step = Math.max(700, Math.min(1000, Math.round(6000 / Math.max(1, entries.length))))
+  let at = Math.max(now, combatFeedBusyUntil)
+  let enemies = false
+  for (const entry of entries) {
+    if (entry.side === 'player' && entry.pid === me) {
+      showFeedEntry(entry)
+      continue
+    }
+    enemies ||= entry.side === 'enemy'
+    const pace = entry.side === 'tick' ? Math.min(700, step) : step
+    // le bandeau reste un instant de plus que son tour : le dernier s'efface quand la main revient
+    feedTimer(() => showFeedEntry(entry, pace + 300), at - now)
+    at += pace
+  }
+  combatFeedBusyUntil = at
+  if (enemies) {
+    combatFeedHold.value = true
+    // la main revient un instant après le dernier coup, le temps de le lire
+    feedTimer(() => {
+      if (performance.now() >= combatFeedBusyUntil - 20) combatFeedHold.value = false
+    }, at - now + 300)
+  }
+}
+
+watch(
+  () => [heroCombat.value?.id ?? null, heroCombat.value?.group ? (heroCombat.value.feedSeq ?? 0) : 0],
+  ([combatId, seq]) => {
+    if (!combatId) {
+      resetCombatFeed()
+      combatFeedCombatId = null
+      combatFeedSeen = 0
+      return
+    }
+    if (combatId !== combatFeedCombatId) {
+      // on arrive dans ce combat : son passé ne se rejoue pas
+      resetCombatFeed()
+      combatFeedCombatId = combatId
+      combatFeedSeen = seq
+      return
+    }
+    if (seq <= combatFeedSeen) return
+    const fresh = (heroCombat.value.feed ?? []).filter((entry) => entry.seq > combatFeedSeen)
+    combatFeedSeen = seq
+    if (!combatIntroActive.value) enqueueFeed(fresh)
+  },
+)
+
+/** Combat à plusieurs : la phase en cours, les alliés, les ennemis à viser, l'action annoncée. */
 const combatGroupView = computed(() => {
   const view = heroCombat.value
   if (!view?.group || !run.value) return null
   const party = view.party ?? {}
+  const me = heroId.value
+  // tant que les attaques ennemies se rejouent, l'écran est encore au tour des ennemis
+  const teamPhase = view.actor === 'player' && !combatFeedHold.value
+  const stateOf = (pid) => {
+    const entry = party[pid] ?? {}
+    if (entry.down) return 'down'
+    if (!teamPhase) return 'idle'
+    if (entry.ready && entry.late) return 'late'
+    return entry.ready ? 'done' : 'play'
+  }
+  const STATE_LABELS = { down: 'à terre', done: 'a fini', play: 'joue', late: 'arrive', idle: '' }
+  // celui que les ennemis visent le plus souvent : le joueur debout le plus menaçant
+  const standing = view.participants.filter((pid) => !party[pid]?.down)
+  const top = [...standing].sort((a, b) => (party[b]?.threat ?? 0) - (party[a]?.threat ?? 0))[0]
+  const aimed = standing.length > 1 && (party[top]?.threat ?? 0) > 0 ? top : null
   const ordered = [...view.participants].sort((a, b) => (party[a]?.joined ?? 0) - (party[b]?.joined ?? 0))
   const allies = ordered
-    .filter((pid) => pid !== heroId.value)
+    .filter((pid) => pid !== me)
     .map((pid) => {
       const player = run.value.players[pid]
+      const state = stateOf(pid)
       return {
         pid,
         name: player?.name ?? '?',
         icon: `/assets/Icons/class_${player?.classId}.svg`,
         hp: player?.hp ?? 0,
         maxHp: derivedStats(run.value, pid).maxHp,
-        ready: Boolean(party[pid]?.ready),
-        down: Boolean(party[pid]?.down),
+        state,
+        stateLabel: STATE_LABELS[state],
+        aimed: pid === aimed,
+        ...markView(`member:${pid}`),
       }
     })
+  const foeLabels = foeLabelsOf(view)
   const foes = (view.foes ?? []).map((foe) => ({
     id: foe.enemyRefId,
-    name: foe.enemyName,
+    name: foeLabels[foe.enemyRefId] ?? foe.enemyName,
     hp: foe.enemyHp,
     maxHp: foe.enemyStats?.maxHp ?? 1,
     boss: Boolean(foe.enemyIsBoss),
     selected: foe.enemyRefId === view.enemyRefId,
+    ...markView(`foe:${foe.enemyRefId}`),
   }))
-  const pending = allies.filter((ally) => !ally.ready && !ally.down).map((ally) => ally.name)
-  let waiting = ''
-  if (party[heroId.value]?.down) waiting = 'Tu es à terre : un allié peut te relever avec une pierre de résurrection.'
-  else if (view.actor === 'player' && heroWaiting.value && pending.length) waiting = `En attente de ${pending.join(', ')}…`
+  const list = (names) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} et ${names.at(-1)}` : names[0] ?? '')
+  const pending = allies.filter((ally) => ally.state === 'play').map((ally) => ally.name)
+  const mine = stateOf(me)
+  let phase = 'mine'
+  let detail = ''
+  if (mine === 'down') {
+    phase = 'down'
+    detail = 'Un allié peut te relever : pierre de résurrection ou sort de guérisseur.'
+  } else if (!teamPhase) {
+    phase = 'enemies'
+    detail = 'Regarde qui ils attaquent.'
+  } else if (mine === 'play') {
+    detail = pending.length
+      ? `${list(pending)} ${pending.length > 1 ? 'jouent' : 'joue'} en même temps que toi.`
+      : 'Tes alliés ont fini : les ennemis attendent ta fin de tour.'
+  } else if (mine === 'late') {
+    phase = 'allies'
+    detail = pending.length ? `${list(pending)} ${pending.length > 1 ? 'finissent' : 'finit'} ce tour, puis les ennemis jouent.` : 'Les ennemis vont jouer.'
+  } else {
+    phase = 'allies'
+    detail = pending.length ? `On attend ${list(pending)}.` : 'Les ennemis vont jouer.'
+  }
   const canRevive = (hero.value?.materials?.resurrection_stone ?? 0) > 0 || (hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40)
-  // le temps qui reste à l'équipe, annoncé quand il commence à presser
-  const timer = view.actor === 'player' && view.phaseLeft != null && view.phaseLeft <= 30 ? `Encore ${view.phaseLeft} s pour l’équipe` : ''
-  return { allies, foes, waiting, timer, canRevive }
+  // le temps qui reste à l'équipe : toujours affiché, pressant sur la fin
+  const timer = teamPhase && view.phaseLeft != null ? { seconds: view.phaseLeft, urgent: view.phaseLeft <= 15 } : null
+  return {
+    phase,
+    detail,
+    timer,
+    allies,
+    foes,
+    canRevive,
+    aimedAtMe: aimed === me,
+    me: { state: mine, ...markView(`member:${me}`) },
+    banner: combatBanner.value,
+  }
 })
 
 /** Ce qu'il reste dans la bourse ouverte : elle se referme quand elle est vide ou hors de portée. */
@@ -2772,6 +3099,10 @@ function processCombatLogEntry(entry, delayMs = 0) {
   if (!run.value) {
     return
   }
+  if (heroCombat.value?.group) {
+    // à plusieurs, une ligne du journal ne dit pas qui frappe qui : c'est le fil du combat qui anime
+    return
+  }
   const text = normalizeCombatLog(entry)
   const lower = text.toLowerCase()
   const playerName = hero.value.name.toLowerCase()
@@ -2953,6 +3284,10 @@ watch(
   () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp, heroCombat.value.enemyRefId] : null),
   (current, previous) => {
     if (!current || !previous) {
+      return
+    }
+    if (heroCombat.value?.group) {
+      // à plusieurs, les chiffres viennent du fil du combat, un coup après l'autre
       return
     }
     const [playerHp, enemyHp, enemyId] = current
@@ -4010,11 +4345,36 @@ function announceMerchantOnMap(showArrival = true) {
   }
 }
 
-function showLocationToast(mapName) {
+function showLocationToast(mapName, label = 'Vous êtes en') {
   if (locationToastTimer) clearTimeout(locationToastTimer)
+  locationToastLabel.value = label
   locationToast.value = mapName
   locationToastTimer = setTimeout(() => { locationToast.value = '' }, 3500)
 }
+
+/*
+ * Le dernier monstre de la carte est tombé (voir noteMapCleared dans le moteur) : on l'annonce une
+ * fois, sans rien bloquer, dès que l'écran est libre — combat et fenêtre de butin refermés. La
+ * pastille « nettoyée » du cadre de la carte, elle, reste.
+ */
+const clearedNoticePending = ref(false)
+const mapClearedView = computed(() => Boolean(run.value && activeMapState.value?.cleared && !activeMapState.value.enemies.some((enemy) => enemy.alive)))
+watch(
+  () => [hero.value?.mapId ?? '', Boolean(run.value && activeMapState.value?.cleared)],
+  ([mapId, cleared], [previousMapId, wasCleared] = []) => {
+    if (mapId !== previousMapId) clearedNoticePending.value = false
+    else if (cleared && !wasCleared) clearedNoticePending.value = true
+  },
+)
+watch(
+  () => clearedNoticePending.value && !activeCombatView.value && !lootModal.value && !hero.value?.pendingLootModal && !hero.value?.levelUpModal,
+  (ready) => {
+    if (!ready) return
+    clearedNoticePending.value = false
+    showLocationToast('Plus aucun monstre ici', 'Zone nettoyée')
+    playSfx('sparkle')
+  },
+)
 
 function startNewGame() {
   if (campaignSlotsFull.value) {
@@ -4787,8 +5147,30 @@ async function confirmPortalMove() {
     return
   }
 
-  const result = await act('usePortalAtPosition')
   portalConfirmModal.value = null
+  await usePortalHere()
+}
+
+let portalInFlight = false
+
+/**
+ * Le héros prend le portail sur lequel il se tient. Chez un invité la réponse vient de l'hôte : en
+ * l'attendant, on ne lance ni un second passage ni un pas.
+ */
+async function usePortalHere() {
+  if (!run.value || portalInFlight) {
+    return
+  }
+  portalInFlight = true
+  let result
+  try {
+    result = await act('usePortalAtPosition')
+  } finally {
+    portalInFlight = false
+  }
+  if (!result || !run.value) {
+    return
+  }
   if (!result.ok) {
     if (result.reason) {
       setInfo(result.reason)
@@ -4836,7 +5218,7 @@ async function stepHero(dx, dy) {
   if (!run.value) {
     return
   }
-  if (portalConfirmModal.value) {
+  if (portalConfirmModal.value || portalInFlight) {
     return
   }
   const previousMapId = hero.value.mapId
@@ -4861,9 +5243,10 @@ async function stepHero(dx, dy) {
     }
     if (result.portalPrompt) {
       if (result.portalPrompt.type === 'secret') {
-        // Portail secret → sauter la confirmation, afficher directement le choix campement/direct
-        portalConfirmModal.value = portalModalFromPrompt(result.portalPrompt)
-        confirmPortalMove()
+        // Portail secret → pas de confirmation : directement le choix campement / entrer. Aucune
+        // fenêtre intermédiaire n'est ouverte (chez un invité elle s'affichait le temps de la réponse
+        // de l'hôte, puis disparaissait toute seule).
+        usePortalHere()
       } else {
         portalConfirmModal.value = portalModalFromPrompt(result.portalPrompt)
       }
@@ -5030,7 +5413,7 @@ async function openNpcPanel() {
     playSfx('deny')
     return
   }
-  const firstMeeting = !npc.met
+  const firstMeeting = !npcStateFor(npc, heroId.value).met
   void act('markNpcMet', npc.id)
   if (npc.role === 'challenger') {
     challengeModal.value = { npcId: npc.id, npcName: npc.name, result: null }
@@ -5189,7 +5572,7 @@ function openRiddle(npc) {
   if (!run.value || !npc) {
     return
   }
-  const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
+  const riddle = heroRiddle(npc)
   if (!riddle) {
     return
   }
@@ -5258,7 +5641,7 @@ async function npcAction(action, payload = null) {
   }
 
   if (action === 'lore') {
-    const riddle = getNpcRiddle(run.value, heroId.value, currentNpc.value.id)
+    const riddle = heroRiddle(currentNpc.value)
     if (riddle && !riddle.locked) {
       openRiddle(currentNpc.value)
     } else {
@@ -5388,7 +5771,7 @@ function normalAttackReady() {
 }
 
 async function useSkillAction(skillId) {
-  if (!run.value) {
+  if (!run.value || combatFeedHold.value) {
     return
   }
   const result = await act('playerUseSkill', skillId)
@@ -5399,7 +5782,7 @@ async function useSkillAction(skillId) {
 }
 
 async function useNormalAttack() {
-  if (!run.value) {
+  if (!run.value || combatFeedHold.value) {
     return
   }
   const result = await act('playerNormalAttack')
@@ -5410,7 +5793,7 @@ async function useNormalAttack() {
 }
 
 async function attemptFleeAction() {
-  if (!run.value) {
+  if (!run.value || combatFeedHold.value) {
     return
   }
   const result = await act('fleeCombat')
@@ -5423,7 +5806,7 @@ async function attemptFleeAction() {
 }
 
 async function endTurnAction() {
-  if (!run.value) {
+  if (!run.value || combatFeedHold.value) {
     return
   }
   await act('endPlayerTurn')
@@ -5779,9 +6162,9 @@ const npcServicesView = computed(() => {
   const player = hero.value
   if (!npc || !player) return []
   if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
-    const riddle = getNpcRiddle(run.value, heroId.value, npc.id)
+    const riddle = heroRiddle(npc)
     if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter l’énigme', icon: GLYPHS.scroll }]
-    if (npc.hintGiven) return []
+    if (npcStateFor(npc, heroId.value).hintGiven) return []
     return [{ id: 'lore', label: 'Un indice ?', icon: GLYPHS.scroll }]
   }
   if (npc.role === 'healer') {
@@ -6098,7 +6481,7 @@ const combatPlayerView = computed(() => {
 const combatEnemyView = computed(() => {
   const view = activeCombatView.value
   return {
-    name: view?.enemyName ?? '',
+    name: (view?.group ? foeLabelsOf(view)[view.enemyRefId] : null) ?? view?.enemyName ?? '',
     boss: Boolean(view?.enemyIsBoss),
     hp: view?.enemyHp ?? 0,
     maxHp: view?.enemyStats?.maxHp ?? 1,
@@ -6206,6 +6589,8 @@ function inventorySlotView(item) {
     qualityIcon: itemQuality(item)?.icon ?? '',
     // arme d'une autre classe : la case porte un cadenas
     unusable: isWeapon(item) && !canWield(hero.value?.classId, item),
+    // mieux que l'objet porté au même emplacement : la case porte une flèche
+    upgrade: isUpgradeFor(item),
   }
 }
 
@@ -6435,7 +6820,14 @@ function closeSystemMenu() {
 }
 
 const dockActions = computed(() => [
-  { id: 'inventory', icon: '/assets/Icons/backpack.png', label: 'Inventaire (I)', badge: newInventoryCount.value, run: () => { inventoryModalOpen.value = true } },
+  {
+    id: 'inventory',
+    icon: '/assets/Icons/backpack.png',
+    label: newUpgradeCount.value ? 'Inventaire (I) — mieux que ton équipement !' : newInventoryCount.value ? 'Inventaire (I) — nouvel objet' : 'Inventaire (I)',
+    badge: newInventoryCount.value,
+    badgeTone: newUpgradeCount.value ? 'up' : '',
+    run: () => { inventoryModalOpen.value = true },
+  },
   { id: 'skills', icon: '/assets/Icons/sword.png', label: 'Compétences (K)', badge: 0, run: () => { skillsModalOpen.value = true } },
   { id: 'passives', icon: '/assets/Icons/skills.png', label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
   { id: 'stats', icon: '/assets/Icons/armor.png', label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
@@ -6827,6 +7219,7 @@ onBeforeUnmount(() => {
         :xp="hero.xp"
         :next-xp="hero.nextXp"
         :gold="hero.gold"
+        :low="!hero.dead && hero.hp <= stats.maxHp * 0.3"
         :torch-steps="hero.visionBoostSteps ?? 0"
         :portrait="playerPortrait"
         :sprite-style="animatedSpriteStripStyle"
@@ -6839,6 +7232,7 @@ onBeforeUnmount(() => {
           :icon="entry.icon"
           :label="entry.label"
           :badge="entry.badge"
+          :badge-tone="entry.badgeTone"
           :active="entry.active"
           @click="entry.run"
         />
@@ -6846,7 +7240,7 @@ onBeforeUnmount(() => {
 
       <Transition name="location-toast">
         <div v-if="locationToast && !activeCombatView" class="location-toast" aria-live="polite">
-          <span class="location-toast-label">Vous êtes en</span>
+          <span class="location-toast-label">{{ locationToastLabel }}</span>
           <strong class="location-toast-name">{{ locationToast }}</strong>
         </div>
       </Transition>
@@ -6855,7 +7249,9 @@ onBeforeUnmount(() => {
         <div class="gs-stage" :class="{ 'gs-stage--pad-right': controlPrefs.padSide === 'right' }">
           <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': mapViewCols, '--grid-rows': activeMap.height }">
             <header class="rpg-panel__title">{{ activeMap.name }}</header>
-            <span v-tip="'Niveaux recommandés'" class="gs-map__levels rpg-chip">Niv. {{ activeMap.levelRange }}</span>
+            <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
+              Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
+            </span>
             <span
               v-if="mapPartView"
               v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
@@ -6880,23 +7276,6 @@ onBeforeUnmount(() => {
             :label="`Carte : ${activeMap.name}`"
             @cell-click="clickCell"
           />
-            <!-- le groupe : en bas du cadre de la carte, sur la rangée de mur du bord -->
-            <aside v-if="partyView.length" class="gs-party" aria-label="Le groupe">
-              <span
-                v-for="member in partyView"
-                :key="member.pid"
-                class="gs-party__member"
-                :class="[`is-${member.state}`, { 'is-elsewhere': !member.here }]"
-                tabindex="0"
-                v-tip="`${member.name} — ${member.here ? member.stateLabel || 'sur ta carte' : member.where + (member.stateLabel ? ', ' + member.stateLabel : '')}`"
-              >
-                <img :src="member.icon" alt="" />
-                <span class="gs-party__name">{{ member.name }}</span>
-                <span class="gs-party__hp" :aria-label="`${member.hp} points de vie sur ${member.maxHp}`">
-                  <i :style="{ width: `${Math.max(0, Math.min(100, (member.hp / Math.max(1, member.maxHp)) * 100))}%` }"></i>
-                </span>
-              </span>
-            </aside>
             <div
               v-if="interactionOptions.length"
               class="gs-targets"
@@ -6922,8 +7301,28 @@ onBeforeUnmount(() => {
                 <span>{{ option.name }}</span>
               </button>
             </div>
-            <p v-if="infoMessage" class="gs-info" role="status">{{ infoMessage }}</p>
+            <p v-if="infoMessage" class="gs-info" :class="{ 'gs-info--top': interactionOptionsOnTop }" role="status">{{ infoMessage }}</p>
           </article>
+
+          <!-- le groupe : une rangée sous la carte (la carte reste entièrement dégagée) -->
+          <aside v-if="partyView.length" class="gs-party" aria-label="Le groupe">
+            <span
+              v-for="member in partyView"
+              :key="member.pid"
+              class="gs-party__member"
+              :class="[`is-${member.state}`, { 'is-elsewhere': !member.here }]"
+              tabindex="0"
+              v-tip="`${member.name} — ${member.here ? member.stateLabel || 'sur ta carte' : member.where + (member.stateLabel ? ', ' + member.stateLabel : '')}`"
+            >
+              <img :src="member.icon" alt="" />
+              <span class="gs-party__name">{{ member.name }}</span>
+              <span class="gs-party__hp" :aria-label="`${member.hp} points de vie sur ${member.maxHp}`">
+                <i :style="{ width: `${Math.max(0, Math.min(100, (member.hp / Math.max(1, member.maxHp)) * 100))}%` }"></i>
+                <b>{{ member.hp }}</b>
+              </span>
+              <small v-if="member.stateLabel || !member.here" class="gs-party__where">{{ member.stateLabel || 'ailleurs' }}</small>
+            </span>
+          </aside>
 
           <div v-if="!heroCombat" class="gs-controls">
             <VirtualPad class="gs-controls__pad" @press="gameInput.pressDirection" @release="gameInput.releaseDirection" />
@@ -6953,6 +7352,27 @@ onBeforeUnmount(() => {
 
         <aside class="gs-side" aria-label="Équipement et butin">
           <button type="button" class="rpg-modal__close gs-side__close" aria-label="Fermer" @click="sideSheetOpen = false"></button>
+
+          <!-- grand écran : le groupe est ici (sur téléphone, c'est la rangée sous la carte) -->
+          <section v-if="partyView.length" class="rpg-panel gs-card gs-party-card">
+            <header class="rpg-panel__title">Groupe</header>
+            <ul class="gs-party-list">
+              <li
+                v-for="member in partyView"
+                :key="member.pid"
+                class="gs-party__member gs-party__member--wide"
+                :class="[`is-${member.state}`, { 'is-elsewhere': !member.here }]"
+              >
+                <img :src="member.icon" alt="" />
+                <span class="gs-party__name">{{ member.name }} <small>niv. {{ member.level }}</small></span>
+                <span class="gs-party__hp" :aria-label="`${member.hp} points de vie sur ${member.maxHp}`">
+                  <i :style="{ width: `${Math.max(0, Math.min(100, (member.hp / Math.max(1, member.maxHp)) * 100))}%` }"></i>
+                  <b>{{ member.hp }} / {{ member.maxHp }}</b>
+                </span>
+                <small class="gs-party__where">{{ member.here ? member.stateLabel || 'sur ta carte' : member.where + (member.stateLabel ? ', ' + member.stateLabel : '') }}</small>
+              </li>
+            </ul>
+          </section>
 
           <section class="rpg-panel gs-card">
             <header class="rpg-panel__title">Équipement</header>
@@ -7004,6 +7424,7 @@ onBeforeUnmount(() => {
           :icon="entry.icon"
           :label="entry.label"
           :badge="entry.badge"
+          :badge-tone="entry.badgeTone"
           :active="entry.active"
           tip-side="top"
           @click="entry.run"
@@ -7192,13 +7613,13 @@ onBeforeUnmount(() => {
         </div>
         <CombatScreen
           v-show="!combatIntroActive"
-          :actor="activeCombatView.actor ?? 'player'"
+          :actor="combatFeedHold ? 'enemy' : (activeCombatView.actor ?? 'player')"
           :turn-label="combatTurnLabel"
           :outro="heroCombat ? '' : (combatOutro?.result ?? '')"
           :warning="combatWarning"
           :hint="combatHint"
           :live="Boolean(heroCombat)"
-          :can-act="heroCombat?.actor === 'player' && !heroWaiting"
+          :can-act="heroCombat?.actor === 'player' && !heroWaiting && !combatFeedHold"
           :group="combatGroupView"
           :player="combatPlayerView"
           :enemy="combatEnemyView"

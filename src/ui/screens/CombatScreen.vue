@@ -45,8 +45,16 @@ const props = defineProps({
   highlight: { type: String, default: '' },
   sceneStyle: { type: Object, default: null },
   /**
-   * Combat à plusieurs : { allies: [{ pid, name, icon, hp, maxHp, ready, down }], foes: [{ id, name, hp,
-   * maxHp, boss, selected }], waiting: 'texte', timer: 'texte', canRevive } ; null en duel.
+   * Combat à plusieurs (null en duel) :
+   *   phase     : 'mine' | 'allies' | 'enemies' | 'down'      detail : une phrase sur ce qu'on attend
+   *   timer     : { seconds, urgent } | null                   le temps qui reste à l'équipe
+   *   me        : { state, flash, acting, popups }             aimedAtMe : les ennemis me visent d'abord
+   *   allies    : [{ pid, name, icon, hp, maxHp, state: 'play' | 'done' | 'late' | 'down' | 'idle', stateLabel,
+   *                 aimed, flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }] }]
+   *   foes      : [{ id, name, hp, maxHp, boss, selected, flash, acting, popups }]
+   *   banner    : { id, tone: 'self' | 'ally' | 'enemy' | 'tick', actor, label, hitsMe,
+   *                 targets: [{ name, amount, kind, note, mine }] } | null   l'action en cours
+   *   canRevive : le héros peut relever un allié à terre
    */
   group: { type: Object, default: null },
 })
@@ -161,10 +169,14 @@ watch(itemCount, (count) => {
 </script>
 
 <template>
-  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct }" :data-actor="actor || 'player'">
+  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group) }" :data-actor="actor || 'player'">
     <section class="cb__stage" :style="sceneStyle">
       <div class="cb__plate cb__plate--player" :class="{ 'is-active': actor === 'player' }">
-        <strong class="cb__name">{{ player.name }}</strong>
+        <strong class="cb__name">
+          {{ player.name }}
+          <em v-if="group" class="cb__me">toi</em>
+          <span v-if="group?.aimedAtMe" class="cb__aim" v-tip="'Les ennemis visent le plus souvent le joueur le plus menaçant : toi, en ce moment.'"><img :src="GLYPHS.target" alt="" />visé</span>
+        </strong>
         <RpgBar kind="hp" :value="player.hp" :max="player.maxHp" show-value label="Points de vie" />
         <RpgBar kind="mana" :value="player.mana" :max="player.maxMana" show-value label="Mana" />
         <div class="cb__aps" data-tuto="player-ap" :class="{ 'is-tuto': highlight === 'player-ap' }" v-tip="`Points d’action : ${player.ap} / ${player.maxAp}`">
@@ -174,13 +186,27 @@ watch(itemCount, (count) => {
           <span v-for="pill in player.effects" :key="pill.id" class="cb__effect" :class="pill.cls">{{ pill.label }}<small v-if="pill.turns > 0">{{ pill.turns }}</small></span>
         </div>
         <ul v-if="group?.allies?.length" class="cb__allies" aria-label="Tes alliés dans ce combat">
-          <li v-for="ally in group.allies" :key="ally.pid" class="cb__ally" :class="{ 'is-down': ally.down, 'is-ready': ally.ready && !ally.down }">
-            <img :src="ally.icon" alt="" />
-            <span class="cb__ally-name">{{ ally.name }}</span>
-            <span class="cb__ally-hp" :aria-label="`${ally.hp} points de vie sur ${ally.maxHp}`"><i :style="{ width: `${Math.max(0, Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100))}%` }"></i></span>
-            <small class="cb__ally-state" :data-short="ally.down ? '✝' : ally.ready ? '✓' : '…'">{{ ally.down ? 'à terre' : ally.ready ? 'a fini' : 'joue' }}</small>
+          <li
+            v-for="ally in group.allies"
+            :key="ally.pid"
+            class="cb__tok"
+            :class="[`is-${ally.state}`, { 'is-acting': ally.acting, 'is-hit': ally.flash === 'hit', 'is-healed': ally.flash === 'heal' }]"
+          >
+            <img class="cb__tok-icon" :src="ally.icon" alt="" />
+            <span class="cb__tok-name">
+              <span class="cb__tok-label">{{ ally.name }}</span>
+              <img v-if="ally.aimed" class="cb__tok-aim" :src="GLYPHS.target" alt="Visé par les ennemis" v-tip="'Les ennemis le visent le plus souvent : c’est le joueur le plus menaçant.'" />
+            </span>
+            <small v-if="ally.stateLabel" class="cb__tok-state">{{ ally.stateLabel }}</small>
+            <span class="cb__tok-hp" :aria-label="`${ally.hp} points de vie sur ${ally.maxHp}`">
+              <i :style="{ width: `${Math.max(0, Math.min(100, (ally.hp / Math.max(1, ally.maxHp)) * 100))}%` }"></i>
+              <b>{{ ally.hp }} / {{ ally.maxHp }}</b>
+            </span>
+            <span class="cb__tok-pops" aria-hidden="true">
+              <b v-for="popup in ally.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+            </span>
             <button
-              v-if="ally.down && group.canRevive"
+              v-if="ally.state === 'down' && group.canRevive"
               type="button"
               class="cb__ally-revive"
               :disabled="!canAct"
@@ -194,15 +220,25 @@ watch(itemCount, (count) => {
       </div>
 
       <div class="cb__turn">
-        <span class="cb__turn-pill" :class="{ 'is-enemy': actor === 'enemy', 'is-win': outro === 'victory', 'is-loss': outro === 'defeat' }">{{ turnLabel }}</span>
+        <span
+          class="cb__turn-pill"
+          :class="{ 'is-enemy': actor === 'enemy' || group?.phase === 'down', 'is-win': outro === 'victory', 'is-loss': outro === 'defeat', 'is-waiting': group?.phase === 'allies' }"
+        >{{ turnLabel }}</span>
         <p v-if="warning" class="cb__warning"><img :src="GLYPHS.skull" alt="" />{{ warning }}</p>
         <p v-if="hint" class="cb__hint">{{ hint }}</p>
-        <p v-if="group?.waiting" class="cb__hint cb__waiting" role="status">{{ group.waiting }}</p>
-        <p v-if="group?.timer" class="cb__hint cb__timer">{{ group.timer }}</p>
+        <p v-if="group && !outro" class="cb__phase" :class="`is-${group.phase}`" role="status">
+          <span v-if="group.detail">{{ group.detail }}</span>
+          <b v-if="group.timer" class="cb__clock" :class="{ 'is-urgent': group.timer.urgent }" v-tip="'Temps qu’il reste à l’équipe avant que les ennemis jouent'">
+            <img :src="GLYPHS.hourglass" alt="Temps restant" />{{ group.timer.seconds }} s
+          </b>
+        </p>
       </div>
 
       <div class="cb__plate cb__plate--enemy" :class="{ 'is-active': actor === 'enemy', 'is-boss': enemy.boss }">
-        <strong class="cb__name"><img v-if="enemy.boss" :src="GLYPHS.skull" alt="Boss" v-tip="'Boss'" />{{ enemy.name }}</strong>
+        <strong class="cb__name">
+          <img v-if="enemy.boss" :src="GLYPHS.skull" alt="Boss" v-tip="'Boss'" />{{ enemy.name }}
+          <em v-if="group" class="cb__me cb__me--foe">ta cible</em>
+        </strong>
         <RpgBar kind="hp" :value="enemy.hp" :max="enemy.maxHp" show-value label="Points de vie ennemis" />
         <RpgBar v-if="enemy.hasMana" kind="mana" :value="enemy.mana" :max="enemy.maxMana" show-value label="Mana ennemi" />
         <div class="cb__aps" data-tuto="enemy-ap" :class="{ 'is-tuto': highlight === 'enemy-ap' }" v-tip="`Points d’action : ${enemy.ap} / ${enemy.maxAp}`">
@@ -217,15 +253,25 @@ watch(itemCount, (count) => {
             :key="foe.id"
             type="button"
             role="radio"
-            class="cb__foe"
-            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss }"
+            class="cb__tok cb__tok--foe"
+            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
             :aria-checked="foe.selected"
+            :aria-label="foe.selected ? `${foe.name}, ta cible` : `Viser ${foe.name}`"
             v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
             @click="emit('target', foe.id)"
           >
-            <span class="cb__foe-name">{{ foe.name }}</span>
-            <span class="cb__ally-hp"><i :style="{ width: `${Math.max(0, Math.min(100, (foe.hp / Math.max(1, foe.maxHp)) * 100))}%` }"></i></span>
+            <img class="cb__tok-icon" :src="foe.selected ? GLYPHS.target : foe.boss ? GLYPHS.skull : GLYPHS.sword" alt="" />
+            <span class="cb__tok-name"><span class="cb__tok-label">{{ foe.name }}</span></span>
+            <small class="cb__tok-state">{{ foe.selected ? 'ta cible' : 'viser' }}</small>
+            <span class="cb__tok-hp">
+              <i :style="{ width: `${Math.max(0, Math.min(100, (foe.hp / Math.max(1, foe.maxHp)) * 100))}%` }"></i>
+              <b>{{ foe.hp }} / {{ foe.maxHp }}</b>
+            </span>
+            <span class="cb__tok-pops" aria-hidden="true">
+              <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+            </span>
           </button>
+          <p class="cb__foes-hint">Choisis l’ennemi à viser.</p>
         </div>
       </div>
 
@@ -234,9 +280,36 @@ watch(itemCount, (count) => {
 
       <div class="cb__actors">
         <slot name="fx" />
-        <div class="cb__side"><slot name="player" /></div>
-        <div class="cb__side"><slot name="enemy" /></div>
+        <div class="cb__side">
+          <slot name="player" />
+          <span v-if="group" class="cb__tag cb__tag--me">Toi</span>
+        </div>
+        <div class="cb__side">
+          <slot name="enemy" />
+          <span v-if="group" class="cb__tag cb__tag--foe">Ta cible</span>
+        </div>
       </div>
+
+      <!-- combat à plusieurs : l'action en cours, dite en clair (qui, quoi, sur qui, combien) -->
+      <p
+        v-if="group?.banner"
+        :key="group.banner.id"
+        class="cb__banner"
+        :class="[`is-${group.banner.tone}`, { 'hits-me': group.banner.hitsMe }]"
+        role="status"
+        aria-live="polite"
+      >
+        <strong v-if="group.banner.actor" class="cb__banner-actor">{{ group.banner.actor }}</strong>
+        <span v-if="group.banner.label" class="cb__banner-label">{{ group.banner.label }}</span>
+        <template v-if="group.banner.targets.length">
+          <i v-if="group.banner.actor" class="cb__banner-arrow" aria-hidden="true"></i>
+          <span v-for="(target, index) in group.banner.targets" :key="index" class="cb__banner-target" :class="[target.kind, { 'is-mine': target.mine }]">
+            <b>{{ target.name }}</b>
+            <span v-if="target.amount" class="cb__banner-amount">{{ target.amount }}</span>
+            <small v-if="target.note">{{ target.note }}</small>
+          </span>
+        </template>
+      </p>
 
       <div class="cb__say" @click="emit('skip-dialogue')">
         <p v-if="dialogue.previous" class="cb__line cb__line--old" :class="dialogue.previous.cls">{{ dialogue.previous.text }}</p>
@@ -369,73 +442,252 @@ watch(itemCount, (count) => {
 </template>
 
 <style>
+/* ── combat à plusieurs ── */
+/* grand écran : les deux plaques sur les côtés, toute la hauteur ; la scène au milieu, plus grande */
+@media (min-width: 761px) and (min-height: 521px) {
+  .cb.is-group .cb__stage {
+    grid-template-columns: minmax(220px, 290px) minmax(0, 1fr) minmax(220px, 290px);
+    grid-template-areas:
+      'player turn enemy'
+      'player actors enemy'
+      'say say say';
+  }
+
+  .cb.is-group .cb__turn {
+    max-width: none;
+  }
+
+  .cb.is-group .cb__actors {
+    --cb-actor: min(70cqh, 46cqw, 280px);
+  }
+}
+
+/* de la place sous les pieds pour « Toi » et « Ta cible » */
+.cb.is-group .cb__side {
+  padding-bottom: 24px;
+}
+
 .cb__allies {
   display: grid;
-  gap: 3px;
+  gap: 4px;
   margin: 4px 0 0;
   padding: 0;
   list-style: none;
 }
 
-.cb__ally {
+.cb__foes {
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr) 46px auto;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.cb.cb .cb__foes-hint {
+  margin: 0;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  line-height: 1.2;
+}
+
+/* un jeton : un allié, ou un ennemi qu'on peut viser */
+.cb__tok {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'icon name state'
+    'icon hp hp';
   align-items: center;
-  gap: 5px;
-  padding: 2px 6px;
-  background: rgba(10, 6, 3, 0.55);
-  font-size: 0.82rem;
+  gap: 2px 6px;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 4px 8px;
+  border: 0;
+  background: rgba(10, 6, 3, 0.66);
+  box-shadow: inset 0 0 0 1px rgba(240, 198, 123, 0.22);
+  color: var(--text);
+  font: 600 0.9rem/1.15 var(--font-ui);
+  text-align: left;
 }
 
-.cb__ally img {
-  width: 18px;
-  height: 18px;
+button.cb__tok {
+  width: 100%;
+  cursor: pointer;
 }
 
-.cb__ally-name {
+button.cb__tok:hover {
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.cb__tok:focus-visible {
+  outline: 2px solid var(--gold-hi);
+  outline-offset: 1px;
+}
+
+.cb__tok-icon {
+  grid-area: icon;
+  width: 24px;
+  height: 24px;
+  image-rendering: pixelated;
+}
+
+.cb__tok-name {
+  grid-area: name;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   overflow: hidden;
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.cb__ally-hp {
+.cb__tok-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cb__tok-aim {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  image-rendering: pixelated;
+}
+
+.cb__tok-state {
+  grid-area: state;
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.cb__tok-hp {
+  grid-area: hp;
   position: relative;
   display: block;
-  height: 6px;
+  height: 13px;
   background: #2a0f0c;
   box-shadow: 0 0 0 1px #000;
 }
 
-.cb__ally-hp i {
+.cb__tok-hp i {
   position: absolute;
   inset: 0 auto 0 0;
   background: linear-gradient(#ff6e5a, #c42a1e);
+  transition: width 220ms steps(4);
 }
 
-.cb__ally-state {
-  color: var(--text-dim);
+.cb__tok-hp b {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1;
+  text-shadow: 0 1px 0 #000, 0 0 3px #000;
 }
 
-.cb__ally.is-ready .cb__ally-state {
+/* états d'un allié pendant le tour de l'équipe */
+.cb__tok.is-play {
+  box-shadow: inset 0 0 0 1px var(--gold);
+}
+
+.cb__tok.is-play .cb__tok-state {
+  color: var(--gold-hi);
+}
+
+.cb__tok.is-done .cb__tok-state {
   color: #a6e3a1;
 }
 
-.cb__ally.is-down {
-  opacity: 0.75;
+.cb__tok.is-late .cb__tok-state {
+  color: #9fd0ff;
 }
 
-.cb__ally.is-down .cb__ally-state {
+.cb__tok.is-done .cb__tok-state::before {
+  content: '✓ ';
+}
+
+.cb__tok.is-down {
+  box-shadow: inset 0 0 0 1px var(--danger);
+}
+
+.cb__tok.is-down .cb__tok-icon,
+.cb__tok.is-down .cb__tok-name {
+  opacity: 0.6;
+}
+
+.cb__tok.is-down .cb__tok-state {
   color: #ff9d8a;
+}
+
+/* l'ennemi visé */
+.cb__tok--foe .cb__tok-name {
+  color: #ffc2b4;
+}
+
+.cb__tok--foe.is-selected {
+  background: rgba(60, 38, 8, 0.8);
+  box-shadow: inset 0 0 0 2px var(--gold-hi);
+}
+
+.cb__tok--foe.is-selected .cb__tok-name,
+.cb__tok--foe.is-selected .cb__tok-state {
+  color: var(--gold-hi);
+}
+
+/* celui qui agit, celui qui encaisse, celui qui récupère */
+.cb__tok.is-acting {
+  box-shadow: inset 0 0 0 2px #fff, 0 0 12px rgba(255, 255, 255, 0.45);
+}
+
+.cb__tok.is-hit {
+  animation: cb-tok-hit 460ms steps(4) 1;
+}
+
+.cb__tok.is-healed {
+  animation: cb-tok-heal 460ms steps(4) 1;
+}
+
+.cb__tok-pops {
+  position: absolute;
+  top: -4px;
+  right: 6px;
+  z-index: 2;
+  display: grid;
+  justify-items: end;
+  pointer-events: none;
+}
+
+.cb__tok-pops b {
+  grid-area: 1 / 1;
+  font-size: 1.25rem;
+  font-weight: 800;
+  line-height: 1;
+  text-shadow: 0 2px 0 #000, 0 0 6px #000;
+  animation: cb-tok-pop 1050ms ease-out forwards;
+}
+
+.cb__tok-pops .damage {
+  color: #ff8f78;
+}
+
+.cb__tok-pops .heal {
+  color: #9bf0b0;
 }
 
 .cb__ally-revive {
   grid-column: 1 / -1;
-  min-height: 32px;
+  min-height: 36px;
+  margin-top: 2px;
   border: 0;
   background: var(--gold);
   color: #2f1b0e;
-  font: 700 0.85rem/1 var(--font-ui);
+  font: 700 0.9rem/1 var(--font-ui);
   cursor: pointer;
 }
 
@@ -444,73 +696,341 @@ watch(itemCount, (count) => {
   cursor: default;
 }
 
-.cb__foes {
+/* « toi », « ta cible », « visé » : à côté des noms */
+.cb__me {
+  flex: none;
+  padding: 0 6px;
+  background: var(--gold);
+  color: #3a1d08;
+  font-size: 0.72rem;
+  font-style: normal;
+  font-weight: 800;
+  line-height: 1.5;
+  text-shadow: none;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.cb__me--foe {
+  background: var(--danger);
+  color: #fff;
+}
+
+.cb__aim {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  padding: 0 5px;
+  box-shadow: 0 0 0 1px var(--danger);
+  color: #ffb1a1;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-shadow: none;
+}
+
+.cb__aim img.cb__aim-icon,
+.cb__name .cb__aim img {
+  width: 12px;
+  height: 12px;
+}
+
+/* la phase : ce qu'on attend, et le temps qu'il reste à l'équipe */
+.cb.cb .cb__phase {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
-}
-
-.cb__foe {
-  display: grid;
-  gap: 2px;
-  min-width: 88px;
-  min-height: 36px;
-  padding: 3px 7px;
-  border: 0;
-  background: rgba(10, 6, 3, 0.55);
-  box-shadow: inset 0 0 0 1px rgba(240, 198, 123, 0.25);
+  align-items: center;
+  justify-content: center;
+  gap: 4px 10px;
+  margin: 0;
+  padding: 3px 10px;
+  background: rgba(8, 5, 3, 0.78);
+  box-shadow: 0 0 0 var(--px-ui) var(--wood-900);
   color: var(--text);
-  font: 600 0.8rem/1.1 var(--font-ui);
-  text-align: left;
-  cursor: pointer;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
 }
 
-.cb__foe.is-selected {
-  box-shadow: inset 0 0 0 2px var(--gold-hi);
+.cb.cb .cb__phase.is-mine {
   color: var(--gold-hi);
 }
 
-.cb__foe:focus-visible {
-  outline: 2px solid var(--gold-hi);
-  outline-offset: 1px;
+.cb.cb .cb__phase.is-enemies,
+.cb.cb .cb__phase.is-down {
+  color: #ffb9aa;
 }
 
-.cb__foe-name {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.cb__clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  background: var(--wood-800);
+  color: var(--text);
+  font-weight: 800;
   white-space: nowrap;
 }
 
-.cb__waiting {
+.cb__clock img {
+  width: 14px;
+  height: 14px;
+  image-rendering: pixelated;
+}
+
+.cb__clock.is-urgent {
+  background: var(--danger);
+  color: #fff;
+  animation: cb-warn 0.9s steps(2) infinite;
+}
+
+.cb__turn-pill.is-waiting {
+  background: var(--wood-700, #6b4526);
+  box-shadow: 0 0 0 var(--px-ui) var(--wood-900), inset var(--px-ui) var(--px-ui) 0 #8a6138;
+  color: var(--text);
+}
+
+/* le bandeau de l'action en cours, au-dessus de la scène */
+.cb.cb .cb__banner {
+  grid-area: actors;
+  align-self: start;
+  justify-self: center;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 2px 10px;
+  max-width: 96%;
+  margin: 0;
+  padding: 6px 14px;
+  background: rgba(8, 5, 3, 0.92);
+  box-shadow: 0 0 0 var(--px-ui) currentColor, 0 6px 18px rgba(0, 0, 0, 0.6);
+  font-size: 1.08rem;
+  font-weight: 700;
+  line-height: 1.25;
+  text-align: center;
+  pointer-events: none;
+  animation: cb-banner-in 200ms steps(3) 1;
+}
+
+.cb.cb .cb__banner.is-enemy { color: #ff9d8a; }
+.cb.cb .cb__banner.is-ally { color: #9fd0ff; }
+.cb.cb .cb__banner.is-self { color: var(--gold-hi); }
+.cb.cb .cb__banner.is-tick { color: #d9c7a3; }
+
+.cb.cb .cb__banner.hits-me {
+  background: rgba(70, 10, 6, 0.95);
+}
+
+.cb__banner-label {
+  color: var(--text);
+  font-weight: 600;
+}
+
+/* une flèche dessinée : pas de glyphe à trouver dans la police */
+.cb__banner-arrow {
+  align-self: center;
+  width: 18px;
+  height: 10px;
+  background: currentColor;
+  clip-path: polygon(0 35%, 60% 35%, 60% 0, 100% 50%, 60% 100%, 60% 65%, 0 65%);
+}
+
+.cb__banner-target {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--text);
+}
+
+.cb__banner-target.is-mine b {
   color: var(--gold-hi);
 }
 
-.cb__timer {
-  color: #ffb199;
+.cb__banner-target.damage .cb__banner-amount {
+  color: #ff8f78;
+  font-size: 1.2em;
+  font-weight: 800;
 }
 
-/* écran étroit : l'état d'un allié devient un signe, pour laisser la place à son nom */
+.cb__banner-target.heal .cb__banner-amount {
+  color: #9bf0b0;
+  font-size: 1.2em;
+  font-weight: 800;
+}
+
+.cb__banner-target small {
+  color: var(--text-dim);
+  font-size: 0.85em;
+}
+
+/* sous les deux acteurs de la scène : lequel est le mien, lequel je vise */
+.cb__tag {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  z-index: 2;
+  padding: 0 8px;
+  background: rgba(8, 5, 3, 0.85);
+  font-size: 0.8rem;
+  font-weight: 800;
+  line-height: 1.5;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.cb__tag--me {
+  box-shadow: 0 0 0 1px var(--gold);
+  color: var(--gold-hi);
+}
+
+.cb__tag--foe {
+  box-shadow: 0 0 0 1px var(--danger);
+  color: #ffb1a1;
+}
+
+@keyframes cb-tok-hit {
+  0%, 100% { background-color: rgba(10, 6, 3, 0.66); transform: translateX(0); }
+  25% { background-color: rgba(150, 30, 20, 0.9); transform: translateX(-3px); }
+  75% { background-color: rgba(150, 30, 20, 0.9); transform: translateX(3px); }
+}
+
+@keyframes cb-tok-heal {
+  0%, 100% { background-color: rgba(10, 6, 3, 0.66); }
+  50% { background-color: rgba(30, 110, 50, 0.9); }
+}
+
+@keyframes cb-tok-pop {
+  0% { opacity: 0; transform: translateY(6px) scale(0.8); }
+  15% { opacity: 1; transform: translateY(0) scale(1.15); }
+  70% { opacity: 1; transform: translateY(-12px) scale(1); }
+  100% { opacity: 0; transform: translateY(-20px) scale(1); }
+}
+
+@keyframes cb-banner-in {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* écran étroit : jetons plus serrés, l'état reste lisible */
 @media (max-width: 760px) {
-  .cb__ally {
-    grid-template-columns: 16px minmax(0, 1fr) 34px 14px;
-    gap: 4px;
-    padding: 2px 4px;
+  .cb__tok {
+    grid-template-columns: 20px minmax(0, 1fr) auto;
+    gap: 2px 4px;
+    padding: 3px 5px;
+    font-size: 0.86rem;
   }
 
-  .cb__ally img {
-    width: 16px;
-    height: 16px;
+  .cb__tok-icon {
+    width: 20px;
+    height: 20px;
   }
 
-  .cb__ally-state {
-    font-size: 0;
+  .cb__tok-state {
+    font-size: 0.74rem;
   }
 
-  .cb__ally-state::before {
-    content: attr(data-short);
+  /* un ennemi : son nom sur toute la largeur ; « visé » se lit au cadre doré et à la cible */
+  .cb__tok--foe {
+    grid-template-areas:
+      'icon name name'
+      'icon hp hp';
+  }
+
+  .cb__tok--foe .cb__tok-state {
+    display: none;
+  }
+
+  /* la plaque de l'ennemi dit déjà tout dans ses jetons : on garde la place pour la scène */
+  .cb.is-group .cb__plate--enemy .cb__aps,
+  .cb.is-group .cb__plate--enemy .rpg-bar--mana,
+  .cb.is-group .cb__me--foe {
+    display: none;
+  }
+
+  .cb.cb .cb__banner {
+    padding: 4px 8px;
+    font-size: 0.98rem;
+  }
+
+  .cb.cb .cb__phase {
+    font-size: 0.86rem;
+  }
+}
+
+/* téléphone en paysage : la scène n'a qu'une demi-largeur et peu de hauteur — tout se resserre */
+@media (max-height: 520px) and (min-width: 600px) {
+  .cb.is-group .cb__plate--enemy .cb__aps,
+  .cb.is-group .cb__plate--enemy .rpg-bar--mana,
+  .cb.is-group .cb__me--foe,
+  .cb.is-group .cb__foes-hint,
+  .cb.is-group .cb__phase > span {
+    display: none;
+  }
+
+  /* un jeton tient sur une ligne : icône, nom, barre de vie */
+  .cb.is-group .cb__tok {
+    grid-template-columns: 18px minmax(0, 1fr) minmax(58px, 34%);
+    grid-template-areas: 'icon name hp';
+    min-height: 34px;
+    padding: 2px 5px;
+    font-size: 0.82rem;
+  }
+
+  .cb.is-group .cb__tok-icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .cb.is-group .cb__tok-state {
+    display: none;
+  }
+
+  .cb.is-group .cb__allies,
+  .cb.is-group .cb__foes {
+    gap: 3px;
+    margin-top: 2px;
+  }
+
+  /* la pastille du tour et le minuteur sur la même ligne */
+  .cb.is-group .cb__turn {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 8px;
+  }
+
+  .cb.cb.is-group .cb__phase {
+    padding: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .cb.cb.is-group .cb__banner {
+    padding: 2px 8px;
     font-size: 0.9rem;
-    font-weight: 700;
+  }
+
+  .cb.is-group .cb__side {
+    padding-bottom: 18px;
+  }
+
+  .cb.is-group .cb__tag {
+    font-size: 0.72rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb__tok.is-hit,
+  .cb__tok.is-healed,
+  .cb__clock.is-urgent,
+  .cb.cb .cb__banner {
+    animation: none;
   }
 }
 
@@ -792,6 +1312,7 @@ watch(itemCount, (count) => {
 }
 
 .cb__side {
+  position: relative;
   display: grid;
   justify-items: center;
   align-items: end;

@@ -16,7 +16,8 @@
 import { applyOps, copyValue, diffState } from './patch.js'
 import { newRoomCode } from './transports.js'
 
-export const PROTOCOL = 1
+/** 2 : l'état des PNJ est par joueur (`metBy`, `completedBy`…) — hôte et invités doivent le lire pareil. */
+export const PROTOCOL = 2
 
 /** Ce que l'hôte ne diffuse pas : ses minuteurs, et le temps de jeu qui change à chaque instant. */
 const NOT_SHARED = ['clock', 'metadata.playTimeMs']
@@ -179,7 +180,11 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
     return ops.length
   }
 
-  function seat(guest, pid) {
+  /**
+   * Installe un invité sur son personnage. `gather` : il arrive par le salon, donc à côté de l'hôte
+   * (une reconnexion automatique après une coupure le laisse où il était).
+   */
+  function seat(guest, pid, { gather = true } = {}) {
     const run = getRun()
     for (const other of guests.values()) {
       if (other !== guest && other.pid === pid) {
@@ -190,7 +195,12 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
     }
     const player = run.players[pid]
     player.device = guest.device
-    engine.setPlayerPresence(run, pid, true)
+    if (gather && !player.away) {
+      // revenu par le salon avant que l'hôte ait vu tomber son ancien lien : c'est tout de même une
+      // arrivée — il quitte ce qu'il faisait (un combat, comme une fuite) et rejoint l'hôte
+      engine.setPlayerPresence(run, pid, false)
+    }
+    engine.setPlayerPresence(run, pid, true, gather ? { near: hostPid() } : {})
     // les autres reçoivent l'arrivée ; le nouveau venu reçoit tout, à jour
     flush()
     guest.pid = pid
@@ -219,7 +229,7 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
     }
     const known = guest.device && run.playerOrder.map((id) => run.players[id]).find((player) => player.device === guest.device)
     if (known && known.id !== hostPid()) {
-      seat(guest, known.id)
+      seat(guest, known.id, { gather: !message.resume })
       return
     }
     const taken = new Set(seated().map((other) => other.pid))
@@ -252,14 +262,15 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
       return
     }
     const wanted = message.create ?? {}
-    const created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? '') })
+    const created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? ''), near: hostPid() })
     if (!created) {
       send(guest, { t: 'refuse', reason: 'La campagne est complète.' })
       return
     }
     // un nouveau venu dans une campagne avancée n'arrive pas au niveau 1
     engine.catchUpLevel?.(run, created.id)
-    seat(guest, created.id)
+    // déjà posé à côté de l'hôte par addPlayer
+    seat(guest, created.id, { gather: false })
   }
 
   function act(guest, message) {
@@ -518,7 +529,8 @@ export function createGuestSession({ transport, code, device, name, build, ...ho
       call('onStatus', 'reconnecting')
       reconnect()
     }
-    send({ t: 'hello', proto: PROTOCOL, build, device, name })
+    // resume : on était déjà en jeu, c'est une reconnexion après une coupure (pas un passage par le salon)
+    send({ t: 'hello', proto: PROTOCOL, build, device, name, resume: Boolean(pid) })
     clearInterval(pingTimer)
     pingTimer = setInterval(() => send({ t: 'ping', at: performance.now(), rtt }), 3000)
     // sous Node (tests), une session oubliée ne retient pas le programme ; sans effet dans un navigateur

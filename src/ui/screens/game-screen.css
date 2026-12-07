@@ -32,8 +32,11 @@
 
 /* ───────── Carte ───────── */
 .gs .gs-map {
-  /* la carte tient toujours dans la hauteur visible : largeur bornée par le ratio */
-  --gs-map-room: calc(100dvh - 300px);
+  /* la carte tient toujours dans la hauteur visible : largeur bornée par le ratio.
+     245px : le bandeau, le cartouche du nom et le cadre — tout le reste est pour la carte */
+  --gs-map-room: calc(100dvh - 245px);
+  /* où commence l'image de la carte sous le cartouche du nom (pour y poser un message) */
+  --gs-view-top: calc(var(--px) * 12);
   position: relative;
   box-sizing: border-box;
   width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 16));
@@ -47,6 +50,27 @@
   top: calc(var(--px) * -7);
   right: calc(var(--px) * 2);
   z-index: 1;
+}
+
+/* plus aucun monstre sur la carte : la pastille des niveaux le dit, et le garde affiché */
+.gs-map__levels.rpg-chip.is-cleared {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+}
+
+.gs-map__cleared {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 1);
+  color: #a6e3a1;
+  font-weight: 700;
+}
+
+.gs-map__cleared img {
+  width: calc(var(--px-ui) * 6);
+  height: calc(var(--px-ui) * 6);
+  image-rendering: pixelated;
 }
 
 /* Carte en deux parties : deux pastilles, celle où l'on se trouve est allumée */
@@ -71,12 +95,36 @@
   background: var(--gold-hi);
 }
 
+/* le message d'information se pose sur le bas de la carte : il ne déplace rien quand il apparaît */
 .gs-info {
-  margin: calc(var(--px-ui) * 3) calc(var(--px-ui) * 2) calc(var(--px-ui) * 1);
+  position: absolute;
+  right: 0;
+  bottom: calc(var(--px-ui) * 1);
+  left: 0;
+  z-index: 2;
+  margin: 0;
+  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
+  background: rgba(8, 5, 3, 0.8);
   color: var(--gold-hi);
   font-size: 0.95rem;
   text-align: center;
   text-shadow: var(--shadow-text);
+  pointer-events: none;
+}
+
+/* le héros est dans la moitié basse de la carte : le message passe en haut, pour ne pas le cacher */
+.gs-info.gs-info--top {
+  top: var(--gs-view-top);
+  bottom: auto;
+}
+
+/* …et les pastilles de cible, déjà en haut, descendent d'un cran */
+.gs-map:has(.gs-info--top) .gs-targets--top {
+  top: calc(var(--px-ui) * 16 + 1.9rem);
+}
+
+.gs-map:has(.gs-info--top) .gs-targets:not(.gs-targets--top) {
+  bottom: calc(var(--px-ui) * 8);
 }
 
 /* ───────── Choix de la cible : pastilles posées sur la carte quand plusieurs sont à portée ───────── */
@@ -227,6 +275,11 @@
 
 /* grand écran : les contrôles forment un rail à gauche de la carte */
 @media (min-width: 901px) {
+  /* pas de marge perdue sous la carte : elle descend jusqu'en bas de la fenêtre */
+  .layout.layout:has(> .gs) {
+    padding-bottom: 8px;
+  }
+
   .gs-stage {
     grid-template-columns: auto minmax(0, 1fr);
     align-items: end;
@@ -640,18 +693,26 @@
 /* ═════════ Tablette & mobile ═════════ */
 @media (max-width: 900px) {
   .layout.layout:has(> .gs) {
-    padding: 8px 8px 0;
+    padding: 4px 0 0;
+  }
+
+  /* le bandeau (vie, mana, or) garde une marge et reste en haut de l'écran quoi qu'il arrive */
+  .gs > .rpg-hud {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-hud);
+    margin: 0 4px;
   }
 
   /* colonne flexible : les contrôles sont poussés en bas, sous le pouce */
   .gs.gs {
     --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
     /* joystick large, borné par la hauteur pour laisser sa place à la carte */
-    --gs-pad: clamp(144px, min(50vw, 27dvh), 220px);
+    --gs-pad: clamp(132px, min(46vw, 24dvh), 208px);
     display: flex;
     flex-direction: column;
     gap: calc(var(--px-ui) * 4);
-    min-height: calc(100dvh - 8px);
+    min-height: calc(100dvh - 4px);
     padding-bottom: var(--gs-dock-h);
     box-sizing: border-box;
   }
@@ -666,8 +727,20 @@
     width: 100%;
   }
 
+  /* la carte va d'un bord à l'autre de l'écran : cadre fin, cartouche du nom plus bas */
   .gs .gs-map {
-    --gs-map-room: calc(100dvh - 266px - var(--gs-pad));
+    --gs-map-room: calc(100dvh - 236px - var(--gs-pad));
+    --gs-view-top: calc(var(--px) * 11);
+    width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 8));
+    margin-top: calc(var(--px) * 5);
+    border-width: calc(var(--px) * 4);
+    padding: 0;
+  }
+
+  .gs .gs-map > .rpg-panel__title {
+    margin: calc(var(--px) * -9) auto calc(var(--px) * 1);
+    border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 7);
+    font-size: 1.2rem;
   }
 
   .gs .rpg-pad {
@@ -824,9 +897,24 @@
   }
 
   .gs .gs-map {
-    --gs-map-room: calc(100dvh - 168px);
+    --gs-map-room: calc(100dvh - 120px);
     grid-column: 2;
     grid-row: 1;
+    margin-top: calc(var(--px) * 4);
+  }
+
+  .gs .gs-map > .rpg-panel__title {
+    margin-top: calc(var(--px) * -8);
+    font-size: 1rem;
+  }
+
+  /* le groupe : posé sur le bord bas du cadre, il ne prend pas de hauteur à la carte */
+  .gs-party {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: end;
+    z-index: 2;
+    margin-bottom: calc(var(--px) * 1);
   }
 
   .gs-map__levels.rpg-chip,
@@ -849,15 +937,6 @@
   .gs-stage--pad-right .gs-controls__actions {
     grid-column: 1;
     margin: 0 0 0 calc(var(--px-ui) * 4);
-  }
-
-  .gs-info {
-    position: absolute;
-    right: 0;
-    bottom: calc(var(--px-ui) * 3);
-    left: 0;
-    margin: 0;
-    pointer-events: none;
   }
 
   .gs .gs-action.rpg-ibtn {
@@ -929,29 +1008,27 @@
 
 /* ── Le groupe : les autres joueurs de la partie, en bas du cadre de la carte ─── */
 .gs-party {
-  position: absolute;
-  bottom: calc(var(--px-ui) * 7);
-  left: calc(var(--px-ui) * 7);
-  z-index: 2;
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  max-width: calc(100% - var(--px-ui) * 14);
-  pointer-events: auto;
+  justify-content: center;
+  gap: 6px;
+  max-width: 100%;
   font-family: var(--font-ui);
 }
 
 .gs-party__member {
   display: grid;
-  grid-template-columns: 20px minmax(0, auto) 44px;
+  grid-template-columns: 22px minmax(0, auto) 62px auto;
   align-items: center;
-  gap: 5px;
-  max-width: 190px;
-  padding: 3px 7px;
-  background: rgba(19, 14, 10, 0.86);
-  box-shadow: 0 0 0 1px rgba(240, 198, 123, 0.35);
+  gap: 6px;
+  max-width: 260px;
+  min-height: 30px;
+  box-sizing: border-box;
+  padding: 3px 8px;
+  background: rgba(19, 14, 10, 0.9);
+  box-shadow: 0 0 0 1px rgba(240, 198, 123, 0.4);
   color: var(--text);
-  font-size: 0.88rem;
+  font-size: 0.95rem;
 }
 
 .gs-party__member:focus-visible {
@@ -960,8 +1037,8 @@
 }
 
 .gs-party__member img {
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
 }
 
 .gs-party__name {
@@ -973,7 +1050,7 @@
 
 .gs-party__hp {
   position: relative;
-  height: 7px;
+  height: 14px;
   background: #2a0f0c;
   box-shadow: 0 0 0 1px #000;
 }
@@ -984,9 +1061,30 @@
   background: linear-gradient(#ff6e5a, #c42a1e);
 }
 
+.gs-party__hp b {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-size: 0.74rem;
+  line-height: 1;
+  text-shadow: 0 1px 0 #000, 0 0 3px #000;
+}
+
+.gs-party__where {
+  color: var(--text-dim);
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
 /* en combat : liseré rouge ; à terre ou ailleurs : éteint */
 .gs-party__member.is-combat {
   box-shadow: 0 0 0 1px #ff8a70;
+}
+
+.gs-party__member.is-combat .gs-party__where {
+  color: #ffb1a1;
 }
 
 .gs-party__member.is-dead {
@@ -996,20 +1094,88 @@
 
 .gs-party__member.is-away,
 .gs-party__member.is-elsewhere {
-  opacity: 0.6;
+  opacity: 0.7;
+}
+
+/* grand écran : le groupe est une carte de la colonne de droite, la rangée sous la carte disparaît */
+.gs-party-list {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.gs-party__member--wide {
+  grid-template-columns: 26px minmax(0, 1fr);
+  grid-template-areas:
+    'icon name'
+    'icon hp'
+    'icon where';
+  gap: 2px 8px;
+  max-width: none;
+  padding: 5px 8px;
+}
+
+.gs-party__member--wide img {
+  grid-area: icon;
+  width: 26px;
+  height: 26px;
+}
+
+.gs-party__member--wide .gs-party__name {
+  grid-area: name;
+}
+
+.gs-party__member--wide .gs-party__name small {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.gs-party__member--wide .gs-party__hp {
+  grid-area: hp;
+  height: 15px;
+}
+
+.gs-party__member--wide .gs-party__where {
+  grid-area: where;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (min-width: 901px) {
+  .gs-stage > .gs-party {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .gs-party-card {
+    display: none;
+  }
 }
 
 @media (max-width: 760px), (max-height: 560px) {
+  .gs-party {
+    gap: 4px;
+  }
+
   .gs-party__member {
-    grid-template-columns: 18px minmax(0, auto) 34px;
-    max-width: 118px;
-    padding: 2px 5px;
-    font-size: 0.8rem;
+    grid-template-columns: 18px minmax(0, auto) 46px auto;
+    gap: 4px;
+    max-width: 190px;
+    min-height: 26px;
+    padding: 2px 6px;
+    font-size: 0.86rem;
   }
 
   .gs-party__member img {
     width: 18px;
     height: 18px;
+  }
+
+  .gs-party__hp {
+    height: 12px;
   }
 }
 

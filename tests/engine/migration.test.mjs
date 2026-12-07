@@ -57,6 +57,25 @@ const MOVED = {
   returnMapId: (old) => old.world.returnMapId,
 }
 
+/**
+ * Ce qu'une ancienne sauvegarde notait pour tout le monde l'est maintenant pour son héros : PNJ
+ * salués, indices reçus, défis aux dés joués, énigmes tentées (voir « PNJ par joueur » dans le moteur).
+ */
+function forHero(key, value) {
+  if (key === 'solvedRiddles' || key === 'failedRiddles') {
+    return value.map((entry) => `p1/${entry}`)
+  }
+  if (key === 'npcs') {
+    return value.map(({ met, hintGiven, completed, ...npc }) => ({
+      ...npc,
+      ...(met ? { metBy: ['p1'] } : {}),
+      ...(hintGiven ? { hintGivenBy: ['p1'] } : {}),
+      ...(completed ? { completedBy: ['p1'] } : {}),
+    }))
+  }
+  return value
+}
+
 for (const [name, situation] of Object.entries(FIXTURES)) {
   test(`ancienne sauvegarde ${situation} : rien n’est perdu`, () => {
     const { engine } = game
@@ -100,7 +119,7 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
           }
           continue
         }
-        assert.deepEqual(after[key], expected(before[key]), `carte ${mapId} : ${key}`)
+        assert.deepEqual(after[key], forHero(key, expected(before[key])), `carte ${mapId} : ${key}`)
       }
     }
     for (const key of ['shopStock', 'spawnCounters', 'generatedMaps']) {

@@ -411,6 +411,55 @@ function isDownInCombat(run, pid) {
  * les champs du duel sont les siens et ceux de l'ennemi qu'il vise, plus `foes` (tous les ennemis),
  * `party` et `group: true`. Pour l'affichage seulement : on ne modifie pas cette copie.
  */
+/*
+ * Le fil d'un combat à plusieurs, pour l'écran : qui vient d'agir, sur qui, et ce que chacun y a
+ * gagné ou perdu en points de vie. Le moteur ne s'en sert jamais pour décider : il compare seulement
+ * l'état avant et après chaque action. Un duel n'a pas de fil (deux acteurs suffisent à comprendre).
+ *
+ *   { seq, kind, side: 'player' | 'enemy' | 'tick', pid, foe: { id, name }, label,
+ *     effects: [{ on: 'member', id, delta } | { on: 'foe', id, name, delta, gone? }] }
+ *
+ * `pid` : le joueur qui agit (side 'player'), celui que l'ennemi vise ('enemy'), ou celui dont le
+ * tour commence ('tick' : poison, régénération). `delta` : points de vie gagnés (> 0) ou perdus.
+ */
+const COMBAT_FEED_LENGTH = 12
+
+function observeCombatAction(run, pid, side, kind, label, action) {
+  const combat = combatOf(run, pid)
+  if (!combat || !isGroupCombat(combat)) {
+    return action()
+  }
+  const foe = { id: combat.enemyRefId, name: combat.enemyName }
+  const members = combat.participants.map((id) => ({ id, hp: playerOf(run, id).hp }))
+  const foes = combatFoes(combat).map((entry) => ({ id: entry.enemyRefId, name: entry.enemyName, hp: entry.enemyHp }))
+  const result = action()
+  if (!run.combats.includes(combat)) {
+    // le combat est fini : l'écran joue sa fin, il n'y a plus de fil à tenir
+    return result
+  }
+  const effects = []
+  for (const before of members) {
+    const delta = (run.players[before.id]?.hp ?? 0) - before.hp
+    if (delta) {
+      effects.push({ on: 'member', id: before.id, delta })
+    }
+  }
+  const now = new Map(combatFoes(combat).map((entry) => [entry.enemyRefId, entry.enemyHp]))
+  for (const before of foes) {
+    const gone = !now.has(before.id)
+    const delta = (gone ? 0 : now.get(before.id)) - before.hp
+    if (delta || gone) {
+      effects.push({ on: 'foe', id: before.id, name: before.name, delta, ...(gone ? { gone: true } : {}) })
+    }
+  }
+  if (side === 'tick' && !effects.length) {
+    return result
+  }
+  combat.feedSeq = (combat.feedSeq ?? 0) + 1
+  combat.feed = [...(combat.feed ?? []), { seq: combat.feedSeq, kind, side, pid, foe, label, effects }].slice(-COMBAT_FEED_LENGTH)
+  return result
+}
+
 export function combatViewOf(run, pid) {
   const combat = combatOf(run, pid)
   if (!combat || !isGroupCombat(combat)) return combat
@@ -524,7 +573,9 @@ function joinCombat(run, pid, combat) {
   combat.participants.push(pid)
   combat.allies ??= {}
   combat.allies[pid] = { playerAp: 0, playerEffects: preparedBuffs, playerCooldowns: {}, bonusTurnUsed: false }
+  // arrivé pendant le tour de l'équipe, il jouera au suivant : `late` le dit à l'écran (il n'a pas « fini »)
   party[pid] = { ready: combat.actor === 'player', down: false, threat: 0, target: combat.enemyRefId, joined: Object.keys(party).length }
+  if (party[pid].ready) party[pid].late = true
   const anchor = ensureMapState(run, combat.mapId).enemies.find((enemy) => enemy.id === combat.enemyRefId) ?? me.position
   const extra = nearestFreeEnemy(run, combat.mapId, anchor, 4)
   const added = extra ? addFoe(run, pid, combat, extra) : null
@@ -615,7 +666,10 @@ function endEnemyPhase(run, combat) {
   const standing = standingMembers(combat)
   // tous repartent « pas fini » d'abord : si l'un tombe dès le début de son tour (poison), la main ne
   // doit pas repasser aux ennemis sous prétexte que les suivants n'ont pas encore été réveillés
-  for (const pid of standing) party[pid].ready = false
+  for (const pid of standing) {
+    party[pid].ready = false
+    delete party[pid].late
+  }
   for (const pid of standing) {
     if (!run.combats.includes(combat) || combat.actor !== 'player') return
     if (party[pid].down) continue
@@ -1297,7 +1351,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
           role: 'challenger',
           portrait: randomChoice([KNIGHT_ASSET, ROGUE_ASSET]),
           dialogue: 'Je défie tout aventurier qui croise mon chemin. As-tu le cran ?',
-          completed: false,
+          completedBy: [],
           x: cell.x,
           y: cell.y,
         })
@@ -1673,10 +1727,95 @@ function startCellFor(run, mapId) {
 }
 
 /**
- * Ajoute un personnage à la campagne, sur la première carte. Renvoie sa fiche (son `id`
- * sert ensuite à toutes les fonctions du moteur), ou null si la campagne est complète.
+ * La case libre la plus proche de `origin`, en pas, pour y poser un joueur qui arrive : ni mur, ni
+ * portail, ni PNJ, coffre, ressource, piège ou levier, ni autre joueur (debout ou à terre), ni
+ * monstre. De préférence pas au contact d'un monstre : on ne commence pas par un combat.
  */
-export function addPlayer(run, { name, classId, device = null }) {
+function freeCellNear(run, mapId, origin) {
+  const map = mapOf(run, mapId)
+  const mapState = ensureMapState(run, mapId)
+  const taken = new Set()
+  const wary = new Set()
+  const take = (cell) => {
+    if (cell) {
+      taken.add(toKey(cell.x, cell.y))
+    }
+  }
+  for (const player of playerList(run)) {
+    if (!player.away && player.mapId === mapId && player.position) {
+      take(player.position)
+    }
+  }
+  for (const enemy of mapState.enemies.filter((entry) => entry.alive)) {
+    take(enemy)
+    for (const [nx, ny] of mapNeighbors(enemy.x, enemy.y)) {
+      wary.add(toKey(nx, ny))
+    }
+  }
+  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.traps, map.levers]) {
+    for (const entity of list ?? []) {
+      take(entity)
+    }
+  }
+  for (const portal of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal]) {
+    take(portal)
+  }
+  let fallback = null
+  for (const [key, distance] of walkingDistances(map, mapState.tiles, [origin])) {
+    if (distance < 1 || taken.has(key)) {
+      continue
+    }
+    if (!wary.has(key)) {
+      fallback = key
+      break
+    }
+    fallback ??= key
+  }
+  if (!fallback) {
+    return { x: origin.x, y: origin.y }
+  }
+  const [x, y] = fallback.split(',').map(Number)
+  return { x, y }
+}
+
+/**
+ * Amène `me` là où se trouve `leader` : sa carte, une case libre tout près. C'est l'arrivée dans une
+ * partie (voir setPlayerPresence et addPlayer) ; rien ne lie ensuite les deux joueurs. Faux si la
+ * carte du meneur est inconnue.
+ */
+function bringNextTo(run, me, leader) {
+  const mapId = leader.mapId
+  const map = mapOf(run, mapId)
+  if (!map) {
+    return false
+  }
+  const mapState = ensureMapState(run, mapId)
+  const hidden = Boolean(map.isSecret || map.isSecretRoom)
+  me.mapId = mapId
+  me.mapIndex = leader.mapIndex ?? me.mapIndex ?? 0
+  // dans une zone secrète, le portail de retour ramène là d'où vient le meneur
+  me.returnMapId = hidden ? (leader.returnMapId ?? null) : null
+  if (hidden) {
+    me.discoveredSecretRooms ??= []
+    for (const discoveredId of [map.id, map.originTemplateId].filter(Boolean)) {
+      if (!me.discoveredSecretRooms.includes(discoveredId)) {
+        me.discoveredSecretRooms.push(discoveredId)
+      }
+    }
+  }
+  me.hubReturnMapId = null
+  me.phase = 'exploring'
+  me.position = freeCellNear(run, mapId, leader.position ?? mapState.start)
+  return true
+}
+
+/**
+ * Ajoute un personnage à la campagne. Renvoie sa fiche (son `id` sert ensuite à toutes les fonctions
+ * du moteur), ou null si la campagne est complète. Il commence sur la première carte, loin des
+ * autres ; avec `near` (l'identifiant d'un joueur, l'hôte), il arrive à côté de ce joueur, où qu'il
+ * soit dans la campagne.
+ */
+export function addPlayer(run, { name, classId, device = null, near = null }) {
   if (run.playerOrder.length >= MAX_PLAYERS) {
     return null
   }
@@ -1696,12 +1835,21 @@ export function addPlayer(run, { name, classId, device = null }) {
   }
   character.mapId = mapId
   character.mapIndex = 0
-  character.position = startCellFor(run, mapId)
+  const leader = near ? run.players[near] : null
+  if (!leader || !bringNextTo(run, character, leader)) {
+    character.position = startCellFor(run, mapId)
+  }
   run.players[id] = character
   run.playerOrder.push(id)
-  noteArrival(run, mapId)
+  noteArrival(run, character.mapId)
+  if (run.playerOrder.length === 2) {
+    // à plusieurs, les énigmes des cartes habitées sont tirées ici, chez l'hôte (voir chooseRiddlesOnMap)
+    for (const player of playerList(run)) {
+      chooseRiddlesOnMap(run, player.mapId)
+    }
+  }
 
-  revealAround(run, mapId, character.position.x, character.position.y, 2)
+  revealAround(run, character.mapId, character.position.x, character.position.y, 2)
   syncVitals(run, id, true)
   const selectedClass = classById(character.classId)
   const innate = selectedClass.innatePassive ? ` Passif de classe: ${selectedClass.innatePassive.name}.` : ''
@@ -1869,6 +2017,25 @@ function registerGeneratedMaps(run) {
 }
 
 /**
+ * Chez un invité : inscrit au registre les cartes que la campagne de l'hôte a générées (salles et
+ * donjons secrets), reçues avec elle ou après coup. Sans cela leur identifiant ne désigne aucune
+ * carte sur cet appareil. Mêmes garde-fous que pour une sauvegarde, et la campagne n'est pas
+ * modifiée. Renvoie le nombre de cartes nouvellement connues.
+ */
+export function adoptGeneratedMaps(run) {
+  let adopted = 0
+  for (const [mapId, map] of Object.entries(run?.world?.generatedMaps ?? {})) {
+    if (STATIC_MAP_IDS.has(mapId) || !GENERATED_MAP_ID.test(mapId)) continue
+    if (!map || typeof map !== 'object' || map.id !== mapId) continue
+    if (MAPS[mapId] !== map) {
+      MAPS[mapId] = map
+      adopted += 1
+    }
+  }
+  return adopted
+}
+
+/**
  * Remet en état une sauvegarde : complète les champs apparus depuis qu'elle a été écrite et
  * convertit l'ancien format à un seul héros. Renvoie null si elle vient d'une version plus
  * récente du jeu.
@@ -1959,13 +2126,14 @@ export function hydrateRun(rawSnapshot) {
     for (const npc of state.npcs) {
       // l'étal d'un marchand ambulant déjà rencontré
       for (const item of Array.isArray(npc?.stock) ? npc.stock : []) normalizeWeaponType(item)
+      if (npc && typeof npc === 'object') migrateNpcMarks(npc, run.playerOrder)
     }
     state.discovered ??= []
     state.resources ??= []
     state.chests ??= []
     state.enemies ??= []
-    state.solvedRiddles ??= []
-    state.failedRiddles ??= []
+    state.solvedRiddles = migrateRiddleKeys(state.solvedRiddles, run.playerOrder)
+    state.failedRiddles = migrateRiddleKeys(state.failedRiddles, run.playerOrder)
     state.selectedRiddles ??= {}
     state.bossDefeated ??= false
     state.secretPortalRevealed ??= false
@@ -2428,40 +2596,81 @@ export function clearPendingLoot(run, pid) {
   playerOf(run, pid).pendingLootModal = null
 }
 
-/** Le PNJ `npcId` de la carte du joueur a été salué : il ne se présente plus. */
-export function markNpcMet(run, pid, npcId) {
-  const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId)
-  if (npc) {
-    npc.met = true
+/*
+ * PNJ par joueur. Chaque joueur a droit une fois à ce qu'un PNJ offre (son salut, son indice, son
+ * défi aux dés, son énigme) : ce qu'un joueur a fait ne ferme rien aux autres. Le PNJ garde donc la
+ * liste des joueurs concernés (`metBy`, `hintGivenBy`, `completedBy`) à la place des anciens
+ * `met`, `hintGiven` et `completed`, qui valaient pour tout le monde.
+ */
+const NPC_MARKS = { met: 'metBy', hintGiven: 'hintGivenBy', completed: 'completedBy' }
+
+function markNpcFor(npc, mark, pid) {
+  const list = Array.isArray(npc[NPC_MARKS[mark]]) ? npc[NPC_MARKS[mark]] : (npc[NPC_MARKS[mark]] = [])
+  if (!list.includes(pid)) {
+    list.push(pid)
   }
 }
 
-/** Le PNJ `npcId` a donné son indice. */
+/** Ce que le joueur `pid` a déjà fait avec ce PNJ : { met, hintGiven, completed }. */
+export function npcStateFor(npc, pid) {
+  const has = (mark) => Boolean(npc?.[NPC_MARKS[mark]]?.includes?.(pid))
+  return { met: has('met'), hintGiven: has('hintGiven'), completed: has('completed') }
+}
+
+/** Une sauvegarde d'avant les PNJ par joueur : ce qui était fait l'était pour tous les personnages d'alors. */
+function migrateNpcMarks(npc, playerIds) {
+  for (const [legacy, key] of Object.entries(NPC_MARKS)) {
+    if (legacy in npc) {
+      if (npc[legacy] && !Array.isArray(npc[key])) {
+        npc[key] = [...playerIds]
+      }
+      delete npc[legacy]
+    }
+    if (key in npc && !Array.isArray(npc[key])) {
+      delete npc[key]
+    }
+  }
+}
+
+/** Le PNJ `npcId` de la carte du joueur a été salué par lui : il ne se présente plus à lui. */
+export function markNpcMet(run, pid, npcId) {
+  const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId)
+  if (npc) {
+    markNpcFor(npc, 'met', pid)
+  }
+}
+
+/** Le PNJ `npcId` a donné son indice à ce joueur. */
 export function markNpcHintGiven(run, pid, npcId) {
   const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId)
   if (npc) {
-    npc.hintGiven = true
+    markNpcFor(npc, 'hintGiven', pid)
   }
 }
 
 /**
  * Le joueur de `pid` arrive dans la partie (present = true) ou la quitte. Un personnage absent reste
  * dans la campagne mais n'est plus sur la carte : les ennemis l'ignorent. S'il se battait, il quitte
- * le combat comme s'il avait fui (le monstre reste blessé). À son retour, il reprend là où il était.
+ * le combat comme s'il avait fui (le monstre reste blessé). À son retour, il reprend là où il était,
+ * ou à côté du joueur `near` (l'hôte) quand il rejoint la partie par le salon.
  */
-export function setPlayerPresence(run, pid, present) {
+export function setPlayerPresence(run, pid, present, { near = null } = {}) {
   const me = playerOf(run, pid)
   if (!me || Boolean(me.away) === !present) {
     return false
   }
   if (present) {
     me.away = false
+    // rejoindre par le salon : on arrive là où est l'hôte, même s'il a avancé sans nous, et même si
+    // la carte où l'on était n'existe plus ; un joueur à terre y est posé à portée d'être relevé
+    const leader = near && near !== pid ? run.players[near] : null
+    const gathered = leader ? bringNextTo(run, me, leader) : false
     if (!run.world.maps[me.mapId]) {
       ensureMapState(run, me.mapId)
     }
     noteArrival(run, me.mapId)
     revealAround(run, me.mapId, me.position.x, me.position.y, 2)
-    appendLog(run, pid, `${me.name} rejoint la partie.`)
+    appendLog(run, pid, gathered ? `${me.name} rejoint ${leader.name} : ${mapOf(run, me.mapId)?.name ?? 'la partie'}.` : `${me.name} rejoint la partie.`)
     catchUpLevel(run, pid)
     return true
   }
@@ -3932,9 +4141,36 @@ export function takeFromLootBag(run, pid, bagId, what = 'materials') {
   return { ok: true, ...taken }
 }
 
+/** Le nombre de monstres encore debout sur une carte, ses deux parties comprises. */
+export function remainingEnemies(run, mapId) {
+  return (run.world.maps[mapId]?.enemies ?? []).filter((enemy) => enemy.alive).length
+}
+
+/**
+ * Le dernier monstre d'une carte vient de tomber : la carte est « nettoyée ». C'est noté une fois sur
+ * la carte (`cleared`), et dit une fois dans le journal de chaque joueur qui s'y trouve ; l'écran
+ * l'annonce à ce moment-là. Une carte agrandie compte ses deux parties, et les monstres ajoutés pour
+ * un groupe de trois ou quatre comptent comme les autres. Le tutoriel a son propre déroulé.
+ */
+function noteMapCleared(run, mapId) {
+  const state = run.world.maps[mapId]
+  if (!state || state.cleared || mapId === TUTORIAL_MAP_ID || remainingEnemies(run, mapId) > 0) {
+    return false
+  }
+  state.cleared = true
+  const name = mapOf(run, mapId)?.name ?? 'la zone'
+  for (const player of playerList(run)) {
+    if (!player.away && player.mapId === mapId && player.phase !== 'hub') {
+      writeLog(run, player.id, `Plus aucun monstre : ${name} est nettoyée.`)
+    }
+  }
+  return true
+}
+
 function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   if (isGroupCampaign(run)) {
     resolveGroupKill(run, pid, enemyRef, participants)
+    noteMapCleared(run, playerOf(run, pid).mapId)
     return
   }
   const me = playerOf(run, pid)
@@ -3998,6 +4234,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
     mapState.bossDefeated = true
     appendLog(run, pid, `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
   }
+  noteMapCleared(run, me.mapId)
 }
 
 function transitionToMap(run, pid, targetMapId) {
@@ -4508,6 +4745,10 @@ function currentEnemyTemplate(run, pid) {
 }
 
 function startTurn(run, pid) {
+  return observeCombatAction(run, pid, 'tick', 'tick', 'Début du tour', () => startTurnNow(run, pid))
+}
+
+function startTurnNow(run, pid) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   if (!battle) {
@@ -4663,6 +4904,10 @@ function endTurn(run, pid) {
   startTurn(run, pid)
 }
 function applySkill(run, pid, side, skill) {
+  return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', () => applySkillNow(run, pid, side, skill))
+}
+
+function applySkillNow(run, pid, side, skill) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   if (!battle) {
@@ -5136,6 +5381,10 @@ function applySkill(run, pid, side, skill) {
 }
 
 function normalAttackResult(run, pid, side) {
+  return observeCombatAction(run, pid, side, 'attack', 'Attaque', () => normalAttackNow(run, pid, side))
+}
+
+function normalAttackNow(run, pid, side) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   const playerStats = derivedStats(run, pid)
@@ -5457,6 +5706,10 @@ export function reviveRange(run, pid) {
  * son corps, en combat (le même) pour 3 PA. L'allié revient à la moitié de ses points de vie.
  */
 export function resurrectAlly(run, pid, targetPid) {
+  return observeCombatAction(run, pid, 'player', 'revive', 'Relève', () => resurrectAllyNow(run, pid, targetPid))
+}
+
+function resurrectAllyNow(run, pid, targetPid) {
   const me = playerOf(run, pid)
   const target = playerOf(run, targetPid)
   if (!target || !target.dead || targetPid === pid) {
@@ -5484,6 +5737,7 @@ export function resurrectAlly(run, pid, targetPid) {
     entry.down = false
     // il rejoue à la prochaine phase de l'équipe
     entry.ready = true
+    entry.late = true
   } else {
     if (combatOf(run, targetPid)) {
       return { ok: false, reason: 'Son combat continue : rejoins-le pour le relever.' }
@@ -5625,7 +5879,7 @@ export function playerUseSkill(run, pid, skillId) {
 
   // un soin qui vise les alliés : en groupe, l'allié le plus blessé ou tout le monde ; seul, soi-même
   if (skill.allyTarget && isGroupCombat(battle) && battle.participants.length > 1) {
-    return groupHeal(run, pid, skill)
+    return observeCombatAction(run, pid, 'player', 'skill', skill.name, () => groupHeal(run, pid, skill))
   }
   return withThreat(run, pid, () => applySkill(run, pid, 'player', skill))
 }
@@ -5869,13 +6123,15 @@ export function endPlayerTurn(run, pid) {
   }
   const stats = derivedStats(run, pid)
   if (stats.lifeRegenFlat > 0) {
-    const before = me.hp
-    const regenAmount = Math.floor(stats.lifeRegenFlat * (1 + (stats.healingDonePercent ?? 0)))
-    me.hp = clamp(me.hp + regenAmount, 0, stats.maxHp)
-    const gained = me.hp - before
-    if (gained > 0) {
-      appendLog(run, pid, `Régénération: +${gained} PV.`)
-    }
+    observeCombatAction(run, pid, 'tick', 'tick', 'Régénération', () => {
+      const before = me.hp
+      const regenAmount = Math.floor(stats.lifeRegenFlat * (1 + (stats.healingDonePercent ?? 0)))
+      me.hp = clamp(me.hp + regenAmount, 0, stats.maxHp)
+      const gained = me.hp - before
+      if (gained > 0) {
+        appendLog(run, pid, `Régénération: +${gained} PV.`)
+      }
+    })
   }
   endTurn(run, pid)
 }
@@ -6075,7 +6331,7 @@ export function useConsumable(run, pid, itemId) {
     return { ok: false, reason: blockReason }
   }
 
-  if (!applyConsumable(run, pid, item.effect, item.rarity)) {
+  if (!observeCombatAction(run, pid, 'player', 'item', item.name, () => applyConsumable(run, pid, item.effect, item.rarity))) {
     return { ok: false, reason: 'Effet non gere.' }
   }
 
@@ -6361,7 +6617,10 @@ function riddlePoolForNpc(npc) {
 }
 
 function activeNpcRiddle(run, pid, npc) {
-  const mapState = currentMapState(run, pid)
+  return riddleOnMap(currentMapState(run, pid), npc)
+}
+
+function riddleOnMap(mapState, npc) {
   const pool = riddlePoolForNpc(npc)
   if (!pool.length) {
     return null
@@ -6379,8 +6638,41 @@ function activeNpcRiddle(run, pid, npc) {
   return selected
 }
 
-function riddleAttemptKey(npcId, riddleId) {
-  return `${npcId}:${riddleId}`
+/**
+ * La tentative d'un joueur sur une énigme : « joueur/pnj:énigme ». Chaque joueur a la sienne, réussie
+ * (`solvedRiddles`) ou ratée (`failedRiddles`) ; avant les PNJ par joueur la clé était « pnj:énigme ».
+ */
+function riddleAttemptKey(pid, npcId, riddleId) {
+  return `${pid}/${npcId}:${riddleId}`
+}
+
+/** Une énigme que quelqu'un, peu importe qui, a déjà résolue (son portail secret est déjà ouvert). */
+function riddleSolvedBySomeone(mapState, npcId, riddleId) {
+  const suffix = `/${npcId}:${riddleId}`
+  return mapState.solvedRiddles.some((key) => typeof key === 'string' && key.endsWith(suffix))
+}
+
+/** Les anciennes clés « pnj:énigme » valaient pour tout le monde : une par personnage d'alors. */
+function migrateRiddleKeys(list, playerIds) {
+  const keys = []
+  for (const key of Array.isArray(list) ? list : []) {
+    if (typeof key !== 'string') continue
+    for (const entry of key.includes('/') ? [key] : playerIds.map((pid) => `${pid}/${key}`)) {
+      if (!keys.includes(entry)) keys.push(entry)
+    }
+  }
+  return keys
+}
+
+/**
+ * Tire dès maintenant l'énigme de chaque PNJ de la carte qui en propose plusieurs. À plusieurs, c'est
+ * l'hôte qui tire : sans cela la copie d'un invité tirerait la sienne, différente, en l'affichant.
+ */
+function chooseRiddlesOnMap(run, mapId) {
+  const mapState = ensureMapState(run, mapId)
+  for (const npc of mapState.npcs ?? []) {
+    riddleOnMap(mapState, npc)
+  }
 }
 
 export function getNpcRiddle(run, pid, npcId) {
@@ -6390,7 +6682,7 @@ export function getNpcRiddle(run, pid, npcId) {
     return null
   }
   const mapState = currentMapState(run, pid)
-  const key = riddleAttemptKey(npc.id, riddle.id)
+  const key = riddleAttemptKey(pid, npc.id, riddle.id)
   const solved = mapState.solvedRiddles.includes(key)
   const failed = mapState.failedRiddles.includes(key)
   return {
@@ -6411,7 +6703,9 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
 
   const mapState = currentMapState(run, pid)
   const wasPortalRevealed = Boolean(mapState.secretPortalRevealed)
-  const key = riddleAttemptKey(npc.id, riddle.id)
+  const key = riddleAttemptKey(pid, npc.id, riddle.id)
+  // un autre joueur l'a déjà résolue : la récompense reste à prendre, le portail est déjà ouvert
+  const alreadyOpened = riddleSolvedBySomeone(mapState, npc.id, riddle.id)
   if (mapState.solvedRiddles.includes(key)) {
     return { ok: false, reason: 'Enigme déjà resolue.' }
   }
@@ -6442,7 +6736,7 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
       addMaterial(run, pid, material, qty)
     }
   }
-  if (reward.revealSecretPortal && mapState.secretPortal) {
+  if (reward.revealSecretPortal && mapState.secretPortal && !alreadyOpened) {
     // Génère un donjon secret frais et recalibré sur le niveau de cette map, plutôt
     // que de renvoyer toujours vers la même destination fixe partagée par tout le jeu.
     mapState.secretPortal.targetMapId = generateProceduralSecretDungeon(run, pid)
@@ -6467,7 +6761,7 @@ export function progressSummary(run, pid) {
     remainingEnemies: state.enemies.filter((enemy) => enemy.alive).length,
     openedChests: state.chests.filter((chest) => chest.opened).length,
     totalChests: state.chests.length,
-    solvedRiddles: state.solvedRiddles.length,
+    solvedRiddles: state.solvedRiddles.filter((key) => key.startsWith(`${pid}/`)).length,
     secretPortalRevealed: state.secretPortalRevealed,
   }))
   const allItems = [...me.inventory, ...Object.values(me.equipment ?? {}).filter(Boolean)]
@@ -6611,6 +6905,9 @@ export function reinforceMapForParty(run, mapId) {
 
 function noteArrival(run, mapId) {
   reinforceMapForParty(run, mapId)
+  if (isGroupCampaign(run)) {
+    chooseRiddlesOnMap(run, mapId)
+  }
   const mapClock = mapClockOf(run, mapId)
   const merchant = (ensureMapState(run, mapId).npcs ?? []).find((npc) => npc.role === 'wandering_merchant')
   mapClock.merchant = merchant ? { npcId: merchant.id, leavesAt: clockOf(run).t + WORLD_TIMING.merchantStay } : null
@@ -6811,7 +7108,7 @@ export function performChallengeRoll(run, pid, npcId) {
   const me = playerOf(run, pid)
   const mapState = currentMapState(run, pid)
   const npc = mapState.npcs.find((n) => n.id === npcId && n.role === 'challenger')
-  if (!npc || npc.completed) {
+  if (!npc || npcStateFor(npc, pid).completed) {
     return { ok: false, reason: 'Défi déjà terminé ou introuvable.' }
   }
   const playerDice = [randomInt(1, 6), randomInt(1, 6)]
@@ -6819,7 +7116,7 @@ export function performChallengeRoll(run, pid, npcId) {
   const playerRoll = playerDice[0] + playerDice[1]
   const npcRoll = npcDice[0] + npcDice[1]
   const won = playerRoll > npcRoll
-  npc.completed = true
+  markNpcFor(npc, 'completed', pid)
   let gold = 0
   let xp = 0
   let penalty = 0
@@ -6970,7 +7267,7 @@ export function nextLevelInfo(run, pid) {
   const me = playerOf(run, pid)
   if (me.hubReturnMapId) {
     const mapId = me.hubReturnMapId
-    return { mapId, name: MAPS[mapId]?.name ?? mapId, isReturn: true }
+    return { mapId, name: MAPS[mapId]?.name ?? 'la zone secrète', isReturn: true }
   }
   const nextIndex = (me.mapIndex ?? 0) + 1
   if (nextIndex >= MAP_ORDER.length) return null

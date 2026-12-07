@@ -869,3 +869,382 @@ test('échanges : on donne un objet, de l’or ou des matériaux à un allié vo
     assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
+
+/** Ana et Bo sur la première carte, avec un joueur de dés posé là pour l'essai. */
+function withChallenger() {
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+  const mapId = data.MAP_ORDER[0]
+  const state = run.world.maps[mapId]
+  state.npcs = state.npcs.filter((entry) => entry.role !== 'challenger')
+  const npc = { id: 'defi-essai', name: 'Joueur de dés', role: 'challenger', dialogue: 'Un lancer ?', completedBy: [], x: 1, y: 1 }
+  state.npcs.push(npc)
+  return { run, mapId, state, npc }
+}
+
+test('dés : chaque joueur joue une fois contre le même PNJ, sans le fermer aux autres', () => {
+  const { engine } = game
+  seeded(21, () => {
+    const { run, mapId, npc } = withChallenger()
+    const first = engine.performChallengeRoll(run, 'p1', npc.id)
+    assert.equal(first.ok, true)
+    assert.deepEqual(engine.npcStateFor(npc, 'p1'), { met: false, hintGiven: false, completed: true })
+    assert.equal(engine.npcStateFor(npc, 'p2').completed, false, 'le défi reste ouvert à Bo')
+    assert.equal(engine.performChallengeRoll(run, 'p1', npc.id).ok, false, 'pas deux fois pour Ana')
+    const goldBo = run.players.p2.gold
+    const second = engine.performChallengeRoll(run, 'p2', npc.id)
+    assert.equal(second.ok, true, 'Bo joue à son tour')
+    assert.equal(run.players.p2.gold, goldBo - second.penalty, 'sa mise ne touche que lui')
+    assert.equal(engine.performChallengeRoll(run, 'p2', npc.id).ok, false)
+    assert.deepEqual(npc.completedBy, ['p1', 'p2'])
+    // un joueur arrivé plus tard a aussi sa partie
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    run.players.p3.mapId = mapId
+    assert.equal(engine.npcStateFor(npc, 'p3').completed, false)
+    assert.equal(engine.performChallengeRoll(run, 'p3', npc.id).ok, true)
+    // la sauvegarde retient qui a joué
+    const back = engine.hydrateRun(saved(run))
+    const kept = back.world.maps[mapId].npcs.find((entry) => entry.id === npc.id)
+    assert.deepEqual(kept.completedBy, ['p1', 'p2', 'p3'])
+    assert.deepEqual(campaignProblems(engine, back), [])
+  })
+})
+
+test('PNJ : le salut et l’indice sont notés pour le joueur qui les a reçus', () => {
+  const { engine } = game
+  seeded(22, () => {
+    const { run, state } = withChallenger()
+    const npc = state.npcs.find((entry) => entry.role === 'lore')
+    assert.ok(npc, 'un PNJ à énigme sur la première carte')
+    engine.markNpcMet(run, 'p1', npc.id)
+    engine.markNpcMet(run, 'p1', npc.id)
+    engine.markNpcHintGiven(run, 'p2', npc.id)
+    assert.deepEqual(engine.npcStateFor(npc, 'p1'), { met: true, hintGiven: false, completed: false })
+    assert.deepEqual(engine.npcStateFor(npc, 'p2'), { met: false, hintGiven: true, completed: false })
+    assert.deepEqual(npc.metBy, ['p1'], 'noté une seule fois')
+    assert.equal('met' in npc || 'hintGiven' in npc || 'completed' in npc, false, 'plus de marque commune')
+    assert.deepEqual(engine.npcStateFor(null, 'p1'), { met: false, hintGiven: false, completed: false })
+  })
+})
+
+test('énigme : chacun sa tentative ; la récompense est pour chacun, le portail ne s’ouvre qu’une fois', () => {
+  const { engine, data } = game
+  seeded(23, () => {
+    const { run, mapId, state } = withChallenger()
+    const npc = state.npcs.find((entry) => entry.riddlePool?.length > 1)
+    assert.ok(npc, 'un PNJ avec plusieurs énigmes')
+    // à plusieurs, l'énigme est tirée dès l'arrivée : la copie d'un invité n'a pas à tirer la sienne
+    const chosen = state.selectedRiddles[npc.id]
+    assert.ok(chosen, 'énigme déjà tirée')
+    const riddle = npc.riddlePool.find((entry) => entry.id === chosen)
+    assert.equal(engine.getNpcRiddle(run, 'p1', npc.id).id, chosen)
+    assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).id, chosen, 'la même pour tous')
+    // on force une énigme qui ouvre le portail secret
+    riddle.reward = { ...(riddle.reward ?? {}), gold: 40, revealSecretPortal: true }
+    state.secretPortalRevealed = false
+    const wrong = riddle.options.find((option) => option.id !== riddle.correctOptionId).id
+
+    // Ana se trompe : c'est sa tentative, pas celle de Bo
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, wrong).correct, false)
+    assert.equal(engine.getNpcRiddle(run, 'p1', npc.id).locked, true)
+    assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).locked, false, 'Bo peut encore tenter')
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId).ok, false, 'pas de seconde tentative pour Ana')
+
+    // Bo trouve : sa récompense, et le portail s'ouvre
+    const goldBo = run.players.p2.gold
+    const solved = engine.answerNpcRiddle(run, 'p2', npc.id, riddle.correctOptionId)
+    assert.equal(solved.correct, true)
+    assert.equal(solved.portalOpened, true)
+    assert.equal(run.players.p2.gold, goldBo + 40)
+    const target = state.secretPortal.targetMapId
+    assert.match(target, /^secret_dungeon_gen_/)
+    assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).solved, true)
+    assert.equal(engine.progressSummary(run, 'p2').maps.find((entry) => entry.mapId === mapId).solvedRiddles, 1)
+    assert.equal(engine.progressSummary(run, 'p1').maps.find((entry) => entry.mapId === mapId).solvedRiddles, 0)
+
+    // Cy arrive plus tard et trouve aussi : récompense, mais pas de second donjon
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    run.players.p3.mapId = mapId
+    const goldCy = run.players.p3.gold
+    const again = engine.answerNpcRiddle(run, 'p3', npc.id, riddle.correctOptionId)
+    assert.equal(again.correct, true)
+    assert.equal(again.portalOpened, false)
+    assert.equal(run.players.p3.gold, goldCy + 40)
+    assert.equal(state.secretPortal.targetMapId, target, 'le portail mène toujours au même donjon')
+    assert.equal(Object.keys(run.world.generatedMaps).length, 1)
+    delete data.MAPS[target]
+  })
+})
+
+test('en solo, rien ne change : l’énigme est tirée à la première lecture, résolue une fois', () => {
+  const { engine, data } = game
+  seeded(24, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const state = run.world.maps[data.MAP_ORDER[0]]
+    const npc = state.npcs.find((entry) => entry.riddlePool?.length > 1)
+    assert.deepEqual(state.selectedRiddles, {}, 'pas de tirage à l’arrivée en solo')
+    const riddle = engine.getNpcRiddle(run, 'p1', npc.id)
+    assert.equal(state.selectedRiddles[npc.id], riddle.id)
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId).correct, true)
+    assert.equal(engine.answerNpcRiddle(run, 'p1', npc.id, riddle.correctOptionId).ok, false)
+    assert.deepEqual(state.solvedRiddles, [`p1/${npc.id}:${riddle.id}`])
+    for (const id of Object.keys(run.world.generatedMaps ?? {})) delete data.MAPS[id]
+  })
+})
+
+test('ancienne sauvegarde : ce qui était fait avec un PNJ l’est pour les personnages d’alors, pas pour un nouveau', () => {
+  const { engine, data } = game
+  seeded(25, () => {
+    const { run, mapId, state, npc } = withChallenger()
+    const lore = state.npcs.find((entry) => entry.riddlePool?.length > 1)
+    const riddleId = state.selectedRiddles[lore.id]
+    // l'état tel qu'on l'écrivait avant : des marques communes sur le PNJ, des clés d'énigme sans joueur
+    const old = saved(run)
+    const oldState = old.world.maps[mapId]
+    const oldNpc = oldState.npcs.find((entry) => entry.id === npc.id)
+    delete oldNpc.completedBy
+    oldNpc.completed = true
+    oldNpc.met = true
+    const oldLore = oldState.npcs.find((entry) => entry.id === lore.id)
+    oldLore.met = true
+    oldLore.hintGiven = false
+    oldState.failedRiddles = [`${lore.id}:${riddleId}`]
+
+    const back = engine.hydrateRun(old)
+    const backState = back.world.maps[mapId]
+    const backNpc = backState.npcs.find((entry) => entry.id === npc.id)
+    assert.deepEqual(backNpc.completedBy, ['p1', 'p2'])
+    assert.deepEqual(backNpc.metBy, ['p1', 'p2'])
+    assert.equal('completed' in backNpc || 'met' in backNpc, false)
+    const backLore = backState.npcs.find((entry) => entry.id === lore.id)
+    assert.deepEqual(engine.npcStateFor(backLore, 'p2'), { met: true, hintGiven: false, completed: false })
+    assert.equal('hintGiven' in backLore, false)
+    assert.deepEqual(backState.failedRiddles, [`p1/${lore.id}:${riddleId}`, `p2/${lore.id}:${riddleId}`])
+    assert.equal(engine.performChallengeRoll(back, 'p2', npc.id).ok, false, 'ce qui était joué le reste')
+    assert.equal(engine.getNpcRiddle(back, 'p1', lore.id).locked, true)
+    // recharger deux fois ne change plus rien
+    assert.deepEqual(saved(engine.hydrateRun(saved(back))).world.maps[mapId].npcs, saved(back).world.maps[mapId].npcs)
+    // un nouveau venu a sa chance
+    engine.addPlayer(back, { name: 'Cy', classId: 'archer' })
+    back.players.p3.mapId = mapId
+    assert.equal(engine.performChallengeRoll(back, 'p3', npc.id).ok, true)
+    assert.equal(engine.getNpcRiddle(back, 'p3', lore.id).locked, false)
+    assert.deepEqual(campaignProblems(engine, back), [])
+  })
+})
+
+test('le fil du combat dit qui agit, sur qui, et ce que chacun y perd ou y gagne', () => {
+  const { engine } = game
+  seeded(31, () => {
+    const { run, combat, target, second } = sharedFight()
+    assert.deepEqual(combat.feed ?? [], [], 'rien avant la première action')
+    // Ana frappe sa cible
+    const hpBefore = engine.combatViewOf(run, 'p1').enemyHp
+    assert.equal(engine.playerNormalAttack(run, 'p1').ok, true)
+    const first = combat.feed.at(-1)
+    assert.equal(first.side, 'player')
+    assert.equal(first.kind, 'attack')
+    assert.equal(first.pid, 'p1')
+    assert.deepEqual(first.foe, { id: target.id, name: engine.combatViewOf(run, 'p1').enemyName })
+    const lost = hpBefore - engine.combatViewOf(run, 'p1').enemyHp
+    assert.deepEqual(first.effects, lost ? [{ on: 'foe', id: target.id, name: first.foe.name, delta: -lost }] : [])
+    // Bo vise l'autre monstre et lance un sort : sa ligne porte son nom et sa cible
+    engine.endPlayerTurn(run, 'p1')
+    enemyPhase(run)
+    engine.selectCombatTarget(run, 'p2', second.id)
+    const skill = engine.unlockedSkills(run, 'p2')[0]
+    assert.equal(engine.playerUseSkill(run, 'p2', skill.id).ok, true)
+    const cast = combat.feed.at(-1)
+    assert.deepEqual([cast.side, cast.kind, cast.pid, cast.foe.id, cast.label], ['player', 'skill', 'p2', second.id, skill.name])
+    // la phase des ennemis : chaque ennemi dit qui il vise, et ce que sa victime perd
+    const seqBefore = combat.feedSeq
+    const hp = { p1: run.players.p1.hp, p2: run.players.p2.hp }
+    engine.endPlayerTurn(run, 'p1')
+    engine.endPlayerTurn(run, 'p2')
+    enemyPhase(run)
+    const enemyLines = combat.feed.filter((entry) => entry.seq > seqBefore && entry.side === 'enemy')
+    assert.ok(enemyLines.length >= 2, 'chaque ennemi a agi')
+    assert.deepEqual([...new Set(enemyLines.map((entry) => entry.foe.id))].sort(), [target.id, second.id].sort())
+    for (const entry of enemyLines) {
+      assert.ok(['p1', 'p2'].includes(entry.pid), 'la victime est un joueur du combat')
+      for (const effect of entry.effects.filter((effect) => effect.on === 'member')) assert.ok(effect.delta !== 0)
+    }
+    const lostByFeed = (pid) => combat.feed.filter((entry) => entry.seq > seqBefore).flatMap((entry) => entry.effects).filter((effect) => effect.on === 'member' && effect.id === pid).reduce((sum, effect) => sum + effect.delta, 0)
+    assert.equal(lostByFeed('p1'), run.players.p1.hp - hp.p1, 'le fil explique toute la vie perdue par Ana')
+    assert.equal(lostByFeed('p2'), run.players.p2.hp - hp.p2, 'et par Bo')
+    assert.deepEqual(combat.feed.map((entry) => entry.seq), [...combat.feed.map((entry) => entry.seq)].sort((a, b) => a - b))
+    // le fil reste court, et voyage tel quel dans la vue de chacun
+    for (let i = 0; i < 12; i += 1) {
+      if (!run.combats.includes(combat)) break
+      for (const pid of ['p1', 'p2']) if (run.combats.includes(combat) && !engine.partyOf?.(combat)?.[pid]?.down) engine.endPlayerTurn(run, pid)
+      enemyPhase(run)
+    }
+    assert.ok((combat.feed ?? []).length <= 12)
+    if (run.combats.includes(combat)) assert.deepEqual(engine.combatViewOf(run, 'p2').feed, combat.feed)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('un duel n’a pas de fil : le solo garde exactement son état', () => {
+  const { engine, data } = game
+  seeded(32, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const state = run.world.maps[data.MAP_ORDER[0]]
+    const enemy = state.enemies.find((entry) => entry.alive && !entry.isBoss)
+    engine.startCombat(run, 'p1', enemy)
+    const combat = engine.combatOf(run, 'p1')
+    combat.actor = 'player'
+    combat.playerAp = engine.derivedStats(run, 'p1').ap
+    engine.playerNormalAttack(run, 'p1')
+    assert.equal('feed' in combat || 'feedSeq' in combat, false)
+  })
+})
+
+/** Fait tomber `enemy` sous les coups de `pid` : un vrai combat, ramené à son dernier coup. */
+function slay(run, pid, enemy) {
+  const { engine } = game
+  const me = run.players[pid]
+  me.position = { x: enemy.x, y: enemy.y }
+  engine.syncVitals(run, pid, true)
+  engine.startCombat(run, pid, enemy)
+  const combat = engine.combatOf(run, pid)
+  for (let guard = 0; guard < 200 && run.combats.includes(combat) && !run.gameOver; guard += 1) {
+    if (combat.actor !== 'player') {
+      engine.tickWorld(run, 1000)
+      continue
+    }
+    engine.syncVitals(run, pid, true)
+    if (engine.combatViewOf(run, pid).enemyRefId === enemy.id) {
+      if (combat.enemyRefId === enemy.id) combat.enemyHp = 1
+      else combat.reinforcements.find((foe) => foe.enemyRefId === enemy.id).enemyHp = 1
+    }
+    if (!engine.playerNormalAttack(run, pid).ok) engine.endPlayerTurn(run, pid)
+  }
+  assert.equal(enemy.alive, false, 'le monstre est tombé')
+}
+
+test('niveau nettoyé : annoncé une fois, quand le dernier monstre de la carte tombe (en solo aussi)', () => {
+  const { engine, data } = game
+  seeded(41, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const mapId = data.MAP_ORDER[0]
+    const state = run.world.maps[mapId]
+    const alive = () => state.enemies.filter((enemy) => enemy.alive)
+    assert.ok(alive().length >= 2)
+    assert.equal(engine.remainingEnemies(run, mapId), alive().length)
+    // tous sauf deux sont écartés ; l'avant-dernier tombe : rien n'est annoncé
+    const [first, last] = alive()
+    for (const enemy of alive()) if (enemy !== first && enemy !== last) enemy.alive = false
+    slay(run, 'p1', first)
+    assert.equal(state.cleared, undefined, 'il reste un monstre')
+    assert.equal(run.players.p1.eventLog.some((line) => line.includes('est nettoyée')), false)
+    assert.equal(engine.remainingEnemies(run, mapId), 1)
+    // le dernier tombe : la carte est nettoyée, c'est dit une fois dans le journal
+    slay(run, 'p1', last)
+    assert.equal(state.cleared, true)
+    assert.equal(engine.remainingEnemies(run, mapId), 0)
+    assert.equal(run.players.p1.eventLog.filter((line) => line.includes('est nettoyée')).length, 1)
+    // la sauvegarde s'en souvient
+    assert.equal(engine.hydrateRun(saved(run)).world.maps[mapId].cleared, true)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('niveau nettoyé à plusieurs : la partie cachée de la carte et les monstres ajoutés pour le groupe comptent', () => {
+  const { engine, data } = game
+  seeded(42, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    engine.addPlayer(run, { name: 'Cy', classId: 'archer' })
+    const mapId = data.MAP_ORDER[0]
+    const state = run.world.maps[mapId]
+    const map = engine.mapOf(run, mapId)
+    assert.equal(map.width, 32, 'carte en deux parties')
+    const part = map.viewWidth
+    const near = state.enemies.filter((enemy) => enemy.alive && enemy.x < part)
+    const far = state.enemies.filter((enemy) => enemy.alive && enemy.x >= part)
+    assert.ok(near.length && far.length, 'des monstres dans chaque partie')
+    assert.ok((state.partyExtras ?? 0) > 0 || state.enemies.length > near.length + far.length - 1, 'un monstre de plus pour le troisième joueur')
+    // Cy est parti au campement, Bo sur une autre carte : seule Ana est là pour l'annonce
+    run.players.p3.phase = 'hub'
+    engine.navigateToMap(run, 'p2', data.MAP_ORDER[1])
+    // toute la première partie est nettoyée, sauf le boss s'il y est : la carte ne l'est pas
+    const keep = far[0]
+    for (const enemy of state.enemies) if (enemy.alive && enemy !== keep && enemy !== near[0]) enemy.alive = false
+    slay(run, 'p1', near[0])
+    assert.equal(state.cleared, undefined, 'un monstre reste dans la partie qu’on ne voit pas')
+    assert.equal(engine.remainingEnemies(run, mapId), 1)
+    slay(run, 'p1', keep)
+    assert.equal(state.cleared, true)
+    const told = (pid) => run.players[pid].eventLog.filter((line) => line.includes('est nettoyée')).length
+    assert.deepEqual([told('p1'), told('p2'), told('p3')], [1, 0, 0], 'dit aux joueurs présents sur la carte, pas aux autres')
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('à plusieurs, les énigmes d’une carte sont tirées dès qu’un joueur y arrive', () => {
+  const { engine, data } = game
+  seeded(51, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    // une autre carte, avec un PNJ à plusieurs énigmes (on l'y pose s'il n'est pas sorti au tirage)
+    const mapId = data.MAP_ORDER.slice(1).find((id) => (data.MAPS[id].npcs ?? []).some((npc) => npc.riddlePool?.length > 1))
+    assert.ok(mapId, 'une carte suivante avec un PNJ à énigmes')
+    assert.equal(run.world.maps[mapId], undefined)
+    engine.navigateToMap(run, 'p2', mapId)
+    const state = run.world.maps[mapId]
+    const model = data.MAPS[mapId].npcs.find((npc) => npc.riddlePool?.length > 1)
+    if (!state.npcs.some((npc) => npc.id === model.id)) state.npcs.push({ ...model })
+    // plus personne sur la carte, rien de tiré : c'est la prochaine arrivée qui tire
+    engine.navigateToMap(run, 'p2', data.MAP_ORDER[0])
+    state.selectedRiddles = {}
+    engine.navigateToMap(run, 'p2', mapId)
+    const tellers = state.npcs.filter((npc) => npc.riddlePool?.length > 1)
+    assert.ok(tellers.length > 0)
+    for (const npc of tellers) {
+      assert.ok(npc.riddlePool.some((riddle) => riddle.id === state.selectedRiddles[npc.id]), `énigme de ${npc.name} déjà tirée`)
+      // la lire ne change plus rien : la copie d'un invité verra la même
+      const before = JSON.stringify(state.selectedRiddles)
+      assert.equal(engine.getNpcRiddle(run, 'p2', npc.id).id, state.selectedRiddles[npc.id])
+      assert.equal(JSON.stringify(state.selectedRiddles), before)
+    }
+  })
+})
+
+test('salon : entouré de monstres, l’hôte reçoit son allié sur une case libre, jamais sur un monstre', () => {
+  const { engine, data } = game
+  seeded(52, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const mapId = data.MAP_ORDER[0]
+    const state = run.world.maps[mapId]
+    const map = engine.mapOf(run, mapId)
+    const host = run.players.p1
+    const walk = (x, y) => data.mapIsWalkable(map, x, y, state.tiles)
+    // une case de la carte dont les quatre voisines se marchent : on y pose l'hôte, un monstre sur chacune
+    const basics = state.enemies.filter((enemy) => enemy.alive && !enemy.isBoss)
+    let spot = null
+    for (let y = 1; y < map.height - 1 && !spot; y += 1) {
+      for (let x = 1; x < map.width - 1 && !spot; x += 1) {
+        if (walk(x, y) && walk(x + 1, y) && walk(x - 1, y) && walk(x, y + 1) && walk(x, y - 1)) spot = { x, y }
+      }
+    }
+    assert.ok(spot, 'une case ouverte des quatre côtés')
+    const around = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: spot.x + dx, y: spot.y + dy }))
+    assert.ok(basics.length >= 2)
+    host.position = { ...spot }
+    for (const enemy of state.enemies) if (enemy.alive) { enemy.x = -40; enemy.y = -40 }
+    around.slice(0, basics.length).forEach((cell, index) => { basics[index].x = cell.x; basics[index].y = cell.y })
+    const occupied = new Set(state.enemies.filter((enemy) => enemy.alive).map((enemy) => `${enemy.x},${enemy.y}`))
+    for (const classId of ['mage', 'archer', 'druid']) {
+      const ally = engine.addPlayer(run, { name: classId, classId, near: 'p1' })
+      assert.equal(ally.mapId, mapId)
+      assert.ok(walk(ally.position.x, ally.position.y))
+      assert.equal(occupied.has(`${ally.position.x},${ally.position.y}`), false, `${classId} n’est pas posé sur un monstre`)
+      assert.notDeepEqual(ally.position, host.position)
+      const others = run.playerOrder.filter((pid) => pid !== ally.id).map((pid) => run.players[pid].position)
+      assert.equal(others.some((cell) => cell.x === ally.position.x && cell.y === ally.position.y), false, 'ni sur un autre joueur')
+    }
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})

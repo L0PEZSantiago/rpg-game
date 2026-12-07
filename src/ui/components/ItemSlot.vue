@@ -8,6 +8,7 @@ import { trimmedIcon } from '../icons/trimIcon'
  *
  *   item        : { id, icon, name, color, rarity, quantity?, isNew?, perfect?, qualityIcon?, unusable? } ou null (case vide)
  *                 `unusable` : arme que le héros ne peut pas manier — la case porte un cadenas
+ *                 `upgrade`  : meilleur que l'objet porté au même emplacement — la case porte une flèche
  *   as          : 'button' (défaut, cliquable) | 'div' | 'span' (décor)
  *   placeholder : icône grisée affichée quand la case est vide (emplacement d'équipement)
  *   price       : étiquette de prix (marchands) ; `sold` barre la case ; `dim` l'éteint (hors de portée)
@@ -46,13 +47,14 @@ const icon = computed(() => (props.item ? props.item.icon : props.placeholder))
     :style="item ? { '--rarity': item.color } : null"
     :type="isButton ? 'button' : undefined"
     :disabled="isButton ? !item : undefined"
-    :aria-label="isButton ? label || (item ? `${item.name}${item.unusable ? ' (non maniable)' : ''}` : 'Case vide') : undefined"
+    :aria-label="isButton ? label || (item ? `${item.name}${item.unusable ? ' (non maniable)' : ''}${item.upgrade ? ' (mieux que ton équipement)' : ''}` : 'Case vide') : undefined"
     :aria-pressed="isButton && item ? selected : undefined"
   >
     <img v-if="icon" class="rpg-slot__icon" :src="trimmedIcon(icon)" :data-rarity="item?.rarity" alt="" />
     <span v-if="item && item.quantity != null" class="rpg-slot__qty">{{ item.quantity }}</span>
     <img v-if="item?.qualityIcon" class="rpg-slot__quality" :src="item.qualityIcon" alt="" />
     <img v-if="item?.unusable" class="rpg-slot__lock" :src="GLYPHS.lock" alt="" />
+    <img v-else-if="item?.upgrade" class="rpg-slot__up" :src="GLYPHS.up" alt="" />
     <span v-if="item?.isNew" class="rpg-slot__dot" aria-hidden="true"></span>
     <span v-if="price != null && !sold" class="rpg-slot__price" :class="{ 'is-short': !affordable }">
       {{ price }}<img src="/assets/Icons/gold_coin.png" alt="" />
@@ -230,6 +232,19 @@ button.rpg-slot.rpg-slot:disabled {
 /* Arme d'une autre classe : icône éteinte, cadenas dans le coin */
 .rpg-slot.is-unusable .rpg-slot__icon {
   filter: grayscale(0.75) brightness(0.7);
+}
+
+.rpg-slot__up {
+  position: absolute;
+  top: calc(var(--px-ui) * 1);
+  left: calc(var(--px-ui) * 1);
+  z-index: 1;
+  width: 34%;
+  max-width: 22px;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 2px #000) drop-shadow(0 0 4px rgba(120, 255, 140, 0.9)) hue-rotate(70deg) saturate(1.6);
+  pointer-events: none;
 }
 
 .rpg-slot__lock {
