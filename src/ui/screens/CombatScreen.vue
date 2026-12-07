@@ -88,9 +88,6 @@ watch(
 )
 onBeforeUnmount(() => clearTimeout(heraldTimer))
 
-/** Petit combat à plusieurs (deux par camp au plus) : sur un écran court, les camps restent côte à côte. */
-const few = computed(() => Boolean(props.group) && props.group.fighters.length <= 2 && props.group.foes.length <= 2)
-
 const coarse = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 const root = ref(null)
 const focusKey = ref('attack')
@@ -212,7 +209,7 @@ watch(itemCount, (count) => {
 </script>
 
 <template>
-  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group), 'is-few': few }" :data-actor="actor || 'player'">
+  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group) }" :data-actor="actor || 'player'">
     <section class="cb__stage" :style="sceneStyle">
       <div class="cb__plate cb__plate--player" :class="{ 'is-active': actor === 'player' }">
         <strong class="cb__name">
@@ -984,6 +981,30 @@ watch(itemCount, (count) => {
   color: var(--gold-hi);
 }
 
+/*
+ * C'est à moi de jouer : un cadre vert autour de mon personnage dans la scène, et autour de ma plaque
+ * en haut à gauche. Il part dès que la main passe.
+ */
+.ps__actor.is-me.is-turn {
+  outline: 2px solid var(--turn-green);
+  outline-offset: 2px;
+  box-shadow: 0 0 12px 2px rgba(98, 214, 106, 0.45);
+}
+
+.ps__actor.is-me.is-turn .ps__plate {
+  background: rgba(14, 48, 18, 0.92);
+  box-shadow: inset 0 0 0 2px var(--turn-green);
+}
+
+.ps__actor.is-me.is-turn .ps__state {
+  color: var(--turn-green);
+}
+
+.cb:not(.is-waiting):not(.is-outro) .cb__plate--player,
+.cb[data-actor='player']:not(.is-waiting):not(.is-outro) .cb__plate--player.is-active {
+  box-shadow: 0 0 0 var(--px-ui) var(--turn-green), 0 0 16px rgba(98, 214, 106, 0.5);
+}
+
 /* « toi » : une étiquette d'or au-dessus de son propre personnage */
 .ps__you {
   position: absolute;
@@ -1502,6 +1523,8 @@ watch(itemCount, (count) => {
 
 .cb {
   --cb-node: 64px;
+  /* le vert de « c'est à toi » */
+  --turn-green: #62d66a;
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
   gap: calc(var(--px-ui) * 4);
@@ -2714,9 +2737,14 @@ watch(itemCount, (count) => {
     margin: 14px 0 0 18px;
   }
 
-  /* ── à plusieurs : les deux camps l'un au-dessus de l'autre, chacun sur toute la largeur ── */
+  /*
+   * ── à plusieurs : les ennemis en haut, le groupe en bas ──
+   * Les ennemis sont de petites cartes couchées (le sprite, puis le nom entier et la vie à côté), deux
+   * par rang : ils prennent peu de hauteur. Le groupe prend tout le reste, debout sur un rang : ses
+   * personnages sont les plus grands de la scène, le pseudo et la vie dessous.
+   */
   .cb.is-group .cb__stage {
-    --cb-floor: 44%;
+    --cb-floor: 34%;
   }
 
   /* les torches se retrouveraient derrière les ennemis : leur lueur reste */
@@ -2725,103 +2753,160 @@ watch(itemCount, (count) => {
   }
 
   .ps {
-    /* les ennemis en haut, au fond ; le groupe en bas, devant */
     flex-direction: column-reverse;
-    gap: 4px;
+    gap: 6px;
     /* la place du bandeau de l'action en cours, au-dessus des têtes */
     padding-top: 30px;
   }
 
-  .ps__side {
-    --ps-max: 128px;
-    flex: 1 1 0;
-    flex-wrap: nowrap;
-    align-items: flex-end;
-    justify-content: flex-end;
-    gap: 0 4px;
+  /* ── les ennemis ── */
+  .ps__side--foes {
+    --foe: 52px;
+    flex: none;
+    container-type: normal;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+    gap: 4px;
   }
 
-  .ps__side[data-count='1'] {
-    --ps-cols: 1;
-    --ps-rows: 1;
-    --ps-plate: 56px;
-    --ps-max: 150px;
+  .ps__side--foes[data-count='1'] {
+    --foe: 64px;
+    grid-template-columns: minmax(0, 64%);
+    justify-content: center;
   }
 
-  .ps__side[data-count='2'] {
-    --ps-cols: 2;
-    --ps-rows: 1;
-    --ps-plate: 56px;
+  .ps__side--foes[data-count='2'] {
+    --foe: 56px;
   }
 
-  .ps__side[data-count='3'] {
-    --ps-cols: 3;
-    --ps-rows: 1;
+  .ps .ps__side--foes .ps__actor {
+    --ps-actor: var(--foe);
+    grid-template-columns: var(--foe) minmax(0, 1fr);
+    align-items: center;
+    justify-items: stretch;
+    column-gap: 4px;
+    width: auto;
   }
 
-  .ps__side[data-count='4'] {
-    --ps-cols: 4;
-    --ps-rows: 1;
+  .ps .ps__side--foes .ps__plate {
+    padding: 2px 5px 3px;
+    text-align: left;
   }
 
-  .ps__side[data-count='5'] {
-    --ps-cols: 5;
-    --ps-rows: 1;
+  /* le nom en entier, sur deux lignes s'il le faut */
+  .ps .ps__side--foes .ps__name {
+    display: -webkit-box;
+    max-height: none;
+    line-height: 1.1;
+    text-wrap: wrap;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 
-  .ps__side[data-count='6'] {
-    --ps-cols: 6;
-    --ps-rows: 1;
-  }
-
-  /* quatre de front et moins : la plaque est assez large pour « 133 / 138 » */
-  .ps .ps__side[data-count='3'] .ps__hp-max,
-  .ps .ps__side[data-count='4'] .ps__hp-max {
+  .ps .ps__side--foes .ps__hp-max {
     display: inline;
   }
 
-  /* le nom sur une ligne ; sur deux quand le camp a de la hauteur à revendre (plus bas) */
-  .ps .ps__side .ps__name {
+  /* « ta cible » : le viseur et le cadre d'or suffisent */
+  .ps .ps__side--foes .ps__state {
+    display: none;
+  }
+
+  .ps .ps__side--foes .ps__reticle {
+    top: 0;
+    right: auto;
+    left: calc(var(--foe) - 16px);
+    width: 18px;
+  }
+
+  .ps .ps__side--foes .ps__pops {
+    right: auto;
+    width: var(--foe);
+  }
+
+  /* ── le groupe ── */
+  .ps__side--allies {
+    flex: 1 1 0;
+    container-type: size;
+  }
+
+  /* debout, côte à côte, aussi grands que la place le permet */
+  .ps__side--allies,
+  .ps__side--allies[data-count] {
+    --ps-rows: 1;
+    --ps-plate: 58px;
+    --ps-max: 156px;
+    flex-flow: row nowrap;
+    align-items: flex-end;
+    justify-content: center;
+    gap: 0 6px;
+  }
+
+  .ps__side--allies[data-count='1'] {
+    --ps-cols: 1;
+  }
+
+  .ps__side--allies[data-count='2'] {
+    --ps-cols: 2;
+  }
+
+  .ps__side--allies[data-count='3'] {
+    --ps-cols: 3;
+  }
+
+  .ps__side--allies[data-count='4'],
+  .ps__side--allies[data-count='5'],
+  .ps__side--allies[data-count='6'] {
+    --ps-cols: 4;
+  }
+
+  .ps .ps__side--allies .ps__name {
     max-height: none;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  @container (min-height: 168px) {
-    .ps .ps__actor {
-      --ps-plate: 72px;
+  .ps .ps__side--allies .ps__hp-max {
+    display: inline;
+  }
+
+  /* le camp a de la hauteur à revendre : le pseudo peut prendre deux lignes */
+  @container (min-height: 190px) {
+    .ps .ps__side--allies .ps__actor {
+      --ps-plate: 74px;
     }
 
-    .ps .ps__side .ps__name {
+    .ps .ps__side--allies .ps__name {
       display: -webkit-box;
-      max-height: none;
       white-space: normal;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
     }
   }
 
-  /* le camp manque de hauteur : la plaque perd sa ligne d'état, le sprite la récupère */
+  /* le camp du groupe manque de hauteur : la plaque perd sa ligne d'état, le sprite la récupère */
   @container (max-height: 128px) {
-    .ps .ps__actor {
-      --ps-plate: 38px;
+    .ps .ps__side--allies .ps__actor {
+      --ps-plate: 40px;
     }
 
-    .ps .ps__side .ps__state {
+    .ps .ps__side--allies .ps__state {
       display: none;
     }
 
     /* « a fini » se lit encore : une coche devant le nom */
-    .ps .ps__side .ps__actor.is-done .ps__name > b::before {
+    .ps .ps__side--allies .ps__actor.is-done .ps__name > b::before {
       content: '✓ ';
       color: #a6e3a1;
     }
   }
 
-  /* camp minuscule (très petit téléphone, à quatre) : l'étiquette « toi » cacherait le personnage ;
+  /* camp minuscule (très petit téléphone) : l'étiquette « toi » cacherait le personnage ;
      sa plaque dorée le désigne déjà */
   @container (max-height: 84px) {
-    .ps .ps__side .ps__you {
+    .ps .ps__side--allies .ps__you {
       display: none;
     }
   }
@@ -3021,43 +3106,23 @@ watch(itemCount, (count) => {
   }
 }
 
-/*
- * Petit combat (deux par camp au plus) sur un écran qui n'est pas très haut : les camps restent côte
- * à côte, sur un seul rang — chacun garde toute la hauteur de la scène, les personnages sont plus grands.
- */
-@media (max-width: 760px) and (min-height: 521px) and (max-height: 780px), (max-width: 599px) and (max-height: 780px) {
-  .cb.is-few .cb__stage {
-    --cb-floor: 62%;
+/* écran pas très haut : les ennemis prennent moins de place, le groupe y gagne */
+@media (max-width: 760px) and (min-height: 521px) and (max-height: 760px), (max-width: 599px) and (max-height: 760px) {
+  /* les ennemis : rang plus bas, nom sur une ligne (celui de la cible est en entier dans sa plaque, en haut) */
+  .ps__side--foes {
+    --foe: 40px;
   }
 
-  .cb.is-few .cb__torch {
-    display: block;
+  .ps__side--foes[data-count='1'] {
+    --foe: 56px;
   }
 
-  .cb.is-few .ps {
-    flex-direction: row;
-    gap: calc(var(--px-ui) * 3);
+  .ps__side--foes[data-count='2'] {
+    --foe: 50px;
   }
 
-  .cb.is-few .ps__side {
-    flex: var(--ps-cols) 1 0;
-    justify-content: center;
-  }
-
-  .cb.is-few .ps__actor.is-turn .ps__sprite-box {
-    transform: translateX(4%) scale(1.06);
-  }
-
-  .cb.is-few .ps__actor.is-acting .ps__sprite-box {
-    animation-name: ps-lunge;
-  }
-
-  .cb.is-few .ps__actor--foe.is-acting .ps__sprite-box {
-    animation-name: ps-lunge-foe;
-  }
-
-  .cb.cb.is-few .cb__herald {
-    top: 24%;
+  .ps .ps__side--foes:not([data-count='1']):not([data-count='2']) .ps__name {
+    -webkit-line-clamp: 1;
   }
 }
 
@@ -3146,6 +3211,23 @@ watch(itemCount, (count) => {
 
   .cb .cb__act--tool .rpg-node.rpg-node {
     width: 38px;
+  }
+
+  .ps {
+    padding-top: 20px;
+  }
+
+  .ps__side--foes,
+  .ps__side--foes[data-count='2'] {
+    --foe: 34px;
+  }
+
+  .ps .ps__side--foes .ps__name {
+    -webkit-line-clamp: 1;
+  }
+
+  .ps .ps__side--allies .ps__actor {
+    --ps-plate: 36px;
   }
 }
 
