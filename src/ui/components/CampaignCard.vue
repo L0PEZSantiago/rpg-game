@@ -4,7 +4,7 @@
  * Purement présentative. Les boutons d'action se glissent dans l'emplacement par défaut.
  *
  * `campaign` : { title, players: [{ name, classId, className, level }], difficultyLabel,
- *                where, playTime, isTutorial, ended }
+ *                where, playTime, isTutorial, ended, coop (jouée à plusieurs) }
  */
 import { computed } from 'vue'
 import { trimmedIcon } from '../icons/trimIcon'
@@ -24,6 +24,7 @@ const who = computed(() =>
 const chips = computed(() =>
   [
     props.campaign.isTutorial && { key: 'tutorial', label: 'Tutoriel' },
+    props.campaign.coop && { key: 'coop', label: `Coop · ${props.campaign.players.length} joueurs`, icon: `${ICON}/coop.svg` },
     props.campaign.ended && { key: 'ended', label: ENDED[props.campaign.ended] ?? 'Terminée' },
     props.campaign.difficultyLabel && { key: 'difficulty', label: props.campaign.difficultyLabel, icon: `${ICON}/ui/shield.png` },
     props.campaign.where && { key: 'where', label: props.campaign.where, icon: `${ICON}/firecamp.png` },

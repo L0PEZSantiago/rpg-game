@@ -1718,6 +1718,132 @@ function createCharacter(id, { name, classId }, difficulty) {
   return character
 }
 
+/*
+ * La fiche d'un personnage : ce qui le fait, hors de toute campagne. C'est ce qu'un joueur emporte
+ * quand il rejoint la partie d'un autre avec son propre personnage — niveau, or, sac, équipement,
+ * matériaux, passifs, quêtes, bénédictions. Sa carte, sa position, son journal restent chez lui.
+ */
+const SHEET_FIELDS = [
+  'name', 'classId', 'level', 'xp', 'gold', 'passivePoints', 'unlockedPassives', 'passiveResetsUsed',
+  'inventory', 'equipment', 'materials', 'deaths', 'quests', 'shrineBlessing', 'lunarBlessingReceived',
+]
+const SHEET_LIMITS = { items: 400, level: 99, gold: 9999999, points: 300, list: 500 }
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+/** La fiche du personnage `player` (une fiche de campagne, enregistrée ou vivante), prête à voyager. */
+export function characterSheet(player) {
+  if (!player || typeof player !== 'object') {
+    return null
+  }
+  const sheet = {}
+  for (const key of SHEET_FIELDS) {
+    if (player[key] !== undefined) {
+      sheet[key] = deepClone(player[key])
+    }
+  }
+  return sheet
+}
+
+/**
+ * Pourquoi une fiche reçue d'un autre appareil ne peut pas entrer dans une campagne ; liste vide si
+ * elle le peut. Le reste (objets abîmés, nombres hors bornes) est nettoyé par applySheet.
+ */
+export function sheetProblems(sheet) {
+  if (!sheet || typeof sheet !== 'object' || Array.isArray(sheet)) {
+    return ['fiche vide']
+  }
+  const problems = []
+  if (typeof sheet.name !== 'string' || !sheet.name.trim() || sheet.name.length > 40) problems.push('nom invalide')
+  if (typeof sheet.classId !== 'string' || !Object.hasOwn(CLASS_BY_ID, sheet.classId)) problems.push('classe inconnue')
+  if (!Number.isFinite(sheet.level) || sheet.level < 1) problems.push('niveau invalide')
+  if (sheet.inventory != null && (!Array.isArray(sheet.inventory) || sheet.inventory.length > SHEET_LIMITS.items)) problems.push('sac invalide')
+  if (sheet.equipment != null && (typeof sheet.equipment !== 'object' || Array.isArray(sheet.equipment))) problems.push('équipement invalide')
+  return problems
+}
+
+/** Copie d'une donnée venue d'ailleurs : rien que des valeurs simples, sans clé qui toucherait aux prototypes. */
+function plainCopy(value, depth = 0) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') {
+    return value
+  }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : 0
+  }
+  if (depth > 8 || typeof value !== 'object') {
+    return null
+  }
+  if (Array.isArray(value)) {
+    return value.slice(0, SHEET_LIMITS.list).map((entry) => plainCopy(entry, depth + 1))
+  }
+  const copy = {}
+  for (const key of Object.keys(value).slice(0, SHEET_LIMITS.list)) {
+    if (!UNSAFE_KEYS.has(key)) {
+      copy[key] = plainCopy(value[key], depth + 1)
+    }
+  }
+  return copy
+}
+
+/** Un objet de sac ou d'équipement venu d'une fiche : copié, avec un identifiant neuf dans cette campagne. */
+function sheetItem(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item) || typeof item.kind !== 'string' || typeof item.name !== 'string') {
+    return null
+  }
+  const copy = plainCopy(item)
+  copy.id = uid(copy.kind === 'equipment' ? 'eq' : 'obj')
+  return copy
+}
+
+const sheetNumber = (value, fallback, max = Infinity) => (Number.isFinite(value) ? Math.min(max, Math.max(0, Math.floor(value))) : fallback)
+
+/** Donne à `character` (une fiche neuve) tout ce que porte la fiche `sheet`, déjà passée par sheetProblems. */
+function applySheet(character, sheet) {
+  const selectedClass = classById(character.classId)
+  character.level = Math.max(1, sheetNumber(sheet.level, 1, SHEET_LIMITS.level))
+  character.nextXp = xpForLevel(character.level)
+  // pas de montée de niveau « en attente » à l'arrivée
+  character.xp = Math.min(character.nextXp - 1, sheetNumber(sheet.xp, 0))
+  character.gold = sheetNumber(sheet.gold, 0, SHEET_LIMITS.gold)
+  character.passivePoints = sheetNumber(sheet.passivePoints, 0, SHEET_LIMITS.points)
+  character.passiveResetsUsed = sheetNumber(sheet.passiveResetsUsed, 0, SHEET_LIMITS.points)
+  character.deaths = sheetNumber(sheet.deaths, 0)
+  const known = new Set((selectedClass.passives ?? []).map((passive) => passive.id))
+  character.unlockedPassives = [...new Set((Array.isArray(sheet.unlockedPassives) ? sheet.unlockedPassives : []).filter((id) => known.has(id)))]
+  character.inventory = (Array.isArray(sheet.inventory) ? sheet.inventory : []).map(sheetItem).filter(Boolean)
+  character.equipment = { weapon: null, armor: null, trinket: null }
+  for (const slot of Object.keys(character.equipment)) {
+    const item = sheetItem(sheet.equipment?.[slot])
+    if (item && item.kind === 'equipment' && item.slot === slot) {
+      character.equipment[slot] = item
+    }
+  }
+  character.materials = createMaterialBag()
+  for (const key of Object.keys(MATERIAL_LABELS)) {
+    const amount = sheetNumber(sheet.materials?.[key], 0, SHEET_LIMITS.gold)
+    if (amount > 0 || !MATERIALS_ON_DEMAND.has(key)) {
+      character.materials[key] = amount
+    }
+  }
+  const quests = sheet.quests && typeof sheet.quests === 'object' && !Array.isArray(sheet.quests) ? plainCopy(sheet.quests) : {}
+  character.quests = {
+    active: Array.isArray(quests.active) ? quests.active : [],
+    completed: Array.isArray(quests.completed) ? quests.completed : [],
+    killCounts: quests.killCounts && typeof quests.killCounts === 'object' && !Array.isArray(quests.killCounts) ? quests.killCounts : {},
+    perfectForges: sheetNumber(quests.perfectForges, 0),
+    baselines: quests.baselines && typeof quests.baselines === 'object' && !Array.isArray(quests.baselines) ? quests.baselines : {},
+  }
+  character.shrineBlessing = {}
+  if (sheet.shrineBlessing && typeof sheet.shrineBlessing === 'object' && !Array.isArray(sheet.shrineBlessing)) {
+    for (const [key, value] of Object.entries(sheet.shrineBlessing)) {
+      if (!UNSAFE_KEYS.has(key) && Number.isFinite(value)) {
+        character.shrineBlessing[key] = value
+      }
+    }
+  }
+  character.lunarBlessingReceived = sheet.lunarBlessingReceived === true
+  ensurePlayerState(character)
+}
+
 /** Nombre de pas depuis les cases `from` jusqu'à chaque case qu'on peut rejoindre à pied (clé « x,y » → pas). */
 function walkingDistances(map, tiles, from) {
   const distances = new Map()
@@ -1900,14 +2026,27 @@ function bringToMapOf(run, me, leader) {
  * du moteur), ou null si la campagne est complète. Il commence sur la première carte, loin des
  * autres ; avec `join` (l'identifiant d'un joueur, l'hôte), il commence sur la carte de ce joueur,
  * où qu'il soit dans la campagne, loin des autres là aussi.
+ * Avec `sheet` (voir characterSheet), ce n'est pas un personnage neuf : le joueur arrive avec le sien —
+ * son niveau, son or, son sac, son équipement. La fiche vient d'un autre appareil : elle est vérifiée
+ * (null si elle ne tient pas debout) et nettoyée avant d'entrer dans la campagne.
  */
-export function addPlayer(run, { name, classId, device = null, join = null }) {
+export function addPlayer(run, { name, classId, device = null, join = null, sheet = null }) {
   if (run.playerOrder.length >= MAX_PLAYERS) {
     return null
+  }
+  if (sheet) {
+    if (sheetProblems(sheet).length) {
+      return null
+    }
+    name = sheet.name.trim().slice(0, 24)
+    classId = sheet.classId
   }
   run.playerSeq = (run.playerSeq ?? 0) + 1
   const id = `p${run.playerSeq}`
   const character = createCharacter(id, { name, classId }, run.metadata.difficulty)
+  if (sheet) {
+    applySheet(character, sheet)
+  }
   if (device) {
     character.device = String(device)
   }
@@ -1942,7 +2081,9 @@ export function addPlayer(run, { name, classId, device = null, join = null }) {
   appendLog(
     run,
     id,
-    `Debut de campagne: ${character.name}, classe ${selectedClass.name}, mode ${run.metadata.difficultyLabel}.${innate}`,
+    sheet
+      ? `${character.name} rejoint la campagne avec son personnage : ${selectedClass.name}, niveau ${character.level}.${innate}`
+      : `Debut de campagne: ${character.name}, classe ${selectedClass.name}, mode ${run.metadata.difficultyLabel}.${innate}`,
   )
   return character
 }

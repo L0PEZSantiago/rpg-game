@@ -68,7 +68,9 @@ async function guestJoin(network, code, { device, name = 'Bo', build = BUILD, ch
     build,
     onCampaign: (offer) => {
       mirror.campaign = offer
+      // sans consigne, le joueur qui revient reprend le personnage qu'il avait dans cette campagne
       if (choose) guest.claim(choose)
+      else if (offer.mine) guest.claim({ pid: offer.mine })
     },
     onWelcome: (pid, state) => {
       mirror.pid = pid
@@ -154,6 +156,9 @@ test('l’invité agit par l’hôte, pour son seul personnage, et voit le résu
   const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
   await until(() => mirror.run, 'arrivée')
   const me = () => holder.run.players.p2
+  // aucun monstre dans les parages : un pas à côté de l'un d'eux lancerait un combat
+  for (const enemy of holder.run.world.maps[me().mapId].enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  host.flush()
   // un pas vers une case libre
   const map = engine.currentMap(holder.run, 'p2')
   const tiles = holder.run.world.maps[me().mapId].tiles
@@ -221,11 +226,11 @@ test('un invité qui revient retrouve son personnage ; absent, il n’est plus s
   await until(() => holder.run.players.p2.away, 'le personnage devient absent')
   assert.equal(engine.playersOnMap(holder.run, holder.run.players.p2.mapId).some((player) => player.id === 'p2'), false)
 
-  // le même appareil revient : pas de choix à faire, il retrouve Bo et son or
+  // le même appareil revient par le salon : son personnage lui est proposé en premier, il retrouve Bo et son or
   const again = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
   await until(() => again.mirror.run, 'retour')
   assert.equal(again.mirror.pid, 'p2')
-  assert.equal(again.mirror.campaign, null, 'aucun choix proposé')
+  assert.equal(again.mirror.campaign.mine, 'p2', 'son personnage de cette campagne lui est désigné')
   assert.equal(holder.run.players.p2.away, false)
   assert.equal(again.mirror.run.players.p2.gold, 777)
   assert.equal(holder.run.playerOrder.length, 2)
@@ -235,6 +240,7 @@ test('un invité qui revient retrouve son personnage ; absent, il n’est plus s
   await until(() => holder.run.players.p2.away, 'départ')
   const other = await guestJoin(network, code, { device: 'tablette', choose: null })
   await until(() => other.mirror.campaign, 'choix proposé')
+  assert.equal(other.mirror.campaign.mine, null, 'cet appareil n’a pas de personnage ici')
   assert.deepEqual(other.mirror.campaign.characters.map((entry) => entry.pid), ['p2'])
   other.guest.claim({ pid: 'p1' })
   await until(() => other.mirror.status.some((entry) => entry.startsWith('refused')), 'refus du personnage de l’hôte')
@@ -573,3 +579,156 @@ test('un invité propose le départ en groupe : au campement ou directement, rie
   assert.deepEqual(mirror.run, sharedView(live))
   host.close()
 })
+
+/** Un personnage avancé, dans sa propre campagne : niveau 7, de l'or, un équipement, un sac, des passifs. */
+function seasonedHero(engine, data, { name = 'Bo', classId = 'mage', level = 7 } = {}) {
+  const home = engine.createRun({ name, classId, difficulty: 'normal' })
+  const hero = home.players.p1
+  hero.level = level
+  hero.xp = 40
+  hero.gold = 1234
+  hero.inventory.push(
+    { id: 'chez-moi-1', kind: 'equipment', slot: 'armor', name: 'Cuirasse de garde', rarity: 'rare', quality: 'good', attack: 0, defense: 12, value: 80 },
+    { id: 'chez-moi-2', kind: 'consumable', name: 'Potion de soin', effect: 'heal_50', rarity: 'common', quantity: 7, value: 20 },
+  )
+  hero.equipment.trinket = { id: 'chez-moi-3', kind: 'equipment', slot: 'trinket', name: 'Anneau lunaire', rarity: 'rare', quality: 'good', attack: 2, defense: 2, value: 90 }
+  const material = Object.keys(hero.materials)[0]
+  hero.materials[material] = 9
+  const passive = data.CLASS_DEFINITIONS.find((entry) => entry.id === classId).passives[0]
+  hero.unlockedPassives = [passive.id]
+  hero.passivePoints = 2
+  hero.quests.completed.push('quete-finie-chez-moi')
+  return { home, hero, material, passive }
+}
+
+test('venir avec son personnage : l’invité entre dans la partie avec sa fiche, la campagne de l’hôte la reçoit', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  engine.navigateToMap(run, 'p1', data.MAP_ORDER[1])
+  const { host, code, network, holder } = await hostWith(run)
+  const { hero, material, passive } = seasonedHero(engine, data)
+  const { mirror } = await guestJoin(network, code, { device: 'appareil-bo', choose: { sheet: engine.characterSheet(hero) } })
+  await until(() => mirror.run, 'arrivée')
+  const mine = holder.run.players[mirror.pid]
+  assert.equal(mirror.pid, 'p2')
+  assert.equal(mine.name, 'Bo')
+  assert.equal(mine.classId, 'mage')
+  assert.equal(mine.level, 7, 'son niveau')
+  assert.equal(mine.gold, 1234, 'son or')
+  assert.equal(mine.materials[material], 9, 'ses matériaux')
+  assert.deepEqual(mine.unlockedPassives, [passive.id])
+  assert.equal(mine.passivePoints, 2)
+  assert.equal(mine.equipment.trinket?.name, 'Anneau lunaire')
+  assert.equal(mine.equipment.weapon?.name, hero.equipment.weapon.name, 'son arme')
+  assert.ok(mine.inventory.some((item) => item.name === 'Cuirasse de garde'))
+  assert.ok(mine.inventory.some((item) => item.name === 'Potion de soin' && item.quantity === 7), 'ses potions, avec leur nombre')
+  assert.deepEqual(mine.inventory.map((item) => item.name).sort(), hero.inventory.map((item) => item.name).sort(), 'tout son sac, rien de plus')
+  assert.equal(new Set([...mine.inventory, ...Object.values(mine.equipment).filter(Boolean)].map((item) => item.id)).size, mine.inventory.length + Object.values(mine.equipment).filter(Boolean).length, 'des identifiants d’objets tous différents')
+  assert.equal(mine.inventory.some((item) => String(item.id).startsWith('chez-moi')), false, 'et neufs dans cette campagne')
+  assert.ok(mine.quests.completed.includes('quete-finie-chez-moi'), 'ses quêtes finies ne se refont pas')
+  assert.equal(mine.device, 'appareil-bo')
+  // dans la campagne de l'hôte : sur sa carte, loin de lui, en pleine forme
+  assertArrivedOnMapOf(engine, data, holder.run, 'p2', 'p1', 'personnage venu d’ailleurs')
+  assert.equal(mine.hp, engine.derivedStats(holder.run, 'p2').maxHp)
+  host.flush()
+  await tick(10)
+  assert.deepEqual(mirror.run, sharedView(holder.run), 'la copie de l’invité est celle de l’hôte')
+  // sa campagne à lui n'a pas bougé
+  assert.equal(hero.gold, 1234)
+  assert.equal(hero.inventory.length, mine.inventory.length)
+  host.close()
+})
+
+test('venir avec son personnage : celui qu’on avait dans la campagne est rendu, le nouveau devient le sien', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  // première visite : un personnage neuf, créé sur place
+  const first = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => first.mirror.run, 'arrivée')
+  assert.equal(holder.run.players.p2.level, 1)
+  first.guest.leave()
+  await until(() => holder.run.players.p2.away, 'départ')
+  // il revient, cette fois avec son personnage de niveau 7
+  const { hero } = seasonedHero(engine, data, { name: 'Borak' })
+  const second = await guestJoin(network, code, { device: 'appareil-bo', choose: { sheet: engine.characterSheet(hero) } })
+  await until(() => second.mirror.run, 'retour avec son personnage')
+  assert.equal(second.mirror.campaign.mine, 'p2', 'on lui a d’abord proposé celui qu’il avait')
+  assert.equal(second.mirror.pid, 'p3')
+  assert.equal(holder.run.players.p3.name, 'Borak')
+  assert.equal(holder.run.players.p3.level, 7)
+  assert.equal(holder.run.players.p3.device, 'appareil-bo')
+  assert.equal(holder.run.players.p2.device, null, 'l’ancien n’est plus à lui')
+  assert.equal(holder.run.players.p2.away, true, 'et il dort dans la campagne')
+  second.guest.leave()
+  await until(() => holder.run.players.p3.away, 'second départ')
+  // à la visite suivante, c'est le nouveau qu'on lui désigne ; l'ancien est libre pour qui veut
+  const third = await guestJoin(network, code, { device: 'appareil-bo', choose: null })
+  await until(() => third.mirror.run, 'troisième visite')
+  assert.equal(third.mirror.campaign.mine, 'p3')
+  assert.deepEqual(third.mirror.campaign.characters.map((entry) => entry.pid).sort(), ['p2', 'p3'])
+  assert.equal(third.mirror.pid, 'p3')
+  assert.deepEqual(campaignProblems(engine, holder.run), [])
+  host.close()
+})
+
+test('venir avec son personnage : une fiche trafiquée ou trop lourde est refusée, une campagne pleine aussi', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { hero } = seasonedHero(engine, data)
+  const good = engine.characterSheet(hero)
+  const refusedWith = async (sheet, device) => {
+    const { mirror } = await guestJoin(network, code, { device, choose: { sheet } })
+    await until(() => mirror.status.some((entry) => entry.startsWith('refused')), `refus (${device})`)
+    assert.equal(mirror.run, null)
+    return mirror.status.find((entry) => entry.startsWith('refused'))
+  }
+  assert.match(await refusedWith({ ...good, classId: 'dieu' }, 'a'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith({ ...good, classId: '__proto__' }, 'b'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith({ ...good, name: '' }, 'c'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith({ ...good, level: 'beaucoup' }, 'd'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith({ ...good, inventory: 'tout' }, 'e'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith({ ...good, bourrage: 'x'.repeat(450000) }, 'f'), /ne peut pas rejoindre/)
+  assert.match(await refusedWith('une fiche qui n’en est pas une', 'g'), /ne peut pas rejoindre/)
+  assert.equal(holder.run.playerOrder.length, 1, 'rien n’est entré dans la campagne')
+  assert.equal(({}).polluted, undefined)
+
+  // la campagne se remplit : au quatrième personnage, plus de place pour un cinquième
+  for (const device of ['un', 'deux', 'trois']) {
+    const { mirror } = await guestJoin(network, code, { device, choose: { sheet: good } })
+    await until(() => mirror.run, `arrivée de ${device}`)
+  }
+  assert.equal(holder.run.playerOrder.length, 4)
+  const full = await guestJoin(network, code, { device: 'quatre', choose: null })
+  await until(() => full.mirror.campaign, 'choix proposé')
+  assert.equal(full.mirror.campaign.canCreate, false)
+  full.guest.claim({ sheet: good })
+  await until(() => full.mirror.status.some((entry) => entry.startsWith('refused')), 'refus : campagne pleine')
+  assert.match(full.mirror.status.find((entry) => entry.startsWith('refused')), /complète/)
+  assert.equal(holder.run.playerOrder.length, 4)
+  assert.deepEqual(campaignProblems(engine, holder.run), [])
+  host.close()
+})
+
+test('venir avec son personnage : en retard sur le groupe, il est rattrapé ; en avance, il garde son niveau', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  run.players.p1.level = 9
+  const { host, code, network, holder } = await hostWith(run)
+  const low = seasonedHero(engine, data, { name: 'Petit', level: 3 })
+  const behind = await guestJoin(network, code, { device: 'petit', choose: { sheet: engine.characterSheet(low.hero) } })
+  await until(() => behind.mirror.run, 'arrivée du petit')
+  assert.equal(holder.run.players.p2.level, 8, 'monté au niveau du groupe moins un')
+  const high = seasonedHero(engine, data, { name: 'Grand', level: 15 })
+  const ahead = await guestJoin(network, code, { device: 'grand', choose: { sheet: engine.characterSheet(high.hero) } })
+  await until(() => ahead.mirror.run, 'arrivée du grand')
+  assert.equal(holder.run.players.p3.level, 15, 'personne ne redescend')
+  assert.equal(holder.run.players.p1.level, 9)
+  host.close()
+})
+

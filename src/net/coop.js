@@ -7,7 +7,8 @@
  * et ce qui se passe tout seul dans le monde (« events »).
  *
  * Messages (JSON) :
- *   invité → hôte   hello { proto, build, device, name }   claim { pid } | claim { create: { name, classId } }
+ *   invité → hôte   hello { proto, build, device, name }
+ *                   claim { pid } | claim { create: { name, classId } } | claim { sheet } (son propre personnage)
  *                   act { id, name, args }   resync   ping { at }   bye
  *   hôte → invité   campaign { info, characters, canCreate }   welcome { pid, seq, state }   refuse { reason }
  *                   patch { seq, ops }   events { list }   result { id, value, error }   pong { at }
@@ -21,7 +22,22 @@ import { newRoomCode } from './transports.js'
  * 3 : en combat de groupe, un seul joueur a la main à la fois (`turnOf`, `order`) ; avis d'échange.
  * Hôte et invités doivent lire la campagne pareil : une autre version est refusée poliment.
  */
-export const PROTOCOL = 3
+export const PROTOCOL = 4
+
+/** Taille au-delà de laquelle une fiche de personnage reçue d'un invité n'est même pas examinée. */
+const SHEET_MAX_CHARS = 400000
+
+/** La fiche envoyée par un invité, si elle a une taille raisonnable ; sinon null. */
+function sheetOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+  try {
+    return JSON.stringify(value).length <= SHEET_MAX_CHARS ? value : null
+  } catch {
+    return null
+  }
+}
 
 /** Ce que l'hôte ne diffuse pas : ses minuteurs, et le temps de jeu qui change à chaque instant. */
 const NOT_SHARED = ['clock', 'metadata.playTimeMs']
@@ -237,12 +253,15 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
       send(guest, { t: 'refuse', reason: 'L’hôte est dans le tutoriel, qui se joue seul.' })
       return
     }
-    const known = guest.device && run.playerOrder.map((id) => run.players[id]).find((player) => player.device === guest.device)
-    if (known && known.id !== hostPid()) {
-      seat(guest, known.id, { gather: !message.resume })
+    const known = ownCharacter(guest)
+    if (known && message.resume) {
+      // le lien a sauté puis revient tout seul : on reprend où l'on était, sans rien demander
+      seat(guest, known.id, { gather: false })
       return
     }
-    const taken = new Set(seated().map((other) => other.pid))
+    // arrivée par le salon : le joueur choisit — son personnage de cette campagne s'il en a un (`mine`),
+    // un personnage sans joueur, le sien venu de sa propre sauvegarde, ou un nouveau
+    const taken = new Set(seated().filter((other) => other.device !== guest.device).map((other) => other.pid))
     const characters = run.playerOrder
       .filter((id) => id !== hostPid())
       .map((id) => run.players[id])
@@ -252,8 +271,38 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
       t: 'campaign',
       info: describeCampaign(),
       characters,
+      mine: known?.id ?? null,
       canCreate: run.playerOrder.length < engine.MAX_PLAYERS,
     })
+  }
+
+  /** Le personnage que cet appareil a déjà dans la campagne (hors celui de l'hôte), ou null. */
+  function ownCharacter(guest) {
+    const run = getRun()
+    if (!guest.device || !run) {
+      return null
+    }
+    return run.playerOrder.map((id) => run.players[id]).find((player) => player.device === guest.device && player.id !== hostPid()) ?? null
+  }
+
+  /**
+   * Le joueur arrive avec un autre personnage que celui qu'il avait ici : l'ancien n'est plus le sien.
+   * Il reste dans la campagne, endormi, et n'importe qui peut le reprendre.
+   */
+  function releaseOwnCharacter(guest) {
+    const run = getRun()
+    const previous = ownCharacter(guest)
+    if (!previous) {
+      return
+    }
+    for (const other of guests.values()) {
+      if (other !== guest && other.pid === previous.id) {
+        other.pid = null
+        other.peer.close()
+      }
+    }
+    engine.setPlayerPresence(run, previous.id, false)
+    previous.device = null
   }
 
   function claim(guest, message) {
@@ -263,16 +312,38 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
     }
     if (message.pid) {
       const player = run.players[message.pid]
-      const taken = seated().some((other) => other.pid === message.pid)
+      // un ancien lien du même appareil ne bloque pas : seat() le ferme
+      const taken = seated().some((other) => other.pid === message.pid && other.device !== guest.device)
       if (!player || message.pid === hostPid() || taken) {
         send(guest, { t: 'refuse', reason: 'Ce personnage n’est pas disponible.' })
         return
       }
+      if (ownCharacter(guest)?.id !== player.id) {
+        releaseOwnCharacter(guest)
+      }
       seat(guest, player.id)
       return
     }
-    const wanted = message.create ?? {}
-    const created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? ''), join: hostPid() })
+    if (run.playerOrder.length >= engine.MAX_PLAYERS) {
+      send(guest, { t: 'refuse', reason: 'La campagne est complète (quatre personnages) : reprends un personnage existant.' })
+      return
+    }
+    let created = null
+    if (message.sheet !== undefined) {
+      // son propre personnage, venu de sa sauvegarde : la fiche est vérifiée et nettoyée par le moteur
+      const sheet = sheetOf(message.sheet)
+      const problems = sheet ? (engine.sheetProblems?.(sheet) ?? ['fiche illisible']) : ['fiche trop lourde']
+      if (problems.length) {
+        send(guest, { t: 'refuse', reason: `Ce personnage ne peut pas rejoindre la partie (${problems[0]}).` })
+        return
+      }
+      releaseOwnCharacter(guest)
+      created = engine.addPlayer(run, { join: hostPid(), sheet })
+    } else {
+      const wanted = message.create ?? {}
+      releaseOwnCharacter(guest)
+      created = engine.addPlayer(run, { name: cleanName(wanted.name, guest.name), classId: String(wanted.classId ?? ''), join: hostPid() })
+    }
     if (!created) {
       send(guest, { t: 'refuse', reason: 'La campagne est complète.' })
       return

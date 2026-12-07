@@ -52,6 +52,7 @@ import {
   addPlayer,
   availableQuestsForNpc,
   campaignSummary,
+  characterSheet,
   canCraft,
   createRun,
   currentMap,
@@ -153,10 +154,12 @@ const coop = reactive({
   /** Les fenêtres du jeu à plusieurs : à l'écran-titre (lobby) et en jeu (salon). */
   lobbyOpen: false,
   roomOpen: false,
-  /** Invité : la campagne de l'hôte telle qu'au moment de partir, à garder s'il le veut. */
-  copy: null,
-  /** Invité : identifiant de la campagne chez l'hôte (pour qu'une copie la remplace plutôt que de la doubler). */
+  /** Invité, avant de jouer : ses propres personnages, qu'il peut emmener dans la partie de l'hôte. */
+  ownCharacters: [],
+  /** Invité : identifiant de la campagne chez l'hôte ; c'est aussi l'emplacement où elle est enregistrée ici. */
   campaignId: null,
+  /** Invité : plus d'emplacement libre, la partie n'est pas enregistrée sur cet appareil (dit une fois). */
+  saveRefused: false,
   /** Essai entre deux onglets du même navigateur, sans internet (développement). */
   sameDevice: import.meta.env.DEV && new URLSearchParams(window.location.search).has('local'),
 })
@@ -301,6 +304,7 @@ async function joinRoom({ code, name, classId }) {
     onCampaign: (offer) => {
       coop.offer = { ...offer, classId }
       coop.campaignId = offer.info?.campaignId ?? null
+      coop.ownCharacters = listOwnCharacters(coop.campaignId)
     },
     onWelcome: (pid, state) => enterGuestGame(pid, state),
     onPatch: (ops) => applyHostPatch(ops),
@@ -327,9 +331,80 @@ async function joinRoom({ code, name, classId }) {
   }
 }
 
-/** L'invité choisit son personnage dans la campagne de l'hôte : { pid } ou { create: { name, classId } }. */
+/** Dans une campagne enregistrée (telle qu'elle est écrite), le personnage de l'appareil `device`. */
+function ownPlayerIn(snapshot, device) {
+  if (!snapshot || typeof snapshot !== 'object') return null
+  // sauvegarde d'avant le jeu à plusieurs : un seul héros
+  if (!snapshot.players) return snapshot.player ?? null
+  const order = Array.isArray(snapshot.playerOrder) ? snapshot.playerOrder : Object.keys(snapshot.players)
+  const mine = order.find((pid) => snapshot.players[pid]?.device === device) ?? order[0]
+  return snapshot.players[mine] ?? null
+}
+
+/**
+ * Les personnages de cet appareil qu'on peut emmener dans la partie d'un autre : celui de chaque
+ * campagne enregistrée (hors tutoriel, hors mort définitive, hors la copie de la campagne qu'on rejoint).
+ */
+function listOwnCharacters(exceptCampaignId) {
+  if (!dbReady.value) return []
+  const device = deviceId()
+  const list = []
+  for (const entry of listCampaigns()) {
+    if (entry.id === exceptCampaignId || entry.summary?.isTutorial || entry.summary?.ended === 'hardcore_death') continue
+    const player = ownPlayerIn(loadCampaign(entry.id)?.snapshot, device)
+    if (!player || !CLASS_DEFINITIONS.some((definition) => definition.id === player.classId)) continue
+    list.push({
+      campaignId: entry.id,
+      title: entry.summary?.title ?? 'Campagne',
+      name: String(player.name ?? ''),
+      classId: player.classId,
+      level: Number(player.level) || 1,
+    })
+  }
+  return list
+}
+
+/**
+ * L'invité choisit son personnage : { pid } (un personnage de la campagne de l'hôte),
+ * { own: identifiant d'une de ses campagnes } (il vient avec le sien : sa fiche part chez l'hôte,
+ * sa sauvegarde d'origine ne change pas) ou { create: { name, classId } } (un nouveau).
+ */
 function claimGuestCharacter(choice) {
+  if (choice?.own) {
+    const sheet = characterSheet(ownPlayerIn(loadCampaign(choice.own)?.snapshot, deviceId()))
+    if (!sheet) {
+      coop.error = 'Ce personnage est introuvable sur cet appareil.'
+      return
+    }
+    guestSession?.claim({ sheet })
+    return
+  }
   guestSession?.claim(choice)
+}
+
+/** En développement, deux onglets du même navigateur partagent une seule mémoire : l'invité n'y écrit pas. */
+const guestSavesHere = !deviceId().startsWith('essai-') || new URLSearchParams(window.location.search).has('sauve')
+let guestSaveTimer = null
+
+/**
+ * Chez un invité : la partie de l'hôte est enregistrée sur cet appareil, dans son propre emplacement
+ * (elle porte le nom de la campagne de l'hôte et se reconnaît à ses plusieurs personnages : « Coop »).
+ * Créée à l'arrivée, tenue à jour pendant la partie et au départ. On peut la reprendre seul, ou
+ * l'héberger à son tour : chacun y retrouve son personnage.
+ */
+function saveGuestCampaign(source = run.value) {
+  if (!guestSavesHere || !dbReady.value || !source || !coop.localPid) return false
+  coop.campaignId ||= newCampaignId()
+  const known = Boolean(campaignInfo(coop.campaignId))
+  if (!known && listCampaigns().filter((entry) => !entry.summary?.isTutorial).length >= MAX_CAMPAIGNS) {
+    if (!coop.saveRefused) {
+      coop.saveRefused = true
+      setInfo('Plus d’emplacement libre : cette partie n’est pas enregistrée sur cet appareil.')
+    }
+    return false
+  }
+  saveCampaign(coop.campaignId, toRaw(source))
+  return true
 }
 
 /** Une opération qui touche aux cartes générées par la campagne (salles et donjons secrets). */
@@ -366,6 +441,11 @@ function enterGuestGame(pid, state) {
     closeMetaModals()
     showLocationToast(activeMap.value?.name ?? '')
     setInfo(`Tu as rejoint la partie de ${state.players[state.playerOrder[0]]?.name ?? 'l’hôte'}.`)
+    // la partie a tout de suite sa sauvegarde sur cet appareil, puis elle est tenue à jour
+    coop.saveRefused = false
+    saveGuestCampaign()
+    clearInterval(guestSaveTimer)
+    guestSaveTimer = setInterval(() => saveGuestCampaign(), 45000)
   }
 }
 
@@ -379,32 +459,6 @@ function guestStatus(status, detail) {
     const message = detail || (status === 'closed' ? 'L’hôte a fermé la partie.' : 'La connexion avec l’hôte est perdue.')
     leaveGuestGame(message)
   }
-}
-
-/** L'invité garde la campagne de l'hôte sur son appareil (elle remplace une copie plus ancienne). */
-function keepGuestCopy() {
-  const copy = coop.copy
-  coop.copy = null
-  if (!copy) return
-  let restored = null
-  try {
-    restored = hydrateRun(copy.run)
-  } catch {
-    restored = null
-  }
-  if (!restored || runProblems(restored).length) {
-    titleNotice.value = 'La copie de la campagne est abîmée : elle n’a pas été gardée.'
-    return
-  }
-  const id = copy.id || newCampaignId()
-  const known = campaigns.value.some((entry) => entry.id === id)
-  if (!known && campaignSlotsFull.value) {
-    titleNotice.value = 'Plus d’emplacement libre : efface une campagne pour garder celle-ci.'
-    return
-  }
-  importCampaign({ id, run: restored, saveCount: 0 })
-  refreshCampaigns()
-  titleNotice.value = `Campagne de ${copy.hostName} gardée : tu pourras l’héberger à ton tour.`
 }
 
 function openLobby() {
@@ -547,16 +601,14 @@ function leaveGuestGame(message = '', lastRun = run.value) {
   const session = guestSession
   guestSession = null
   session?.leave()
-  // la campagne telle qu'on la quitte : l'invité pourra la garder pour héberger la prochaine fois
-  if (lastRun && coop.localPid) {
-    coop.copy = {
-      run: JSON.parse(JSON.stringify(toRaw(lastRun))),
-      hostName: lastRun.players[lastRun.playerOrder[0]]?.name ?? 'l’hôte',
-      id: coop.campaignId,
-      // une copie plus ancienne de cette campagne est déjà sur l'appareil : elle sera remplacée
-      replaces: campaigns.value.some((entry) => entry.id === coop.campaignId),
-    }
+  // la campagne telle qu'on la quitte reste sur l'appareil : on peut la reprendre ou l'héberger à son tour
+  clearInterval(guestSaveTimer)
+  guestSaveTimer = null
+  let kept = ''
+  if (lastRun && coop.localPid && saveGuestCampaign(lastRun)) {
+    kept = `« ${campaignSummary(toRaw(lastRun)).title} » est enregistrée dans tes campagnes (coop).`
   }
+  coop.ownCharacters = []
   coop.role = 'solo'
   coop.status = ''
   coop.offer = null
@@ -564,9 +616,13 @@ function leaveGuestGame(message = '', lastRun = run.value) {
   coop.localPid = null
   coop.code = ''
   coop.error = message
-  if (run.value) {
+  const wasPlaying = Boolean(run.value)
+  if (wasPlaying) {
     run.value = null
-    titleNotice.value = message
+  }
+  if (wasPlaying || kept) {
+    // ce qui a coupé la partie s'il y a lieu, puis où elle est rangée
+    titleNotice.value = [message, kept].filter(Boolean).join(' ')
   }
   if (message) {
     coop.lobbyOpen = true
@@ -4258,6 +4314,8 @@ function campaignCard(summary, { id = null, savedAt = null } = {}) {
     savedAt,
     isTutorial: Boolean(summary?.isTutorial),
     ended: summary?.ended ?? null,
+    // plusieurs personnages : c'est une campagne jouée à plusieurs
+    coop: (summary?.players ?? []).length > 1,
   }
 }
 
@@ -8430,19 +8488,6 @@ onBeforeUnmount(() => {
       </article>
     </div>
 
-    <!-- Fin d'une partie chez un autre : garder une copie de sa campagne -->
-    <RpgModal :open="Boolean(coop.copy) && !run && !coop.lobbyOpen" title="Garder la campagne ?" width="520px" @close="coop.copy = null">
-      <p class="gs-copy">
-        Tu peux garder sur cet appareil la campagne de {{ coop.copy?.hostName }}, telle qu’elle était quand tu l’as quittée,
-        avec tous les personnages. Tu pourras alors l’héberger à ton tour ; ses amis retrouveront leur personnage.
-        <strong v-if="coop.copy?.replaces"> Elle remplacera la copie de cette campagne que tu as déjà sur cet appareil.</strong>
-      </p>
-      <template #actions>
-        <RpgButton variant="slate" @click="coop.copy = null">Non merci</RpgButton>
-        <RpgButton variant="gold" icon="/assets/Icons/ui/key.png" @click="keepGuestCopy">Garder une copie</RpgButton>
-      </template>
-    </RpgModal>
-
     <!-- Jouer à plusieurs, depuis l'écran-titre -->
     <RpgModal :open="coop.lobbyOpen && !run" title="Jouer à plusieurs" width="600px" @close="closeLobby">
       <CoopPanel
@@ -8453,6 +8498,7 @@ onBeforeUnmount(() => {
         :default-name="creation.name"
         :default-class-id="creation.classId"
         :campaigns="campaignCards"
+        :own-characters="coop.ownCharacters"
         :slots-full="campaignSlotsFull"
         :show-same-device="isDevBuild"
         @join="joinRoom"

@@ -9,8 +9,10 @@ import RpgCheckbox from '../components/RpgCheckbox.vue'
  *   mode 'title' : depuis l'écran-titre (onglets Rejoindre / Héberger)
  *   mode 'game'  : en partie (ouvrir ou fermer le salon, voir qui est là, quitter)
  *
- *   coop      : { role, code, status, error, guests, roster, offer, rtt, sameDevice }
- *   campaigns : campagnes de l'appareil [{ id, title, players, difficultyLabel, where, isTutorial, ended }]
+ *   coop          : { role, code, status, error, guests, roster, offer, rtt, sameDevice }
+ *                   offer : { info, characters: [{ pid, name, classId, level }], mine (pid ou null), canCreate }
+ *   campaigns     : campagnes de l'appareil [{ id, title, players, difficultyLabel, where, isTutorial, ended }]
+ *   ownCharacters : ses propres personnages, à emmener chez l'hôte [{ campaignId, title, name, classId, level }]
  */
 const props = defineProps({
   mode: { type: String, default: 'title' },
@@ -20,6 +22,7 @@ const props = defineProps({
   defaultName: { type: String, default: '' },
   defaultClassId: { type: String, default: '' },
   campaigns: { type: Array, default: () => [] },
+  ownCharacters: { type: Array, default: () => [] },
   slotsFull: { type: Boolean, default: false },
   /** En jeu : le salon peut-il s'ouvrir ici (pas dans le tutoriel) ? */
   canHost: { type: Boolean, default: true },
@@ -46,6 +49,9 @@ watch(
 
 const busy = computed(() => props.coop.role === 'guest' && ['connecting', 'choosing', 'reconnecting'].includes(props.coop.status))
 const offer = computed(() => props.coop.offer)
+/** Le personnage que cet appareil a déjà dans la campagne de l'hôte, et ceux qui n'ont pas de joueur. */
+const mine = computed(() => offer.value?.characters?.find((character) => character.pid === offer.value.mine) ?? null)
+const sleeping = computed(() => (offer.value?.characters ?? []).filter((character) => character.pid !== offer.value.mine))
 const hostable = computed(() => props.campaigns.filter((entry) => !entry.isTutorial && !entry.ended))
 const latency = (ms) => (ms == null ? '' : ms < 120 ? 'bonne liaison' : ms < 300 ? 'liaison moyenne' : 'liaison lente')
 const codeGroups = computed(() => (props.coop.code ?? '').replace(/(.{3})(?=.)/g, '$1 '))
@@ -88,10 +94,34 @@ async function copyCode() {
             Partie de <strong>{{ offer.info?.hostName }}</strong>
             <span class="coop__meta">{{ offer.info?.difficulty }} · {{ offer.info?.where }} · {{ offer.info?.players }} joueur{{ offer.info?.players > 1 ? 's' : '' }}</span>
           </p>
-          <div v-if="offer.characters?.length" class="coop__choices">
-            <span class="rpg-label">Reprendre un personnage</span>
+          <div v-if="mine" class="coop__choices">
+            <span class="rpg-label">Ton personnage dans cette partie</span>
+            <RpgButton block variant="gold" :icon="`${ICON}/class_${mine.classId}.svg`" @click="emit('claim', { pid: mine.pid })">
+              Reprendre {{ mine.name }} — {{ classLabel(mine.classId) }}, niveau {{ mine.level }}
+            </RpgButton>
+          </div>
+          <div v-if="offer.canCreate && ownCharacters.length" class="coop__choices">
+            <span class="rpg-label">{{ mine ? 'Ou venir avec un autre de tes personnages' : 'Venir avec ton personnage' }}</span>
             <RpgButton
-              v-for="character in offer.characters"
+              v-for="own in ownCharacters"
+              :key="own.campaignId"
+              block
+              :variant="mine ? 'slate' : 'gold'"
+              :icon="`${ICON}/class_${own.classId}.svg`"
+              class="coop__own"
+              @click="emit('claim', { own: own.campaignId })"
+            >
+              <span class="coop__own-text">
+                <span>{{ own.name }} — {{ classLabel(own.classId) }}, niveau {{ own.level }}</span>
+                <small class="coop__own-from">{{ own.title }}</small>
+              </span>
+            </RpgButton>
+            <p class="coop__hint">Il arrive avec son niveau, son équipement, son sac et son or. Ta sauvegarde d’origine ne change pas.</p>
+          </div>
+          <div v-if="sleeping.length" class="coop__choices">
+            <span class="rpg-label">Reprendre un personnage sans joueur</span>
+            <RpgButton
+              v-for="character in sleeping"
               :key="character.pid"
               block
               variant="slate"
@@ -118,6 +148,7 @@ async function copyCode() {
             <RpgButton block variant="gold" :icon="`${ICON}/sword.png`" @click="createCharacter">Entrer avec ce personnage</RpgButton>
           </div>
           <p v-else-if="!offer.characters?.length" class="coop__error">La partie est complète (quatre joueurs).</p>
+          <p v-else class="coop__hint">La campagne a déjà quatre personnages : reprends l’un d’eux.</p>
           <RpgButton variant="slate" size="sm" @click="emit('cancel-join')">Annuler</RpgButton>
         </template>
 
@@ -386,6 +417,21 @@ async function copyCode() {
 }
 
 .coop__dev {
+  opacity: 0.8;
+}
+
+/* un de ses propres personnages : le nom de sa campagne d'origine, en petit sous son nom */
+.coop__own-text {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+}
+
+.coop__own-from {
+  display: block;
+  color: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
   opacity: 0.8;
 }
 </style>
