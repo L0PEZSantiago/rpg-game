@@ -40,6 +40,8 @@ import {
   DROPPABLE_WEAPON_TYPES,
   WEAPON_TYPES,
   canWield,
+  craftedWeaponName,
+  isWeapon,
   normalizeWeaponType,
   MAP_EXTENSION_HEIGHT,
   MAP_EXTENSION_LAYOUTS,
@@ -6723,8 +6725,46 @@ export function sellValueForItem(item) {
   return Math.max(1, Math.floor((item?.value ?? 12) * SELL_PRICE_FACTOR * rarityMult * optimizationMult))
 }
 
+/** Une recette d'arme « de classe » : elle donne une arme d'un type que manie celui qui forge. */
+const isClassWeaponRecipe = (recipe) => recipe?.result?.slot === 'weapon' && recipe.result.weaponType === 'class'
+
+/** La recette d'arme de classe `recipe`, pour le type d'arme `weaponType` : son nom, son identifiant propre. */
+function classWeaponRecipe(recipe, weaponType) {
+  const name = craftedWeaponName(weaponType, recipe.rarity)
+  return {
+    ...recipe,
+    id: `${recipe.id}:${weaponType}`,
+    name,
+    description: `${WEAPON_TYPES[weaponType].label} de ta classe. ${recipe.description.replace(/^Une arme de ta classe, /, '').replace(/^./, (letter) => letter.toUpperCase())}`,
+    result: { ...recipe.result, baseName: name, weaponType },
+  }
+}
+
+/**
+ * Les recettes telles que la classe `classId` les voit : les mêmes pour toutes, sauf les armes, qui
+ * deviennent une recette par type d'arme que la classe manie (« Épée runique » et « Hache runique »
+ * pour le guerrier, « Arc runique » pour l'archer). Chaque classe a donc les mêmes paliers au même prix.
+ */
+export function recipesFor(classId) {
+  const types = CLASS_WEAPON_TYPES[classId] ?? []
+  return RECIPES.flatMap((recipe) => (isClassWeaponRecipe(recipe) ? types.map((type) => classWeaponRecipe(recipe, type)) : [recipe]))
+}
+
+/** La recette d'identifiant `recipeId` (« recette » ou « recette:type d'arme »), ou null. */
+export function findRecipe(recipeId) {
+  const [baseId, weaponType] = String(recipeId ?? '').split(':')
+  const recipe = RECIPES.find((entry) => entry.id === baseId) ?? null
+  if (!recipe) {
+    return null
+  }
+  if (!isClassWeaponRecipe(recipe)) {
+    return weaponType === undefined ? recipe : null
+  }
+  return weaponType !== undefined && Object.hasOwn(WEAPON_TYPES, weaponType) ? classWeaponRecipe(recipe, weaponType) : null
+}
+
 function recipeById(recipeId) {
-  return RECIPES.find((entry) => entry.id === recipeId) ?? null
+  return findRecipe(recipeId)
 }
 
 function recipeUsesBaseCost(recipe) {
@@ -6785,6 +6825,10 @@ export function craftItem(run, pid, recipeId, options = {}) {
   const recipe = recipeById(recipeId)
   if (!recipe) {
     return { ok: false, reason: 'Recette inconnue.' }
+  }
+  // on ne forge que les armes de sa classe : c'est ce qui rend les recettes équitables
+  if (recipe.result.slot === 'weapon' && !canWield(me.classId, { kind: 'equipment', slot: 'weapon', weaponType: recipe.result.weaponType })) {
+    return { ok: false, reason: 'Cette arme n’est pas de ta classe.' }
   }
   if (!canCraft(run, pid, recipeId)) {
     return { ok: false, reason: 'Materiaux insuffisants.' }
@@ -7429,6 +7473,32 @@ export function claimChallengeReward(run, pid, gold, xp) {
   return { ok: true }
 }
 
+/**
+ * Une arme du marchand telle que la classe `classId` la voit et l'achète : si elle n'en manie pas le
+ * type, c'est la même arme — rareté, valeurs, bonus, prix — dans un type qu'elle manie. Toujours le
+ * même pour la même arme. Ne modifie rien : rend une copie quand quelque chose change.
+ */
+function weaponForClass(item, classId) {
+  if (!isWeapon(item) || canWield(classId, item)) {
+    return item
+  }
+  const types = CLASS_WEAPON_TYPES[classId] ?? []
+  if (!types.length) {
+    return item
+  }
+  let hash = 0
+  for (const letter of String(item.id)) {
+    hash = (hash * 31 + letter.charCodeAt(0)) >>> 0
+  }
+  const weaponType = types[hash % types.length]
+  // le nom suit : celui du même rang dans la gamme du nouveau type
+  const from = LOOT_BASES.weapon.filter((base) => base.weaponType === item.weaponType)
+  const to = LOOT_BASES.weapon.filter((base) => base.weaponType === weaponType)
+  const rank = from.findIndex((base) => base.name === item.name)
+  const name = rank >= 0 && to.length ? to[Math.min(rank, to.length - 1)].name : item.name
+  return { ...item, weaponType, name, icon: WEAPON_TYPES[weaponType]?.icon ?? item.icon }
+}
+
 export function getWanderingMerchantStock(run, pid, npcId) {
   const mapState = currentMapState(run, pid)
   const npc = mapState.npcs.find((n) => n.id === npcId && n.role === 'wandering_merchant')
@@ -7461,7 +7531,9 @@ export function getWanderingMerchantStock(run, pid, npcId) {
       soldOut: false,
     })
   }
-  return npc.stock
+  // chaque joueur voit les armes dans un type que sa classe manie : même étal, mêmes prix pour tous
+  const classId = playerOf(run, pid).classId
+  return npc.stock.map((item) => weaponForClass(item, classId))
 }
 
 export function buyWanderingItem(run, pid, npcId, itemId) {
@@ -7480,12 +7552,13 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
     appendLog(run, pid, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
     return { ok: true, item, isMaterial: true }
   }
-  const itemCopy = { ...item }
+  // l'arme achetée est celle qu'il voyait : dans un type que sa classe manie
+  const itemCopy = { ...weaponForClass(item, me.classId) }
   delete itemCopy.merchantPrice
   delete itemCopy.soldOut
   addInventoryItem(run, pid, itemCopy)
-  appendLog(run, pid, `Acheté ${item.name} au marchand pour ${item.merchantPrice} or.`)
-  return { ok: true, item }
+  appendLog(run, pid, `Acheté ${itemCopy.name} au marchand pour ${item.merchantPrice} or.`)
+  return { ok: true, item: itemCopy }
 }
 
 // ─── Hub inter-niveaux ────────────────────────────────────────────────────────

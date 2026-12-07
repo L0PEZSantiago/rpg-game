@@ -53,6 +53,7 @@ import {
   availableQuestsForNpc,
   campaignSummary,
   characterSheet,
+  recipesFor,
   canCraft,
   createRun,
   currentMap,
@@ -61,6 +62,7 @@ import {
   enemyAtPosition,
   getFleeChance,
   getNpcRiddle,
+  findRecipe,
   getWanderingMerchantStock,
   hydrateRun,
   isQuestComplete,
@@ -156,6 +158,8 @@ const coop = reactive({
   roomOpen: false,
   /** Invité, avant de jouer : ses propres personnages, qu'il peut emmener dans la partie de l'hôte. */
   ownCharacters: [],
+  /** Invité : le personnage choisi avant de se connecter — { own: campagne } ou { create: { name, classId } }. */
+  pick: null,
   /** Invité : identifiant de la campagne chez l'hôte ; c'est aussi l'emplacement où elle est enregistrée ici. */
   campaignId: null,
   /** Invité : plus d'emplacement libre, la partie n'est pas enregistrée sur cet appareil (dit une fois). */
@@ -282,10 +286,11 @@ function closeRoom() {
 }
 
 /** Rejoint la partie d'un autre joueur par le code de son salon. */
-async function joinRoom({ code, name, classId }) {
+async function joinRoom({ code, name, classId, pick = null }) {
   if (run.value || guestSession) {
     return
   }
+  coop.pick = pick
   const room = normalizeRoomCode(code)
   if (room.length < 4) {
     coop.error = 'Entre le code que l’hôte t’a donné.'
@@ -302,9 +307,23 @@ async function joinRoom({ code, name, classId }) {
     name: name || creation.name,
     build: GAME_BUILD,
     onCampaign: (offer) => {
-      coop.offer = { ...offer, classId }
       coop.campaignId = offer.info?.campaignId ?? null
+      // il a choisi la sauvegarde de cette partie-ci : il y reprend son personnage, sans autre question
+      if (offer.mine && coop.campaignId && coop.pick?.own === coop.campaignId) {
+        claimGuestCharacter({ pid: offer.mine })
+        return
+      }
       coop.ownCharacters = listOwnCharacters(coop.campaignId)
+      // le personnage choisi avant de se connecter (une de ses sauvegardes, ou un nouveau)
+      const picked = coop.pick?.own && coop.ownCharacters.some((entry) => entry.campaignId === coop.pick.own) ? coop.pick.own : null
+      const fresh = !picked && coop.pick?.create ? coop.pick.create : null
+      // rien d'autre à choisir chez l'hôte (pas de personnage à lui dans cette partie, aucun sans joueur) :
+      // il entre tout de suite avec ce personnage
+      if (!offer.mine && !offer.characters?.length && offer.canCreate && (picked || fresh)) {
+        claimGuestCharacter(picked ? { own: picked } : { create: fresh })
+        return
+      }
+      coop.offer = { ...offer, classId, picked }
     },
     onWelcome: (pid, state) => enterGuestGame(pid, state),
     onPatch: (ops) => applyHostPatch(ops),
@@ -463,6 +482,8 @@ function guestStatus(status, detail) {
 
 function openLobby() {
   coop.error = ''
+  // ses personnages enregistrés : on choisit avec lequel rejoindre avant de se connecter
+  coop.ownCharacters = listOwnCharacters(null)
   coop.lobbyOpen = true
 }
 
@@ -608,7 +629,7 @@ function leaveGuestGame(message = '', lastRun = run.value) {
   if (lastRun && coop.localPid && saveGuestCampaign(lastRun)) {
     kept = `« ${campaignSummary(toRaw(lastRun)).title} » est enregistrée dans tes campagnes (coop).`
   }
-  coop.ownCharacters = []
+  coop.pick = null
   coop.role = 'solo'
   coop.status = ''
   coop.offer = null
@@ -1603,7 +1624,7 @@ function closeForgeGame() {
 }
 
 function isEquipmentRecipe(recipeId) {
-  return RECIPES.find((r) => r.id === recipeId)?.result?.kind === 'equipment'
+  return findRecipe(recipeId)?.result?.kind === 'equipment'
 }
 
 async function handleHubCraft(recipeId) {
@@ -4206,7 +4227,11 @@ function itemIcon(item) {
     if (item.effect === 'vision_boost' || item.effect === 'torch') {
       return '/assets/Icons/torche-runique.png'
     }
-    return '/assets/Icons/potion.png'
+    if (item.effect === 'campfire') {
+      return '/assets/Icons/firecamp.png'
+    }
+    // un consommable sans icône attitrée garde celle que lui donne sa recette ; à défaut, une potion
+    return item.icon || '/assets/Icons/potion.png'
   }
   if (isWeapon(item)) {
     // une icône par type d'arme : on voit d'un coup d'œil ce qu'on peut manier
@@ -6416,7 +6441,8 @@ function recipeView(recipe) {
 const npcRecipesView = computed(() => {
   if (currentNpc.value?.role !== 'craft' || !run.value) return null
   const filter = craftFilter.value
-  return RECIPES
+  // les armes sont celles de la classe du héros : une recette par type qu'il manie, à chaque palier
+  return recipesFor(hero.value?.classId)
     .filter((recipe) => !recipe.category && (filter === 'all' || recipe.result.kind === filter || recipe.result.slot === filter))
     .map(recipeView)
 })
@@ -6496,7 +6522,7 @@ const forgeGameView = computed(() => {
   const game = forgeGame.value
   if (!game) return null
   return {
-    title: RECIPES.find((recipe) => recipe.id === game.recipeId)?.name ?? 'Forge',
+    title: findRecipe(game.recipeId)?.name ?? 'Forge',
     game,
     item: game.item ? { ...itemSheetView(game.item), isNew: false, versus: null } : null,
   }

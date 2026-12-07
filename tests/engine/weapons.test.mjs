@@ -41,6 +41,10 @@ const weapon = (weaponType, id = `arme_${weaponType}`) => ({
 })
 
 /** Tire `rounds` étals de marchand ambulant (six équipements chacun) et renvoie leurs armes. */
+/**
+ * Des armes telles que le jeu les tire (le butin) : on fait remplir l'étal d'un marchand `rounds` fois
+ * et on lit ce qu'il a en réserve — pas ce qu'il montre, qui s'adapte à la classe de l'acheteur.
+ */
 function merchantWeapons(engine, run, pid, rounds) {
   const state = engine.currentMapState(run, pid)
   const npc = { id: 'marchand_essai', role: 'wandering_merchant', name: 'Marchand', x: 0, y: 0 }
@@ -48,7 +52,8 @@ function merchantWeapons(engine, run, pid, rounds) {
   const weapons = []
   for (let round = 0; round < rounds; round += 1) {
     npc.stock = null
-    weapons.push(...engine.getWanderingMerchantStock(run, pid, npc.id).filter((item) => item.slot === 'weapon'))
+    engine.getWanderingMerchantStock(run, pid, npc.id)
+    weapons.push(...npc.stock.filter((item) => item.slot === 'weapon'))
   }
   state.npcs.splice(state.npcs.indexOf(npc), 1)
   return weapons
@@ -80,15 +85,43 @@ test('chaque type en jeu a ses armes à trouver, à tous les paliers (masses com
   }
 })
 
-test('chaque classe peut se forger une arme qu’elle manie', () => {
-  const { data } = game
-  const craftable = data.RECIPES.filter((recipe) => recipe.result?.slot === 'weapon')
-  for (const recipe of craftable) {
-    assert.ok(TYPES_IN_PLAY.includes(recipe.result.weaponType), `${recipe.id} : type ${recipe.result.weaponType}`)
-  }
+test('forge équitable : chaque classe a les mêmes paliers d’armes, au même prix, et rien que des armes qu’elle manie', () => {
+  const { engine, data } = game
+  const TIERS = ['uncommon', 'rare', 'epic']
+  // les recettes d'armes sont génériques : aucune n'est liée à un type d'arme précis
+  const generic = data.RECIPES.filter((recipe) => recipe.result?.slot === 'weapon')
+  assert.deepEqual(generic.map((recipe) => recipe.rarity), TIERS)
+  for (const recipe of generic) assert.equal(recipe.result.weaponType, 'class', recipe.id)
+  const costOf = (recipe) => JSON.stringify(Object.entries(engine.recipeMaterialRequirements(recipe.id)).sort())
+  const reference = {}
   for (const classId of CLASSES) {
-    assert.ok(craftable.some((recipe) => TABLE[classId].includes(recipe.result.weaponType)), `${classId} : aucune recette d’arme`)
+    const recipes = engine.recipesFor(classId)
+    const weapons = recipes.filter((recipe) => recipe.result?.slot === 'weapon')
+    // une recette par type que la classe manie, à chaque palier — dont l'épique (violet)
+    assert.equal(weapons.length, TIERS.length * TABLE[classId].length, `${classId} : ${weapons.length} recettes d’armes`)
+    for (const tier of TIERS) {
+      const ofTier = weapons.filter((recipe) => recipe.rarity === tier)
+      assert.deepEqual(ofTier.map((recipe) => recipe.result.weaponType).sort(), [...TABLE[classId]].sort(), `${classId}, ${tier}`)
+      for (const recipe of ofTier) {
+        assert.equal(data.canWield(classId, recipe.result), true, `${classId} : ${recipe.name}`)
+        assert.equal(recipe.result.rarity, tier)
+        assert.equal(engine.findRecipe(recipe.id).name, recipe.name)
+        // même coût, mêmes valeurs annoncées pour toutes les classes
+        const key = `${tier}`
+        const facts = JSON.stringify([costOf(recipe), recipe.result.attack, recipe.result.defense, recipe.result.value])
+        reference[key] ??= facts
+        assert.equal(facts, reference[key], `${classId} : ${recipe.name} n’a pas le prix ou les valeurs des autres classes`)
+      }
+    }
+    // le reste des recettes (armures, bijoux, potions, feu de camp…) est le même pour tous
+    assert.deepEqual(
+      recipes.filter((recipe) => recipe.result?.slot !== 'weapon').map((recipe) => recipe.id),
+      data.RECIPES.filter((recipe) => recipe.result?.slot !== 'weapon').map((recipe) => recipe.id),
+    )
+    assert.equal(new Set(recipes.map((recipe) => recipe.id)).size, recipes.length, 'identifiants uniques')
+    assert.equal(new Set(weapons.map((recipe) => recipe.name)).size, weapons.length, 'noms distincts')
   }
+  assert.equal(engine.recipesFor('classe_inconnue').some((recipe) => recipe.result?.slot === 'weapon'), false)
 })
 
 test('chaque classe commence avec une arme qu’elle manie, déjà en main', () => {
@@ -227,19 +260,115 @@ test('l’arme d’une récompense de quête convient toujours à celui qui la r
   }
 })
 
-test('une arme forgée a le type annoncé par sa recette', () => {
+test('une arme forgée est toujours de sa classe : chaque classe forge son arme épique et la manie', () => {
   const { engine, data } = game
-  seeded(43, () => {
-    const run = engine.createRun({ name: 'Essai', classId: 'warrior', difficulty: 'normal' })
-    const hero = engine.playerOf(run, 'p1')
-    for (const recipe of data.RECIPES.filter((entry) => entry.result?.slot === 'weapon')) {
-      for (const material of Object.keys(hero.materials)) hero.materials[material] = 99
-      const result = engine.craftItem(run, 'p1', recipe.id)
-      assert.equal(result.ok, true, recipe.id)
-      assert.equal(result.item.weaponType, recipe.result.weaponType, recipe.id)
-      assert.equal(result.item.icon, data.WEAPON_TYPES[recipe.result.weaponType].icon, recipe.id)
-      assert.equal(engine.equipItem(run, 'p1', result.item.id).ok, TABLE.warrior.includes(recipe.result.weaponType), recipe.id)
+  for (const classId of CLASSES) {
+    seeded(43, () => {
+      const run = engine.createRun({ name: 'Essai', classId, difficulty: 'normal' })
+      const hero = engine.playerOf(run, 'p1')
+      for (const recipe of engine.recipesFor(classId).filter((entry) => entry.result?.slot === 'weapon')) {
+        for (const material of Object.keys(hero.materials)) hero.materials[material] = 99
+        const result = engine.craftItem(run, 'p1', recipe.id)
+        assert.equal(result.ok, true, `${classId} : ${recipe.id}`)
+        assert.equal(result.item.rarity, recipe.rarity)
+        assert.equal(result.item.name, recipe.name)
+        assert.equal(result.item.weaponType, recipe.result.weaponType, recipe.id)
+        assert.ok(TABLE[classId].includes(result.item.weaponType), `${classId} forge ${result.item.weaponType}`)
+        assert.equal(result.item.icon, data.WEAPON_TYPES[recipe.result.weaponType].icon, recipe.id)
+        assert.equal(engine.equipItem(run, 'p1', result.item.id).ok, true, `${classId} équipe ${result.item.name}`)
+      }
+      assert.ok(hero.equipment.weapon.rarity === 'epic', `${classId} porte une arme épique forgée`)
+      // l'arme d'une autre classe ne se forge pas, même en donnant son identifiant à la main
+      const other = TYPES_IN_PLAY.find((type) => !TABLE[classId].includes(type))
+      const before = JSON.stringify(hero.materials)
+      const refused = engine.craftItem(run, 'p1', `recipe_class_weapon_epic:${other}`)
+      assert.equal(refused.ok, false)
+      assert.match(refused.reason, /pas de ta classe/)
+      assert.equal(JSON.stringify(hero.materials), before, 'aucun matériau dépensé')
+      // identifiants bancals : recette générique sans type, type inventé, recette ordinaire avec un type
+      for (const id of ['recipe_class_weapon_epic', 'recipe_class_weapon_epic:laser', 'recipe_class_weapon_epic:__proto__', 'recipe_bark_armor:sword', 'recette_inconnue']) {
+        assert.equal(engine.findRecipe(id), null, id)
+        assert.equal(engine.craftItem(run, 'p1', id).ok, false, id)
+        assert.equal(engine.canCraft(run, 'p1', id), false, id)
+      }
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+})
+
+test('marchand ambulant : chacun y voit, et y achète, des armes de sa classe — mêmes prix pour tous', () => {
+  const { engine, data } = game
+  seeded(44, () => {
+    const run = engine.createRun({ name: 'Brann', classId: 'warrior', difficulty: 'normal' })
+    const others = ['assassin', 'archer', 'mage', 'druid', 'necromancer', 'bard', 'healer']
+    // trois campagnes de quatre pour voir les huit classes devant le même genre d'étal
+    const groups = [['assassin', 'archer', 'mage'], ['druid', 'necromancer', 'bard'], ['healer']]
+    let weaponsSeen = 0
+    for (const group of groups) {
+      const campaign = engine.createRun({ name: 'Brann', classId: 'warrior', difficulty: 'normal' })
+      group.forEach((classId, index) => engine.addPlayer(campaign, { name: `J${index}`, classId }))
+      const state = engine.currentMapState(campaign, 'p1')
+      const npc = { id: 'marchand_essai', role: 'wandering_merchant', name: 'Marchand', x: 0, y: 0 }
+      state.npcs.push(npc)
+      for (const pid of campaign.playerOrder) campaign.players[pid].mapId = campaign.players.p1.mapId
+      for (let round = 0; round < 40; round += 1) {
+        npc.stock = null
+        const mine = engine.getWanderingMerchantStock(campaign, 'p1', npc.id)
+        const raw = JSON.stringify(npc.stock)
+        for (const pid of campaign.playerOrder) {
+          const classId = campaign.players[pid].classId
+          const seen = engine.getWanderingMerchantStock(campaign, pid, npc.id)
+          assert.equal(JSON.stringify(npc.stock), raw, 'regarder l’étal ne le modifie pas')
+          assert.equal(seen.length, mine.length)
+          seen.forEach((item, index) => {
+            const stocked = npc.stock[index]
+            assert.equal(item.id, stocked.id)
+            // mêmes prix, rareté, valeurs, bonus et emplacements pour tout le monde
+            for (const key of ['merchantPrice', 'rarity', 'quality', 'attack', 'defense', 'value', 'soldOut']) assert.deepEqual(item[key], stocked[key], `${classId} : ${key}`)
+            assert.deepEqual(item.affixes, stocked.affixes)
+            assert.deepEqual(item.sockets, stocked.sockets)
+            if (stocked.slot !== 'weapon') {
+              assert.equal(item, stocked, 'armures, bijoux et matériaux : inchangés')
+              return
+            }
+            weaponsSeen += 1
+            assert.equal(data.canWield(classId, item), true, `${classId} voit ${item.name} (${item.weaponType})`)
+            assert.equal(item.icon, data.WEAPON_TYPES[item.weaponType].icon)
+            assert.ok(data.LOOT_BASES.weapon.some((base) => base.name === item.name && base.weaponType === item.weaponType), `${item.name} est bien un nom de ${item.weaponType}`)
+            // et toujours la même pour le même joueur
+            assert.deepEqual(engine.getWanderingMerchantStock(campaign, pid, npc.id)[index], item)
+          })
+        }
+      }
+      // acheter : l'arme reçue est celle qu'on voyait, on peut la porter ; elle est vendue pour tous
+      npc.stock = null
+      const buyer = campaign.playerOrder.at(-1)
+      const hero = campaign.players[buyer]
+      let stock = engine.getWanderingMerchantStock(campaign, buyer, npc.id)
+      for (let tries = 0; tries < 60 && !stock.some((item) => item.slot === 'weapon'); tries += 1) {
+        npc.stock = null
+        stock = engine.getWanderingMerchantStock(campaign, buyer, npc.id)
+      }
+      const wanted = stock.find((item) => item.slot === 'weapon')
+      assert.ok(wanted, 'une arme à l’étal')
+      hero.gold = 99999
+      const bought = engine.buyWanderingItem(campaign, buyer, npc.id, wanted.id)
+      assert.equal(bought.ok, true)
+      const owned = hero.inventory.find((item) => item.id === wanted.id)
+      assert.equal(owned.weaponType, wanted.weaponType)
+      assert.equal(owned.name, wanted.name)
+      assert.equal('merchantPrice' in owned, false)
+      assert.equal(engine.equipItem(campaign, buyer, owned.id).ok, true, `${hero.classId} équipe son achat`)
+      assert.equal(hero.gold, 99999 - wanted.merchantPrice)
+      for (const pid of campaign.playerOrder) {
+        assert.equal(engine.getWanderingMerchantStock(campaign, pid, npc.id).find((item) => item.id === wanted.id).soldOut, true)
+      }
+      assert.equal(engine.buyWanderingItem(campaign, 'p1', npc.id, wanted.id).ok, false, 'déjà vendue')
+      assert.deepEqual(campaignProblems(engine, campaign), [])
     }
+    assert.ok(weaponsSeen > 400, `${weaponsSeen} armes vues`)
+    void run
+    void others
   })
 })
 

@@ -18,6 +18,25 @@ export const WEAPON_TYPES = {
   mace: { id: 'mace', label: 'Masse', plural: 'masses', icon: `${ICONS}/mace.svg` },
 }
 
+/** Comment s'appelle une arme forgée, selon son type et son palier : « Épée de maître », « Luth runique ». */
+const CRAFTED_WEAPON_NOUNS = {
+  sword: 'Épée',
+  axe: 'Hache',
+  dagger: 'Dague',
+  bow: 'Arc',
+  staff: 'Bâton',
+  sickle: 'Faucille',
+  scepter: 'Sceptre',
+  instrument: 'Luth',
+  mace: 'Masse',
+}
+const CRAFTED_WEAPON_TIERS = { uncommon: 'd’apprenti', rare: 'de maître', epic: 'runique' }
+
+export function craftedWeaponName(weaponType, rarity) {
+  const noun = CRAFTED_WEAPON_NOUNS[weaponType] ?? WEAPON_TYPES[weaponType]?.label ?? 'Arme'
+  return `${noun} ${CRAFTED_WEAPON_TIERS[rarity] ?? 'forgée'}`
+}
+
 /** Les types d'armes que chaque classe manie. */
 export const CLASS_WEAPON_TYPES = {
   warrior: ['sword', 'axe'],

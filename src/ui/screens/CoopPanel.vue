@@ -10,7 +10,8 @@ import RpgCheckbox from '../components/RpgCheckbox.vue'
  *   mode 'game'  : en partie (ouvrir ou fermer le salon, voir qui est là, quitter)
  *
  *   coop          : { role, code, status, error, guests, roster, offer, rtt, sameDevice }
- *                   offer : { info, characters: [{ pid, name, classId, level }], mine (pid ou null), canCreate }
+ *                   offer : { info, characters: [{ pid, name, classId, level }], mine (pid ou null), canCreate,
+ *                             picked (campagne du personnage choisi avant de se connecter, ou null) }
  *   campaigns     : campagnes de l'appareil [{ id, title, players, difficultyLabel, where, isTutorial, ended }]
  *   ownCharacters : ses propres personnages, à emmener chez l'hôte [{ campaignId, title, name, classId, level }]
  */
@@ -39,6 +40,17 @@ const code = ref('')
 const name = ref(props.defaultName)
 const classId = ref(props.defaultClassId || props.classes[0]?.id || '')
 const copied = ref(false)
+/** Avec quel personnage rejoindre : l'identifiant d'une de ses campagnes, ou 'new' pour en créer un. */
+const pick = ref(props.ownCharacters[0]?.campaignId ?? 'new')
+
+// la liste arrive (ou change) : le dernier personnage joué est proposé d'office
+watch(
+  () => props.ownCharacters.map((entry) => entry.campaignId).join('|'),
+  () => {
+    if (pick.value !== 'new' && props.ownCharacters.some((entry) => entry.campaignId === pick.value)) return
+    pick.value = props.ownCharacters[0]?.campaignId ?? 'new'
+  },
+)
 
 watch(
   () => props.defaultName,
@@ -57,7 +69,13 @@ const latency = (ms) => (ms == null ? '' : ms < 120 ? 'bonne liaison' : ms < 300
 const codeGroups = computed(() => (props.coop.code ?? '').replace(/(.{3})(?=.)/g, '$1 '))
 
 function join() {
-  emit('join', { code: code.value, name: name.value.trim(), classId: classId.value })
+  const fresh = { name: name.value.trim() || props.defaultName, classId: classId.value }
+  emit('join', {
+    code: code.value,
+    name: name.value.trim(),
+    classId: classId.value,
+    pick: pick.value === 'new' ? { create: fresh } : { own: pick.value },
+  })
 }
 
 function createCharacter() {
@@ -106,7 +124,7 @@ async function copyCode() {
               v-for="own in ownCharacters"
               :key="own.campaignId"
               block
-              :variant="mine ? 'slate' : 'gold'"
+              :variant="!mine && (offer.picked ? offer.picked === own.campaignId : own === ownCharacters[0]) ? 'gold' : 'slate'"
               :icon="`${ICON}/class_${own.classId}.svg`"
               class="coop__own"
               @click="emit('claim', { own: own.campaignId })"
@@ -176,18 +194,53 @@ async function copyCode() {
               @keydown.enter="join"
             />
           </label>
-          <div class="coop__row">
+          <!-- avec quel personnage : celui d'une de ses sauvegardes, ou un nouveau -->
+          <div class="rpg-field coop__picks" role="radiogroup" aria-label="Ton personnage">
+            <span class="rpg-label">Ton personnage</span>
+            <button
+              v-for="own in ownCharacters"
+              :key="own.campaignId"
+              type="button"
+              role="radio"
+              class="coop__pick"
+              :class="{ 'is-active': pick === own.campaignId }"
+              :aria-checked="pick === own.campaignId"
+              @click="pick = own.campaignId"
+            >
+              <img :src="`${ICON}/class_${own.classId}.svg`" alt="" />
+              <span class="coop__pick-text">
+                <strong>{{ own.name }} — {{ classLabel(own.classId) }}, niveau {{ own.level }}</strong>
+                <small>{{ own.title }}</small>
+              </span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              class="coop__pick"
+              :class="{ 'is-active': pick === 'new' }"
+              :aria-checked="pick === 'new'"
+              @click="pick = 'new'"
+            >
+              <img :src="`${ICON}/ui/scroll.png`" alt="" />
+              <span class="coop__pick-text">
+                <strong>Nouveau personnage</strong>
+                <small>{{ ownCharacters.length ? 'Créé dans la partie que tu rejoins' : 'Aucune sauvegarde sur cet appareil : il est créé dans la partie' }}</small>
+              </span>
+            </button>
+          </div>
+          <div v-if="pick === 'new'" class="coop__row">
             <label class="rpg-field">
-              <span class="rpg-label">Ton nom</span>
+              <span class="rpg-label">Son nom</span>
               <input v-model="name" class="rpg-input" type="text" maxlength="24" autocomplete="off" spellcheck="false" />
             </label>
             <label class="rpg-field">
-              <span class="rpg-label">Classe</span>
+              <span class="rpg-label">Sa classe</span>
               <select v-model="classId" class="rpg-input coop__select">
                 <option v-for="entry in classes" :key="entry.id" :value="entry.id">{{ entry.name }}</option>
               </select>
             </label>
           </div>
+          <p v-else class="coop__hint">Il arrive avec son niveau, son équipement, son sac et son or. Ta sauvegarde d’origine ne change pas.</p>
           <RpgButton block variant="gold" size="lg" :icon="`${ICON}/ui/key.png`" :disabled="code.trim().length < 4" @click="join">Rejoindre</RpgButton>
         </template>
         <p v-if="coop.error" class="coop__error" role="alert">{{ coop.error }}</p>
@@ -433,5 +486,72 @@ async function copyCode() {
   font-size: 0.82rem;
   font-weight: 600;
   opacity: 0.8;
+}
+
+/* le choix du personnage avant de rejoindre : une ligne par personnage, celle choisie cerclée d'or */
+.coop__picks {
+  display: grid;
+  gap: calc(var(--px-ui) * 3);
+}
+
+.coop .coop__pick {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: calc(var(--px-ui) * 5);
+  width: 100%;
+  min-height: 52px;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 5);
+  background: rgba(10, 6, 3, 0.45);
+  box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900);
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transform: none;
+}
+
+.coop .coop__pick:hover {
+  background: rgba(40, 24, 10, 0.6);
+  transform: none;
+}
+
+.coop .coop__pick.is-active {
+  background: rgba(70, 44, 10, 0.75);
+  box-shadow: inset 0 0 0 calc(var(--px-ui) * 1.5) var(--gold), 0 0 10px rgba(255, 200, 80, 0.35);
+}
+
+.coop .coop__pick:focus-visible {
+  outline: var(--px-ui) solid var(--gold-glint);
+  outline-offset: 2px;
+}
+
+.coop__pick > img {
+  width: 32px;
+  height: 32px;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.coop__pick-text {
+  display: grid;
+  min-width: 0;
+  line-height: 1.25;
+}
+
+.coop__pick-text strong {
+  font-size: 1rem;
+}
+
+.coop__pick.is-active .coop__pick-text strong {
+  color: var(--gold-hi);
+}
+
+.coop__pick-text small {
+  color: var(--text-dim);
+  font-size: 0.86rem;
 }
 </style>
