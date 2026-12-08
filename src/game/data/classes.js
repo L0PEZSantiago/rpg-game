@@ -778,7 +778,7 @@ const RAW_CLASS_DEFINITIONS = [
         unlockLevel: 1,
         description: 'Soigne l’allié le plus blessé du combat (toi, quand tu es seul).',
         apCost: 3,
-        manaCost: 14,
+        manaCost: 20,
         cooldown: 0,
         effect: 'heal',
         healRatio: 1.5,

@@ -9197,7 +9197,8 @@ export function healAtNpc(run, pid) {
   if (me.phase !== 'hub' && floorHas(currentMapState(run, pid), 'cursed')) {
     return { ok: false, reason: 'Terre maudite : aucun soin ne prend ici.' }
   }
-  if (me.hp >= stats.maxHp) {
+  // (le soin rend la vie et le mana : il n'est inutile que si les deux sont pleins)
+  if (me.hp >= stats.maxHp && (me.mana ?? 0) >= stats.maxMana) {
     return { ok: false, reason: "Tu n'as pas besoin de soins." }
   }
   if (me.gold < price) {

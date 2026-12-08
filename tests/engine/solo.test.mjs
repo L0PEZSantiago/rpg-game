@@ -254,3 +254,32 @@ test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, 
     assert.ok(lost, 'une transcendance ratée a été vue')
   })
 })
+
+test('soin complet chez le soigneur : refusé seulement quand la vie et le mana sont pleins', () => {
+  const { engine } = game
+  seeded(4, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'mage', difficulty: 'normal' })
+    const me = run.players.p1
+    const full = engine.derivedStats(run, 'p1')
+    me.gold = 200
+    engine.syncVitals(run, 'p1', true)
+    // tout est plein : le soin ne sert à rien, et ne coûte rien
+    const useless = engine.healAtNpc(run, 'p1')
+    assert.equal(useless.ok, false)
+    assert.match(useless.reason, /pas besoin de soins/)
+    assert.equal(me.gold, 200)
+    // la vie pleine mais le mana entamé : le soin est accepté et rend le mana
+    me.mana = 3
+    assert.equal(engine.healAtNpc(run, 'p1').ok, true, 'vie pleine, mana entamé')
+    assert.deepEqual([me.hp, me.mana, me.gold], [full.maxHp, full.maxMana, 145])
+    // le mana plein mais la vie entamée : comme avant
+    me.hp = 5
+    assert.equal(engine.healAtNpc(run, 'p1').ok, true, 'mana plein, vie entamée')
+    assert.deepEqual([me.hp, me.mana, me.gold], [full.maxHp, full.maxMana, 90])
+    // pas assez d'or : refusé, rien ne change
+    me.hp = 5
+    me.gold = 10
+    const poor = engine.healAtNpc(run, 'p1')
+    assert.deepEqual([poor.ok, poor.reason, me.hp, me.gold], [false, 'Or insuffisant.', 5, 10])
+  })
+})

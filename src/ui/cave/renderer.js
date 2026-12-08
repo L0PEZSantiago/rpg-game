@@ -93,9 +93,6 @@ export function createCaveRenderer(canvas) {
   // le voile de la brume : deux points par case, agrandi en fondu
   const haze = document.createElement('canvas')
   const hazeCtx = haze.getContext('2d')
-  // le champ de vision des monstres : même procédé
-  const field = document.createElement('canvas')
-  const fieldCtx = field.getContext('2d')
   let veilTexture = null
 
   /** Glissement entre deux parties : l'ancienne partie figée, et la nouvelle avant assemblage. */
@@ -165,8 +162,6 @@ export function createCaveRenderer(canvas) {
     veil.height = rows * ART
     haze.width = cols * 2
     haze.height = rows * 2
-    field.width = cols * 2
-    field.height = rows * 2
     fogKey = ''
   }
 
@@ -622,27 +617,38 @@ export function createCaveRenderer(canvas) {
   }
 
   /**
-   * Le champ de vision des monstres : une lueur rouge aux bords fondus sur leur case et les quatre
-   * voisines — y poser le pied, c'est engager le combat.
+   * Le champ de vision des monstres : un contour fin autour de la zone qu'ils surveillent (leur case
+   * et les voisines où un pas engage le combat). Pâle et discret de loin, il se réchauffe et
+   * s'épaissit quand le héros s'approche : on voit où ne pas mettre le pied, sans rien colorier.
    */
   function drawFields(scene, now) {
-    let any = false
-    fieldCtx.clearRect(0, 0, field.width, field.height)
-    for (const cell of scene.cells) {
-      if (!cell.discovered || !(cell.inAgro || cell.enemy)) continue
-      any = true
-      fieldCtx.fillStyle = cell.enemy ? 'rgba(236, 64, 44, 0.42)' : 'rgba(236, 64, 44, 0.3)'
-      fieldCtx.fillRect(cell.x * 2, cell.y * 2, 2, 2)
+    const px = Math.max(1, Math.round(tile / ART))
+    const watched = (x, y) => {
+      if (x < 0 || y < 0 || x >= cols || y >= rows) return false
+      const cell = scene.cells[y * cols + x]
+      return Boolean(cell && cell.discovered && (cell.inAgro || cell.enemy))
     }
-    if (!any) return
-    const beat = scene.reducedMotion ? 0.85 : 0.75 + 0.25 * Math.sin(now / 420)
-    ctx.save()
+    const beat = scene.reducedMotion ? 0.8 : 0.7 + 0.3 * Math.sin(now / 560)
     ctx.globalCompositeOperation = 'source-over'
-    ctx.globalAlpha = beat
-    ctx.imageSmoothingEnabled = true
-    ctx.drawImage(field, 0, 0, canvas.width, canvas.height)
-    ctx.restore()
-    ctx.imageSmoothingEnabled = false
+    for (const cell of scene.cells) {
+      if (!watched(cell.x, cell.y)) continue
+      // à quel point le héros est près de cette case : 1 tout contre, 0 à cinq cases et plus
+      const close = clamp01(1 - (Math.abs(cell.x - hero.x) + Math.abs(cell.y - hero.y) - 1.5) / 3.5)
+      const red = 255
+      const green = Math.round(232 - 76 * close)
+      const blue = Math.round(190 - 110 * close)
+      const x = cell.x * tile
+      const y = cell.y * tile
+      ctx.fillStyle = `rgba(${red}, ${green}, ${blue}, ${0.03 + 0.06 * close})`
+      ctx.fillRect(x, y, tile, tile)
+      // le contour : seulement les côtés qui donnent hors de la zone, coins adoucis
+      const width = close > 0.6 ? px * 2 : px
+      ctx.fillStyle = `rgba(${red}, ${green}, ${blue}, ${(0.36 + 0.46 * close) * beat})`
+      if (!watched(cell.x, cell.y - 1)) ctx.fillRect(x + px, y, tile - px * 2, width)
+      if (!watched(cell.x, cell.y + 1)) ctx.fillRect(x + px, y + tile - width, tile - px * 2, width)
+      if (!watched(cell.x - 1, cell.y)) ctx.fillRect(x, y + px, width, tile - px * 2)
+      if (!watched(cell.x + 1, cell.y)) ctx.fillRect(x + tile - width, y + px, width, tile - px * 2)
+    }
   }
 
   /** Une colonne de lumière sur un coffre de récompense (cache ouverte, trésor, autel sauvé) : on la voit de loin, même dans le noir. */
