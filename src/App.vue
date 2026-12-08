@@ -614,7 +614,8 @@ function fieldLookOf(player) {
 /** Le compagnon d'un joueur, pour la scène de combat : son image et sa vie. */
 function summonViewOf(player) {
   const kind = player?.summon ? SUMMONS[player.summon.kind] : null
-  return kind ? { name: player.summon.name, src: kind.sprite, frames: kind.frames, hp: player.summon.hp, maxHp: player.summon.maxHp } : null
+  const pet = player?.summon
+  return kind ? { name: pet.name, src: kind.sprite, frames: kind.frames, hp: pet.hp, maxHp: pet.maxHp, strikes: pet.strikes ?? 0, guards: pet.guards ?? 0, lastHit: pet.lastHit ?? 0, lastTaken: pet.lastTaken ?? 0 } : null
 }
 /** Position affichée de chaque allié : elle glisse d'une case à l'autre comme celle du héros. */
 const allyVisuals = reactive({})

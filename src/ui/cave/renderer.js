@@ -333,7 +333,9 @@ export function createCaveRenderer(canvas) {
           // son compagnon (squelette, tréant) se tient contre lui, un peu en retrait
           const pet = image(look.summon.src)
           const petSize = tile * 1.05
-          if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / 220), { x: cx - tile * 1.02, y: top + tile - petSize, w: petSize, h: petSize }, {})
+          // (il trottine quand son maître marche : il sautille, ses images défilent plus vite)
+          const hop = actor.walking && !scene.reducedMotion ? Math.round(Math.abs(Math.sin(now / 95)) * tile * 0.1) : 0
+          if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / (actor.walking ? 110 : 220)), { x: cx - tile * 1.02, y: top + tile - petSize - hop, w: petSize, h: petSize }, {})
         }
         // furtif : on le voit à peine
         stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, { ...(filter ? { filter } : {}), ...(look.stealth ? { alpha: 0.42 } : {}) })

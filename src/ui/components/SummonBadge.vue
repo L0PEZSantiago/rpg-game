@@ -1,18 +1,67 @@
 <script setup>
 /**
  * Le compagnon invoqué (squelette, tréant) dans la scène de combat : son image animée et sa vie.
+ * Il bondit sur l'ennemi quand il attaque (`summon.strikes` augmente) et tressaille quand il encaisse
+ * à la place de son maître (`summon.guards`) ; les dégâts s'affichent au-dessus de lui.
  * Posé par-dessus la scène par le parent (position absolue) : il ne change la taille de rien.
- *   summon : { name, src, frames, hp, maxHp }
+ *   summon : { name, src, frames, hp, maxHp, strikes, guards, lastHit, lastTaken }
  */
-defineProps({
+import { onBeforeUnmount, ref, watch } from 'vue'
+import { playSfx } from '../audio/sfx.js'
+
+const props = defineProps({
   summon: { type: Object, required: true },
+})
+
+/** Ce qu'il fait à l'instant : '' (au repos), 'strike' (il attaque) ou 'guard' (il encaisse) ; et le chiffre affiché. */
+const act = ref('')
+const popup = ref(null)
+let timer = null
+let frame = null
+let seq = 0
+
+function play(kind, text, ms) {
+  window.clearTimeout(timer)
+  window.cancelAnimationFrame(frame)
+  // (remis au repos une image : l'animation repart même si la précédente n'était pas finie)
+  act.value = ''
+  frame = window.requestAnimationFrame(() => { act.value = kind })
+  seq += 1
+  popup.value = text ? { id: seq, text, kind } : null
+  timer = window.setTimeout(() => {
+    act.value = ''
+    popup.value = null
+  }, ms)
+}
+
+watch(
+  () => props.summon.strikes ?? 0,
+  (now, before) => {
+    if (now <= before) return
+    play('strike', props.summon.lastHit ? `${props.summon.lastHit}` : '', 640)
+    playSfx('fx-clang')
+  },
+)
+watch(
+  () => props.summon.guards ?? 0,
+  (now, before) => {
+    if (now <= before) return
+    play('guard', props.summon.lastTaken ? `-${props.summon.lastTaken}` : '', 560)
+    playSfx('crash')
+  },
+)
+
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  window.cancelAnimationFrame(frame)
 })
 </script>
 
 <template>
-  <span class="pet" role="img" :aria-label="`${summon.name} : ${summon.hp} points de vie sur ${summon.maxHp}`">
+  <span class="pet" :class="act ? `is-${act}` : ''" role="img" :aria-label="`${summon.name} : ${summon.hp} points de vie sur ${summon.maxHp}`">
     <i class="pet__sprite" :style="{ backgroundImage: `url('${encodeURI(summon.src)}')`, '--frames': summon.frames }"></i>
     <span class="pet__hp"><b :style="{ width: `${Math.max(0, Math.min(100, (summon.hp / Math.max(1, summon.maxHp)) * 100))}%` }"></b></span>
+    <b v-if="popup" :key="popup.id" class="pet__pop" :class="`is-${popup.kind}`" aria-hidden="true">{{ popup.text }}</b>
   </span>
 </template>
 
@@ -52,6 +101,43 @@ defineProps({
   transition: width 200ms;
 }
 
+/* il attaque : un pas en arrière, un bond sur l'ennemi, puis il revient à sa place */
+.pet.is-strike {
+  z-index: 6;
+  animation: pet-strike 640ms cubic-bezier(0.3, 0.7, 0.4, 1) both;
+}
+
+.pet.is-strike .pet__sprite {
+  animation-duration: 0.28s;
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55)) brightness(1.35);
+}
+
+/* il encaisse à la place de son maître : il tressaille et rougit */
+.pet.is-guard {
+  animation: pet-guard 560ms linear both;
+}
+
+.pet.is-guard .pet__sprite {
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55)) brightness(1.5) sepia(1) saturate(5) hue-rotate(-35deg);
+}
+
+/* le chiffre : les dégâts qu'il inflige (or) ou qu'il encaisse (rouge) */
+.pet__pop {
+  position: absolute;
+  top: -28%;
+  left: 50%;
+  translate: -50% 0;
+  color: #ffe08a;
+  font: 700 1.05rem/1 var(--font-ui, sans-serif);
+  text-shadow: 0 2px 0 #000, 0 0 6px rgba(0, 0, 0, 0.8);
+  white-space: nowrap;
+  animation: pet-pop 640ms ease-out both;
+}
+
+.pet__pop.is-guard {
+  color: #ff8a70;
+}
+
 @keyframes pet-idle {
   from {
     background-position: 0 0;
@@ -59,6 +145,76 @@ defineProps({
 
   to {
     background-position: 100% 0;
+  }
+}
+
+@keyframes pet-strike {
+  0% {
+    translate: 0 0;
+  }
+
+  16% {
+    translate: -18% 0;
+  }
+
+  44% {
+    translate: 250% -10%;
+    scale: 1.12;
+  }
+
+  58% {
+    translate: 236% 0;
+    scale: 1.12;
+  }
+
+  100% {
+    translate: 0 0;
+  }
+}
+
+@keyframes pet-guard {
+  0%,
+  100% {
+    translate: 0 0;
+  }
+
+  20% {
+    translate: -10% 0;
+  }
+
+  40% {
+    translate: 8% 0;
+  }
+
+  60% {
+    translate: -6% 0;
+  }
+
+  80% {
+    translate: 4% 0;
+  }
+}
+
+@keyframes pet-pop {
+  0% {
+    opacity: 0;
+    translate: -50% 40%;
+  }
+
+  25% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    translate: -50% -90%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet.is-strike,
+  .pet.is-guard {
+    animation: none;
   }
 }
 </style>

@@ -9336,6 +9336,15 @@ export function endPlayerTurn(run, pid) {
   if (groupTurnBlock(run, pid)) {
     return
   }
+  // son compagnon n'a pas encore attaqué ce tour-ci (son maître n'a rien fait) : il le fait avant que le tour passe
+  if (me.summon) {
+    const finished = observeCombatAction(run, pid, 'player', 'attack', me.summon.name, () => {
+      if (!summonStrikes(run, pid, combatOf(run, pid)) || !enemyDown(run, pid)) return false
+      finishCombatVictory(run, pid)
+      return true
+    })
+    if (finished) return
+  }
   const stats = derivedStats(run, pid)
   if (stats.lifeRegenFlat > 0) {
     observeCombatAction(run, pid, 'tick', 'tick', 'Régénération', () => {
@@ -11103,13 +11112,14 @@ function magePortalLanding(run, pid, mapState) {
   return at
 }
 
-const SUMMON_STRIKES_WITH = new Set(['damage', 'control', 'execute', 'dot', 'lifesteal', 'debuff'])
 const SUMMON_GUARDS_FROM = new Set(['damage', 'control', 'execute', 'lifesteal'])
 
 /**
- * L'invocation de `pid` dans son combat. Elle frappe avec son maître, une fois par tour, quand il porte
- * une attaque ; et quand l'ennemi le vise, elle peut s'interposer et encaisser à sa place (jamais une
- * attaque annoncée). `skill` : la compétence jouée, null pour une attaque normale.
+ * L'invocation de `pid` dans son combat. Elle attaque à chaque tour de son maître : avec sa première
+ * action du tour, quelle qu'elle soit — ou, s'il passe son tour sans rien faire, juste avant (voir
+ * endPlayerTurn). Quand l'ennemi vise son maître, elle peut s'interposer et encaisser à sa place (jamais
+ * une attaque annoncée). `skill` : la compétence jouée, null pour une attaque normale.
+ * `summon.strikes` / `summon.guards` comptent ses coups et ses parades (l'écran les anime), `lastHit` / `lastTaken` leurs dégâts.
  */
 function withSummon(run, pid, side, skill, action) {
   if (!playerOf(run, pid)?.summon) {
@@ -11119,7 +11129,7 @@ function withSummon(run, pid, side, skill, action) {
     return (!skill || SUMMON_GUARDS_FROM.has(skill.effect) ? summonGuards(run, pid, skill) : null) ?? action()
   }
   const result = action()
-  if (!result?.ok || result.finished || (skill && !SUMMON_STRIKES_WITH.has(skill.effect))) {
+  if (!result?.ok || result.finished) {
     return result
   }
   const battle = combatOf(run, pid)
@@ -11142,6 +11152,8 @@ function summonStrikes(run, pid, battle) {
   const raw = Math.max(1, Math.round(summon.attack * mitigation * (0.9 + Math.random() * 0.2)))
   const hit = takeDamage(battle.enemyHp, battle.enemyEffects, raw, battle.enemyStats, { ignoreAvoidance: true })
   battle.enemyHp = hit.hp
+  summon.strikes = (summon.strikes ?? 0) + 1
+  summon.lastHit = hit.damage
   appendLog(run, pid, `${summon.name} frappe ${battle.enemyName} (${hit.damage}).`)
   return true
 }
@@ -11154,6 +11166,8 @@ function summonGuards(run, pid, skill) {
   const mitigation = 100 / (100 + (summon.defense ?? 0) * 5)
   const raw = Math.max(1, Math.round(battle.enemyStats.attack * (skill?.power ?? 1) * mitigation))
   summon.hp = Math.max(0, summon.hp - raw)
+  summon.guards = (summon.guards ?? 0) + 1
+  summon.lastTaken = raw
   if (skill) payEnemySkill(battle, skill)
   else battle.enemyAp = Math.max(0, battle.enemyAp - COMBAT_NORMAL_ATTACK_COST)
   appendLog(run, pid, `${summon.name} s’interpose et encaisse ${raw} à ta place.`)

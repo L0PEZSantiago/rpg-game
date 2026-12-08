@@ -465,6 +465,18 @@ test('nécromancien et druide — un compagnon qui se bat à leurs côtés, un s
       battle.enemyStats = { ...battle.enemyStats, attack: 0 }
       withRandom(0.99, () => engine.runEnemyTurn(run, 'p1'))
     }
+    // le maître passe son tour sans rien faire : son compagnon attaque quand même, et ses coups se comptent
+    const mark = { hp: battle.enemyHp, strikes: me.summon.strikes }
+    assert.equal(mark.strikes, 1)
+    withRandom(0.5, () => engine.endPlayerTurn(run, 'p1'))
+    assert.equal(mark.hp - battle.enemyHp, summon.attack, 'le compagnon a attaqué avant la fin du tour')
+    assert.deepEqual([me.summon.strikes, me.summon.lastHit], [2, summon.attack])
+    assert.match(me.eventLog.join(' | ').split(' | ').slice(0, 3).join(' '), new RegExp(`${model.name} frappe`))
+    for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1')?.actor === 'enemy'; guard += 1) {
+      battle.enemyStats = { ...battle.enemyStats, attack: 0 }
+      withRandom(0.99, () => engine.runEnemyTurn(run, 'p1'))
+    }
+    // une action qui n'est pas une attaque (une potion, une garde…) le fait attaquer aussi : ici, tout tour compte
     battle.enemyHp = 1
     battle.playerAp = 6
     miss()
@@ -489,6 +501,7 @@ test('nécromancien et druide — un compagnon qui se bat à leurs côtés, un s
     withRandom(0, () => engine.runEnemyTurn(guard.run, 'p1'))
     assert.equal(guard.me.hp, before.hp, 'le maître n’a rien pris')
     assert.ok(guard.me.summon.hp < before.pet, 'le compagnon a encaissé')
+    assert.deepEqual([guard.me.summon.guards, guard.me.summon.lastTaken], [1, before.pet - guard.me.summon.hp], 'sa parade se compte')
     assert.match(guard.me.eventLog.join(' '), /s’interpose/)
     // (tirage défavorable : il ne s'interpose pas)
     const calm = engine.combatOf(guard.run, 'p1')
