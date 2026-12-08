@@ -362,4 +362,37 @@ export const BOSS_PATTERNS = {
     ],
     enrage: { turn: 16, text: 'La Reine perd patience !', buff: { stat: 'attackPercent', value: 0.3 } },
   },
+
+  // Salle des Enfers — Cerbère : une gueule par phase. Chaque tête qui s'éveille change sa danse :
+  // d'abord il mord et fait peur, puis il bondit et crache, enfin les trois gueules s'ouvrent ensemble.
+  boss_cerberus: {
+    extraSkills: [
+      {
+        id: 'cerberus_pounce', name: 'Bond du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.9, cooldown: 3,
+        statusEffect: { kind: 'topple', chance: 0.35, turns: 1, value: 1 },
+      },
+      {
+        id: 'cerberus_inferno', name: 'Brasier des trois gueules', apCost: 5, manaCost: 0, effect: 'dot', power: 2.2, cooldown: 4,
+        dotKind: 'burn', dotTurns: 3, impactPower: 2.2,
+        telegraph: { text: 'Les trois gueules de Cerbère s’ouvrent ensemble : la salle entière rougeoie…', chargeMult: 1.5 },
+      },
+      {
+        id: 'cerberus_frenzy', name: 'Curée', apCost: 3, manaCost: 0, effect: 'buff', buffType: 'attackPercent', buffValue: 0.3, buffTurns: 2, cooldown: 4,
+      },
+    ],
+    phases: [
+      { hpBelow: 1, rotation: ['cerberus_bite', 'cerberus_howl', 'cerberus_bite', 'cerberus_breath'] },
+      {
+        hpBelow: 0.66,
+        onEnter: { text: 'La deuxième tête de Cerbère s’éveille en grondant : ses flammes redoublent.', buff: { stat: 'attackPercent', value: 0.15 } },
+        rotation: ['cerberus_breath', 'cerberus_pounce', 'cerberus_bite', 'cerberus_inferno'],
+      },
+      {
+        hpBelow: 0.33,
+        onEnter: { text: 'La troisième tête se dresse : Cerbère hurle, et ses plaies se referment.', heal: 0.1, buff: { stat: 'attackPercent', value: 0.2 } },
+        rotation: ['cerberus_inferno', 'cerberus_frenzy', 'cerberus_pounce', 'cerberus_howl'],
+      },
+    ],
+    enrage: { turn: 18, text: 'Cerbère n’a plus de patience : les trois gueules mordent à l’unisson !', buff: { stat: 'attackPercent', value: 0.35 } },
+  },
 }

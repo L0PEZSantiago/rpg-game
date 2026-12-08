@@ -32,6 +32,7 @@ const TORCHLIT = 'sepia(0.3) saturate(1.3) brightness(0.97)'
 const PORTAL_LIGHTS = {
   exit: [90, 170, 255],
   secret: [190, 120, 255],
+  hell: [255, 84, 44],
   back: [255, 110, 150],
   camp: [120, 230, 140],
 }
@@ -45,6 +46,7 @@ const supportsFilter = (() => {
 })()
 
 const SPRITE_FILTERS = {
+  hell: 'hue-rotate(150deg) saturate(2.1) brightness(1.05)',
   secret: 'hue-rotate(220deg) saturate(1.35) brightness(1.08)',
   exit: 'saturate(1.1) brightness(1.06)',
   camp: 'hue-rotate(80deg) saturate(1.3) brightness(1.08)',
@@ -60,6 +62,8 @@ const ENEMY_MARKS = {
   elite: { rows: ['y..y..y', 'yy.y.yy', 'yyyyyyy', 'rrrrrrr'], colors: { y: '#ffd75a', r: '#d9302a' } },
   asleep: { rows: ['zzzzz', '...z.', '..z..', '.z...', 'zzzzz'], colors: { z: '#e6ecff' } },
   jailer: { rows: ['.kk....', 'k..kkkk', 'k..k.k.', '.kk....'], colors: { k: '#ffd75a' } },
+  // un monstre furtif surpris de près : un œil
+  stealth: { rows: ['.eeeee.', 'e..p..e', '.eeeee.'], colors: { e: '#c9b6ff', p: '#ffffff' } },
 }
 
 /** Pièges : durées des transitions, en millisecondes. */
@@ -86,9 +90,12 @@ export function createCaveRenderer(canvas) {
   /** Roche brute des zones inexplorées, découpée par le brouillard. */
   const veil = document.createElement('canvas')
   const veilCtx = veil.getContext('2d')
-  // le voile de la brume épaisse : deux points par case, agrandi en fondu
+  // le voile de la brume : deux points par case, agrandi en fondu
   const haze = document.createElement('canvas')
   const hazeCtx = haze.getContext('2d')
+  // le champ de vision des monstres : même procédé
+  const field = document.createElement('canvas')
+  const fieldCtx = field.getContext('2d')
   let veilTexture = null
 
   /** Glissement entre deux parties : l'ancienne partie figée, et la nouvelle avant assemblage. */
@@ -158,6 +165,8 @@ export function createCaveRenderer(canvas) {
     veil.height = rows * ART
     haze.width = cols * 2
     haze.height = rows * 2
+    field.width = cols * 2
+    field.height = rows * 2
     fogKey = ''
   }
 
@@ -329,9 +338,10 @@ export function createCaveRenderer(canvas) {
         if (!img) continue
         const frames = Math.max(1, actor.frames ?? 4)
         const frame = Math.floor(now / (actor.walking ? 50 : 240))
-        const size = tile * 1.2
+        // (un monstre géant — Cerbère — tient plus de deux cases)
+        const size = tile * 1.2 * (actor.scale ?? 1)
         // un dormeur est assombri et ne s'anime pas
-        stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : {})
+        stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : actor.mark === 'stealth' ? { filter: 'opacity(0.6) saturate(0.35) brightness(1.3)' } : {})
         if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: top + tile - size, phase: actor.x * 3 + actor.y })
       }
     }
@@ -429,7 +439,7 @@ export function createCaveRenderer(canvas) {
       const cx = (cell.x + 0.5) * unit
       const cy = (cell.y + 0.5) * unit
       if (cell.isExit) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.exit, 0.75 * pulse)
-      else if (cell.hasPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.secret, 0.75 * pulse)
+      else if (cell.hasPortal) beacon(cx, cy, unit * (cell.portalHell ? 2.6 : 1.9), cell.portalHell ? PORTAL_LIGHTS.hell : PORTAL_LIGHTS.secret, (cell.portalHell ? 0.95 : 0.75) * pulse)
       else if (cell.hasBackPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
       else if (cell.hasCampPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
       else if (cell.chest || cell.chestFxFrame != null) beacon(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
@@ -557,16 +567,16 @@ export function createCaveRenderer(canvas) {
   }
 
   /**
-   * La brume épaisse d'un étage : un voile gris qui dérive sur tout ce qu'on connaît, sauf autour du
-   * héros — la zone claire va jusqu'où il distingue les monstres (`scene.sight`).
+   * La brume qui se referme : un voile gris aux bords fondus sur tout ce qui est hors de la zone claire
+   * (un cercle autour du boss, `scene.storm`), des volutes qui dérivent, et le bord de la zone tracé
+   * d'un trait pâle qui respire — on sait toujours de quel côté aller.
    */
   function drawHaze(scene, now) {
-    if (!scene.haze) return
+    const storm = scene.storm
+    if (!storm) return
     const px = Math.max(1, Math.round(tile / ART))
     const drift = scene.reducedMotion ? 0 : now / 1900
-    const clear = (scene.sight ?? 2) + 0.5
-    const thickAt = (x, y) => clamp01((Math.hypot(x - hero.x, y - hero.y) - clear + 0.9) / 1.4)
-    // le voile lui-même : peint à basse définition puis agrandi, pour des bords fondus
+    const thickAt = (x, y) => clamp01((Math.hypot(x - storm.cx, y - storm.cy) - storm.radius) / 0.9 + 0.35)
     hazeCtx.clearRect(0, 0, haze.width, haze.height)
     for (const cell of scene.cells) {
       if (!cell.discovered) continue
@@ -574,7 +584,7 @@ export function createCaveRenderer(canvas) {
         for (let sx = 0; sx < 2; sx += 1) {
           const thick = thickAt(cell.x + sx * 0.5 - 0.25, cell.y + sy * 0.5 - 0.25)
           if (thick <= 0.02) continue
-          hazeCtx.fillStyle = `rgba(150, 160, 184, ${0.48 * thick})`
+          hazeCtx.fillStyle = `rgba(150, 160, 184, ${0.56 * thick})`
           hazeCtx.fillRect(cell.x * 2 + sx, cell.y * 2 + sy, 1, 1)
         }
       }
@@ -598,6 +608,89 @@ export function createCaveRenderer(canvas) {
         ctx.fillRect(bx - px * 3, by, px * 6, px * 2)
       }
     }
+    // le bord de la zone claire
+    const beat = scene.reducedMotion ? 0.6 : 0.5 + 0.5 * Math.sin(now / 520)
+    ctx.save()
+    ctx.strokeStyle = `rgba(224, 230, 255, ${0.3 + 0.3 * beat})`
+    ctx.lineWidth = Math.max(2, px * 2)
+    ctx.setLineDash([px * 6, px * 5])
+    ctx.lineDashOffset = scene.reducedMotion ? 0 : -now / 90
+    ctx.beginPath()
+    ctx.arc((storm.cx + 0.5) * tile, (storm.cy + 0.5) * tile, (storm.radius + 0.5) * tile, 0, Math.PI * 2)
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  /**
+   * Le champ de vision des monstres : une lueur rouge aux bords fondus sur leur case et les quatre
+   * voisines — y poser le pied, c'est engager le combat.
+   */
+  function drawFields(scene, now) {
+    let any = false
+    fieldCtx.clearRect(0, 0, field.width, field.height)
+    for (const cell of scene.cells) {
+      if (!cell.discovered || !(cell.inAgro || cell.enemy)) continue
+      any = true
+      fieldCtx.fillStyle = cell.enemy ? 'rgba(236, 64, 44, 0.42)' : 'rgba(236, 64, 44, 0.3)'
+      fieldCtx.fillRect(cell.x * 2, cell.y * 2, 2, 2)
+    }
+    if (!any) return
+    const beat = scene.reducedMotion ? 0.85 : 0.75 + 0.25 * Math.sin(now / 420)
+    ctx.save()
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.globalAlpha = beat
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(field, 0, 0, canvas.width, canvas.height)
+    ctx.restore()
+    ctx.imageSmoothingEnabled = false
+  }
+
+  /** Une colonne de lumière sur un coffre de récompense (cache ouverte, trésor, autel sauvé) : on la voit de loin, même dans le noir. */
+  function drawBeacons(scene, now) {
+    const px = Math.max(1, Math.round(tile / ART))
+    for (const cell of scene.cells) {
+      if (!cell.beacon) continue
+      const beat = scene.reducedMotion ? 0.8 : 0.65 + 0.35 * Math.sin(now / 300 + cell.x)
+      const x = cell.x * tile
+      const y = cell.y * tile
+      const top = y - tile * 2.6
+      const beam = ctx.createLinearGradient(0, top, 0, y + tile * 0.6)
+      beam.addColorStop(0, 'rgba(255, 226, 140, 0)')
+      beam.addColorStop(0.55, `rgba(255, 226, 140, ${0.34 * beat})`)
+      beam.addColorStop(1, `rgba(255, 240, 190, ${0.6 * beat})`)
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.fillStyle = beam
+      ctx.fillRect(x + tile * 0.3, top, tile * 0.4, y + tile * 0.6 - top)
+      ctx.fillStyle = `rgba(255, 236, 170, ${0.22 * beat})`
+      ctx.fillRect(x + tile * 0.12, top + tile * 0.6, tile * 0.76, y - top)
+      if (!scene.reducedMotion) {
+        // quelques étincelles qui montent
+        for (let n = 0; n < 4; n += 1) {
+          const rise = ((now / 1400 + hash2(cell.x, cell.y, 90 + n)) % 1)
+          ctx.fillStyle = `rgba(255, 248, 210, ${0.9 * (1 - rise)})`
+          ctx.fillRect(Math.round(x + tile * (0.25 + 0.5 * hash2(cell.x, cell.y, 95 + n))), Math.round(y + tile * 0.4 - rise * tile * 2.4), px, px)
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over'
+    }
+  }
+
+  /** Les mâchoires d'un piège refermé sur la jambe d'un joueur : deux rangées de dents d'acier, par-dessus ses pieds. */
+  function drawSnares(scene) {
+    for (const cell of scene.cells) {
+      if (cell.snare !== 'closed' || !cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      art(x, y, 3, 11, 10, 1, '#23262b')
+      art(x, y, 3, 14, 10, 1, '#23262b')
+      art(x, y, 3, 12, 10, 2, '#7d848f')
+      for (const ax of [3, 5, 7, 9, 11]) {
+        art(x, y, ax, 10, 1, 2, '#d5dae2')
+        art(x, y, ax + 1, 14, 1, 1, '#d5dae2')
+      }
+      art(x, y, 2, 12, 1, 2, '#3c4047')
+      art(x, y, 13, 12, 1, 2, '#3c4047')
+    }
   }
 
   function drawMarkers(scene, now) {
@@ -607,13 +700,6 @@ export function createCaveRenderer(canvas) {
       if (!cell.discovered) continue
       const x = cell.x * tile
       const y = cell.y * tile
-
-      // case menacée par un ennemi adjacent
-      if (cell.inAgro) {
-        ctx.fillStyle = `rgba(230, 60, 40, ${0.05 + beat * 0.06})`
-        ctx.fillRect(x, y, tile, tile)
-        brackets(x, y, `rgba(255, 110, 80, ${0.55 + beat * 0.35})`, px * 2, px)
-      }
 
       // mur ouvert par un levier : éclat doré qui retombe
       const key = `${cell.x},${cell.y}`
@@ -807,8 +893,20 @@ export function createCaveRenderer(canvas) {
           art(x, y, 6, 12, 1, 1, `rgba(214, 74, 26, ${ember * 0.7})`)
         }
       }
+      if (cell.snare === 'spent') {
+        // un piège à mâchoires déjà déclenché, rouvert : il ne mordra plus
+        art(x, y, 3, 8, 10, 1, '#4a4f57')
+        art(x, y, 3, 13, 10, 1, '#4a4f57')
+        art(x, y, 3, 9, 1, 4, '#3c4047')
+        art(x, y, 12, 9, 1, 4, '#3c4047')
+        for (const ax of [4, 6, 8, 10]) {
+          art(x, y, ax, 7, 1, 1, '#8a9099')
+          art(x, y, ax + 1, 14, 1, 1, '#8a9099')
+        }
+        art(x, y, 7, 10, 2, 2, '#2a2d32')
+      }
       if (cell.plate) {
-        // la dalle d'un piège (herse, rocher) : presque rien — un joint à peine plus sombre que le sol,
+        // la dalle d'un piège (herse, rocher, mâchoires) : presque rien — un joint à peine plus sombre que le sol,
         // qu'on ne remarque qu'en le cherchant. Rien ne signale la case où le mur tombera.
         const seam = 'rgba(0, 0, 0, 0.12)'
         art(x, y, 4, 6, 8, 1, seam)
@@ -1131,8 +1229,11 @@ export function createCaveRenderer(canvas) {
     drawGates(scene, now, 0.5)
     drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
+    drawFields(scene, now)
     drawHaze(scene, now)
     drawMist(scene, now)
+    drawBeacons(scene, now)
+    drawSnares(scene)
     drawMarkers(scene, now)
     drawAllyNames(scene)
     if (withParticles) {

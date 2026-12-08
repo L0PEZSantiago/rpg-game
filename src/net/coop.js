@@ -50,6 +50,7 @@ export const GUEST_ACTIONS = new Set([
   'attemptMove',
   'usePortalAtPosition',
   'activateLever',
+  'freeAlly',
   'useConsumable',
   'craftItem',
   'skipCombatIntro',

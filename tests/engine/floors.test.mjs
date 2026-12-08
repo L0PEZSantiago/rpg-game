@@ -90,7 +90,7 @@ function killFor(run, enemy) {
 test('modificateurs : un ou deux par étage du parcours ; jamais de difficile sur la première carte ; aucun ailleurs', () => {
   const { engine, data } = game
   const ids = Object.keys(engine.FLOOR_MODIFIERS)
-  assert.deepEqual(ids.sort(), ['cursed', 'enraged', 'lost_merchant', 'night', 'rich_vein', 'thick_mist', 'trapped'])
+  assert.deepEqual(ids.sort(), ['cursed', 'enraged', 'lost_merchant', 'night', 'rich_vein', 'stalkers', 'thick_mist', 'trapped'])
   for (const entry of Object.values(engine.FLOOR_MODIFIERS)) assert.ok(entry.name && entry.text && typeof entry.hard === 'boolean', `${entry.id} : un nom, une phrase, difficile ou non`)
   const trials = 70
   let firstWith = 0
@@ -139,7 +139,7 @@ test('modificateurs : un ou deux par étage du parcours ; jamais de difficile su
   })
 })
 
-test('brume épaisse et nuit : on voit moins loin ; la nuit, la torche s’use deux fois plus vite', () => {
+test('nuit : on découvre moins loin sans torche, et une torche n’y éclaire que 7 pas au lieu de 14', () => {
   const { engine } = game
   const count = (modifiers, radius) => {
     const { run, mapId } = floorWith(3, modifiers)
@@ -148,34 +148,54 @@ test('brume épaisse et nuit : on voit moins loin ; la nuit, la torche s’use d
   const plain = count([], 2)
   const torch = count([], 3)
   assert.ok(torch > plain, 'la torche fait voir plus loin')
-  assert.ok(count(['thick_mist'], 2) < plain, 'brume : moins de cases sans torche')
-  assert.equal(count(['thick_mist'], 3), plain, 'brume, avec torche : comme d’ordinaire sans torche')
-  assert.equal(count(['night'], 2), count(['thick_mist'], 2), 'nuit, sans torche : on ne voit qu’à un pas')
+  assert.ok(count(['night'], 2) < plain, 'nuit, sans torche : on ne voit qu’à un pas')
   assert.equal(count(['night'], 3), torch, 'nuit, avec torche : la torche rend toute la vue')
-  assert.equal(count(['night', 'thick_mist'], 2), count(['night'], 2), 'les deux ensemble : jamais moins qu’un pas')
-  assert.equal(count(['night', 'thick_mist'], 3), plain)
+  assert.equal(count(['thick_mist'], 2), plain, 'hors de la brume, on voit comme d’ordinaire')
+  assert.equal(engine.FLOOR_RULES.nightTorchBurn, 2)
 
-  // un pas avec une torche allumée : un cran de torche d'ordinaire, deux la nuit
-  for (const [modifiers, burnt] of [[[], 1], [['thick_mist'], 1], [['night'], 2]]) {
+  /** Ana fait un pas sur une case libre voisine, puis revient : deux pas sans rien déclencher. */
+  const pace = (run, me, state) => {
+    const portals = [state.exit, state.secretPortal, state.backPortal, state.campPortal].filter(Boolean)
+    const free = (x, y) => state.tiles[y]?.[x] === '.' && !engine.enemyAtPosition(run, x, y, me.mapId) && ![...state.traps, ...portals].some((entry) => entry.x === x && entry.y === y)
+    const step = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) => free(me.position.x + dx, me.position.y + dy))
+    assert.ok(step, 'une case libre à côté')
+    return step
+  }
+  // une torche : 14 pas de lumière d'ordinaire, 7 la nuit — c'est ce que disent le journal et le compteur
+  for (const [modifiers, steps] of [[[], 14], [['night'], 7]]) {
     const { run, me, state } = floorWith(3, modifiers)
-    me.visionBoostSteps = 10
-    const step = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) => state.tiles[me.position.y + dy]?.[me.position.x + dx] === '.' && !engine.enemyAtPosition(run, me.position.x + dx, me.position.y + dy, me.mapId))
-    assert.ok(step, 'une case libre à côté du départ')
-    assert.equal(engine.attemptMove(run, 'p1', step[0], step[1]).ok, true)
-    assert.equal(me.visionBoostSteps, 10 - burnt, `${modifiers.join('+') || 'étage ordinaire'} : la torche perd ${burnt}`)
+    for (const enemy of state.enemies) enemy.alive = false
+    state.event = null
+    me.inventory.push({ id: 'torche_essai', kind: 'consumable', name: 'Torche runique', effect: 'vision_boost', quantity: 1, rarity: 'common', value: 30 })
+    assert.equal(engine.torchStepsLeft(run, 'p1'), 0)
+    assert.equal(engine.useConsumable(run, 'p1', 'torche_essai').ok, true)
+    assert.equal(engine.torchStepsLeft(run, 'p1'), steps, `${modifiers.join('+') || 'étage ordinaire'} : ${steps} pas de lumière`)
+    assert.match(me.eventLog[0], new RegExp(`Torche allumée : ${steps} pas de lumière`))
+    const [dx, dy] = pace(run, me, state)
+    let walked = 0
+    for (let guard = 0; guard < 40 && engine.torchStepsLeft(run, 'p1') > 0; guard += 1) {
+      const back = guard % 2 === 1
+      assert.equal(engine.attemptMove(run, 'p1', back ? -dx : dx, back ? -dy : dy).ok, true)
+      walked += 1
+      assert.equal(engine.torchStepsLeft(run, 'p1'), steps - walked)
+    }
+    assert.equal(walked, steps, `la torche s’éteint au bout de ${steps} pas`)
+    assert.equal(me.visionBoostSteps, 0)
   }
   // la torche ne passe jamais sous zéro
   const { run, me, state } = floorWith(3, ['night'])
+  for (const enemy of state.enemies) enemy.alive = false
   me.visionBoostSteps = 1
-  const step = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) => state.tiles[me.position.y + dy]?.[me.position.x + dx] === '.' && !engine.enemyAtPosition(run, me.position.x + dx, me.position.y + dy, me.mapId))
-  engine.attemptMove(run, 'p1', step[0], step[1])
+  const [dx, dy] = pace(run, me, state)
+  engine.attemptMove(run, 'p1', dx, dy)
   assert.equal(me.visionBoostSteps, 0)
+  assert.equal(engine.torchStepsLeft(run, 'p1'), 0)
 })
 
-test('nuit et brume épaisse : les monstres éloignés ne se voient plus ; une torche porte plus loin', () => {
+test('nuit et monstres furtifs : ce qui est loin ne se voit plus ; une torche porte plus loin', () => {
   const { engine } = game
   const rules = engine.FLOOR_RULES
-  assert.deepEqual([rules.nightSight, rules.nightTorchSight, rules.mistSight, rules.mistTorchSight], [1, 3, 2, 3])
+  assert.deepEqual([rules.nightSight, rules.nightTorchSight, rules.stalkerSight, rules.stalkerTorchSight], [1, 3, 1, 2])
   /** Ana au milieu d'un étage entièrement connu ; `seen(dx, dy)` : voit-elle un monstre posé là, par rapport à elle ? */
   const setup = (modifiers, torch = 0, players = 1) => {
     const { run, mapId, state, me } = floorWith(2, modifiers)
@@ -216,14 +236,20 @@ test('nuit et brume épaisse : les monstres éloignés ne se voient plus ; une t
   night.state.discovered = night.state.discovered.filter((cell) => cell !== '7,5')
   assert.equal(night.seen(1, 0), false)
 
-  // la brume épaisse : à deux cases ; à trois avec une torche
-  const mist = setup(['thick_mist'])
-  assert.equal(engine.monsterSightOf(mist.run, 'p1'), 2)
-  assert.deepEqual([mist.seen(2, 0), mist.seen(2, 2), mist.seen(-1, 2), mist.seen(3, 0), mist.seen(0, 3)], [true, true, true, false, false])
-  assert.equal(engine.monsterSightOf(setup(['thick_mist'], 4).run, 'p1'), 3)
-  // les deux ensemble : la plus courte des deux vues
-  assert.equal(engine.monsterSightOf(setup(['night', 'thick_mist']).run, 'p1'), 1)
-  assert.equal(engine.monsterSightOf(setup(['thick_mist', 'night'], 4).run, 'p1'), 3)
+  // un monstre furtif : à un pas, deux avec une torche — les autres monstres de l'étage se voient de loin
+  const stalk = setup(['stalkers'])
+  assert.equal(engine.monsterSightOf(stalk.run, 'p1'), null, 'la vue elle-même ne change pas')
+  assert.equal(stalk.seen(4, 0), true, 'un monstre ordinaire se voit de loin')
+  stalk.enemy.stealth = true
+  assert.deepEqual([stalk.seen(1, 0), stalk.seen(1, 1), stalk.seen(2, 0), stalk.seen(0, -2)], [true, true, false, false], 'furtif : à un pas')
+  const lit = setup(['stalkers'], 5)
+  lit.enemy.stealth = true
+  assert.deepEqual([lit.seen(2, 0), lit.seen(2, 2), lit.seen(3, 0)], [true, true, false], 'furtif, torche allumée : à deux cases')
+  // la nuit, un furtif reste à un pas même si la torche porte à trois pour les autres
+  const dark = setup(['night', 'stalkers'], 5)
+  assert.equal(dark.seen(3, 0), true)
+  dark.enemy.stealth = true
+  assert.deepEqual([dark.seen(2, 0), dark.seen(3, 0)], [true, false])
   // un autre modificateur ne change rien à la vue
   assert.equal(engine.monsterSightOf(setup(['enraged', 'cursed', 'trapped']).run, 'p1'), null)
 
@@ -268,7 +294,9 @@ test('les annonces d’étage et d’événement tiennent en une ligne du journa
   }
   // la nuit et la brume disent ce qu'elles cachent
   assert.match(engine.FLOOR_MODIFIERS.night.text, /monstres ne se voient qu’à un pas/)
-  assert.match(engine.FLOOR_MODIFIERS.thick_mist.text, /monstres ne se voient qu’à deux cases/)
+  assert.match(engine.FLOOR_MODIFIERS.night.text, /7 pas au lieu de 14/)
+  assert.match(engine.FLOOR_MODIFIERS.thick_mist.text, /zone claire/)
+  assert.match(engine.FLOOR_MODIFIERS.stalkers.text, /invisibles/)
 })
 
 test('monstres enragés : plus forts (pas les boss), et leur butin vaut plus', () => {

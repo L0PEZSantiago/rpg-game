@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
+import { calmFloor, campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -74,16 +74,24 @@ test('pièges : posés sur du sol libre, jamais sur un portail, un PNJ, un coffr
         }
         const flames = state.traps.filter((trap) => trap.type === 'flame')
         const gates = state.traps.filter((trap) => trap.type === 'gate')
-        assert.ok(flames.length <= 3 && gates.length <= 1, `${mapId} : ${flames.length} jets, ${gates.length} herses`)
+        assert.ok(flames.length <= (plain ? 3 : 6) && gates.length <= 1, `${mapId} : ${flames.length} jets, ${gates.length} herses`)
         for (const trap of state.traps) claim(trap, `le piège ${trap.type}`)
         for (const trap of gates) claim(trap.gate, 'le mur de la herse')
         if (flames.length) {
           if (plain) seen.flame += 1
           if (plain && flames.every((trap) => isCorridor(data, map, state.tiles, trap.x, trap.y))) seen.flameInCorridor += 1
           // une file : des cases voisines, alignées
-          const xs = new Set(flames.map((trap) => trap.x))
-          const ys = new Set(flames.map((trap) => trap.y))
-          assert.ok(xs.size === 1 || ys.size === 1, `${mapId} : les jets sont alignés`)
+          // (un sol piégé en a deux rangées : chacune est alignée)
+          const sets = new Map()
+          for (const trap of flames) {
+            const id = trap.id.replace(/_\d+$/, '')
+            sets.set(id, [...(sets.get(id) ?? []), trap])
+          }
+          for (const row of sets.values()) {
+            const xs = new Set(row.map((trap) => trap.x))
+            const ys = new Set(row.map((trap) => trap.y))
+            assert.ok(xs.size === 1 || ys.size === 1, `${mapId} : les jets sont alignés`)
+          }
           for (const trap of flames) assert.ok(['idle', 'warn', 'fire'].includes(trap.phase) && Number.isFinite(trap.offset))
         }
         if (gates.length && plain) seen.gate += 1
@@ -394,6 +402,9 @@ function boulderSetup(mapId) {
   const { data } = game
   const { run, state, me, map } = heroOn(mapId)
   clearEnemies(state)
+  // (le rocher seul : ni brume qui ronge, ni autre règle d'étage, ni chausse-trape ou flammes sur sa course)
+  calmFloor(state)
+  state.traps = state.traps.filter((entry) => entry.type !== 'spike' && entry.type !== 'flame')
   const trap = state.traps.find((entry) => entry.type === 'boulder')
   // on arrive sur la dalle par le côté opposé au rocher
   me.position = { x: trap.x + trap.dir.dx, y: trap.y + trap.dir.dy }
@@ -411,7 +422,17 @@ function boulderSetup(mapId) {
 function boulderMap() {
   const { data } = game
   const mapId = data.MAP_ORDER[1]
-  return { mapId, seed: seedWith(mapId, 'boulder') }
+  // une graine dont le rocher a de la place : sa course continue deux cases au moins après la dalle
+  for (let from = 1; from < 400; ) {
+    const seed = seedWith(mapId, 'boulder', from)
+    const roomy = seeded(seed, () => {
+      const { trap, path } = boulderSetup(mapId)
+      return path.length - 1 - path.findIndex((cell) => cell.x === trap.x && cell.y === trap.y) >= 2
+    })
+    if (roomy) return { mapId, seed }
+    from = seed + 1
+  }
+  throw new Error('aucun rocher avec de la place')
 }
 
 test('rocher : la dalle à trois ou quatre cases de la voûte d’où il tombe, dans un couloir quand la carte en a un', () => {

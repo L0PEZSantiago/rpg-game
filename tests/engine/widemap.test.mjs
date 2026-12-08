@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
+import { botsFor, calmFloor, campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -42,6 +42,8 @@ function soloOn(mapId) {
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
   if (mapId !== data.MAP_ORDER[0]) engine.navigateToMap(run, 'p1', mapId)
+  // (les règles d'étage — brume qui se referme, monstres furtifs… — changent le peuplement : elles ont leurs tests)
+  calmFloor(run.world.maps[mapId])
   return run
 }
 
@@ -441,6 +443,7 @@ test('un passage ne part jamais d’une zone fermée de la première partie, et 
       assert.ok(!reachableFrom(state.tiles, state.start).has(pocket[0]), 'la poche est fermée au départ')
 
       engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+      withoutCoop(state)
       assert.equal(state.width, VIEW * 2, `graine ${seed} : la carte est agrandie`)
       const gates = gatesOf(state)
       assert.ok(gates.length >= 1, `graine ${seed} : au moins un passage`)

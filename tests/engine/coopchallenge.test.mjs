@@ -47,6 +47,7 @@ function quiet(state) {
   for (const enemy of state.enemies) enemy.alive = false
   state.traps = []
   state.modifiers = []
+  delete state.storm
   state.event = null
   return state
 }
@@ -102,10 +103,13 @@ function bump(run, state, mapId, pid, coop) {
 const gateTile = (state, coop) => state.tiles[coop.gate.y][coop.gate.x]
 const at = (run, pid) => ({ ...run.players[pid].position })
 
-test('jamais en solo ni sur la première carte ; à plusieurs, environ six cartes sur dix, et les trois défis', () => {
+test('jamais en solo ; à plusieurs dès la première carte : huit cartes sur dix au début, six ensuite, et les trois défis', () => {
   const { engine, data } = game
   assert.deepEqual(Object.keys(engine.COOP_CHALLENGES), ['plate', 'levers', 'door'])
-  assert.equal(engine.COOP_RULES.fromMapIndex, 1, 'à partir de la deuxième carte')
+  assert.equal(engine.COOP_RULES.fromMapIndex, 0, 'dès la première carte')
+  assert.deepEqual([engine.COOP_RULES.chance, engine.COOP_RULES.earlyChance, engine.COOP_RULES.earlyMaps], [0.6, 0.8, 3])
+  let early = 0
+  let earlyWith = 0
   const kinds = new Map()
   let floors = 0
   let withOne = 0
@@ -119,10 +123,12 @@ test('jamais en solo ni sur la première carte ; à plusieurs, environ six carte
         assert.ok(!state.tiles.some((row) => row.includes(data.GATE_TILE)), `en solo, pas de herse (${mapId}, graine ${seed})`)
         assert.equal(engine.floorCoopOf(solo, mapId), null)
       }
-      // à deux : jamais sur la première carte
-      const first = groupOn(data.MAP_ORDER[0])
-      assert.equal(first.world.maps[data.MAP_ORDER[0]].coop ?? null, null, `première carte sans défi (graine ${seed})`)
-      for (const mapId of data.MAP_ORDER.slice(1, 4)) {
+      // à deux : dès la première carte, et plus souvent sur les trois premières
+      for (const mapId of data.MAP_ORDER.slice(0, 3)) {
+        early += 1
+        if (groupOn(mapId).world.maps[mapId].coop) earlyWith += 1
+      }
+      for (const mapId of data.MAP_ORDER.slice(4, 7)) {
         const run = groupOn(mapId)
         const coop = run.world.maps[mapId].coop
         floors += 1
@@ -139,6 +145,7 @@ test('jamais en solo ni sur la première carte ; à plusieurs, environ six carte
   }
   const share = withOne / floors
   assert.ok(share > 0.48 && share < 0.72, `six cartes sur dix ont un défi (${withOne}/${floors})`)
+  assert.ok(earlyWith / early > 0.68 && earlyWith / early < 0.9, `huit sur dix parmi les trois premières (${earlyWith}/${early})`)
   for (const kind of ['plate', 'levers', 'door']) {
     assert.ok((kinds.get(kind) ?? 0) >= floors * 0.1, `le défi « ${kind} » sort régulièrement (${kinds.get(kind) ?? 0}/${floors})`)
   }
@@ -633,7 +640,7 @@ test('une campagne solo qui devient une campagne à plusieurs : ses cartes en co
   for (let seed = 1; seed <= 40; seed += 1) {
     seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
-      const [first, second, third] = data.MAP_ORDER
+      const [, second, third] = data.MAP_ORDER
       engine.navigateToMap(run, 'p1', second)
       engine.navigateToMap(run, 'p1', third)
       // la deuxième carte est finie : elle n'a plus besoin d'un défi
@@ -641,8 +648,7 @@ test('une campagne solo qui devient une campagne à plusieurs : ses cartes en co
       for (const state of Object.values(run.world.maps)) assert.ok(!state.coop)
       const before = saved(run.world.maps[third])
       engine.addPlayer(run, { name: 'Bo', classId: 'mage', join: 'p1' })
-      assert.equal(run.world.maps[first].coop ?? null, null, 'jamais sur la première carte')
-      assert.equal(run.world.maps[second].coop ?? null, null, 'ni sur une carte dont le boss est tombé')
+      assert.equal(run.world.maps[second].coop ?? null, null, 'pas sur une carte dont le boss est tombé')
       const state = run.world.maps[third]
       total += 1
       if (!state.coop) return
@@ -658,7 +664,7 @@ test('une campagne solo qui devient une campagne à plusieurs : ses cartes en co
       assert.deepEqual(campaignProblems(engine, run), [])
     })
   }
-  assert.ok(got >= total * 0.4 && got <= total * 0.8, `environ six fois sur dix (${got}/${total})`)
+  assert.ok(got >= total * 0.6 && got <= total * 0.95, `environ huit fois sur dix sur une carte du début (${got}/${total})`)
 })
 
 test('la réserve ne touche jamais un mur qu’un levier ouvrira : ni raccourci vers le coffre, ni cache enfermée', () => {
@@ -696,25 +702,23 @@ test('la réserve ne touche jamais un mur qu’un levier ouvrira : ni raccourci 
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
       engine.navigateToMap(run, 'p1', mapId)
       const state = run.world.maps[mapId]
-      if (allOpenable) {
-        const walls = []
-        for (let y = 1; y < state.tiles.length - 1; y += 1) {
-          for (let x = 1; x < state.tiles[y].length - 1; x += 1) if (state.tiles[y][x] === '#') walls.push({ x, y })
-        }
-        state.cacheLevers = [{ id: 'levier_essai', x: state.start.x, y: state.start.y, opensWalls: walls, cache: walls[0] }]
-        state.levers.levier_essai = false
-      } else {
-        state.cacheLevers = []
+      const walls = []
+      for (let y = 1; y < state.tiles.length - 1; y += 1) {
+        for (let x = 1; x < state.tiles[y].length - 1; x += 1) if (state.tiles[y][x] === '#') walls.push({ x, y })
       }
+      state.cacheLevers = allOpenable ? [{ id: 'levier_essai', x: state.start.x, y: state.start.y, opensWalls: walls, cache: walls[0] }] : []
+      if (allOpenable) state.levers.levier_essai = false
       engine.addPlayer(run, { name: 'Bo', classId: 'mage', join: 'p1' })
-      return run.world.maps[mapId].coop
+      const coop = run.world.maps[mapId].coop
+      // la réserve touche-t-elle l'un de ces murs (un mur ajouté pour elle ne compte pas) ?
+      const touches = Boolean(coop) && [coop.vault, coop.gate, ...coop.walls].some((cell) => walls.some((wall) => Math.abs(wall.x - cell.x) + Math.abs(wall.y - cell.y) <= 1))
+      return { coop, touches }
     })
-    const usual = withWalls(false)
-    if (usual && usual.vault.x < VIEW) plain += 1
+    if (withWalls(false).touches) plain += 1
     const guarded = withWalls(true)
-    if (guarded) assert.ok(guarded.vault.x >= VIEW && guarded.gate.x >= VIEW, `graine ${seed} : pas de réserve contre un mur ouvrable (${key(guarded.vault)})`)
+    assert.equal(guarded.touches, false, `graine ${seed} : pas de réserve contre un mur ouvrable (${guarded.coop ? key(guarded.coop.vault) : 'aucune'})`)
   }
-  assert.ok(plain >= 5, `sans cela, la première partie reçoit bien des réserves (${plain}/40)`)
+  assert.ok(plain >= 5, `sans cela, les réserves se collent bien aux murs de la première partie (${plain}/40)`)
 })
 
 test('deux joueurs automatiques vivent sur des cartes à défis sans rien casser', async () => {

@@ -74,7 +74,20 @@ const BIOMES = {
   },
 }
 
+// la Salle des Enfers : basalte noir, braises, lave
+BIOMES.hell = {
+  floor: ['#2a1614', '#3a1d18', '#4a251d', '#5c2f23'],
+  face: ['#1c0d0c', '#3a1512', '#5a1f18'],
+  rim: '#b0452a',
+  top: ['#140909', '#1f0e0d'],
+  deep: '#080404',
+  accent: '#e0561f',
+  water: ['#5a1606', '#b0380a', '#ffb347'],
+  ambient: [64, 30, 30],
+}
+
 const RULES = [
+  [/hell|enfer/, 'hell'],
   [/ember|ashen|foundry|colosseum|nether|cache/, 'ember'],
   [/catacomb|crypt|sanctum|archive|library|tutorial/, 'crypt'],
   [/obsidian|onyx|shadow|void|spire/, 'obsidian'],

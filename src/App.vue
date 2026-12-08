@@ -110,7 +110,8 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, monsterSightOf, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { checkAdmin, runTestTool, testTools } from './game/debugTools'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -821,7 +822,7 @@ const interactionFocusKey = ref(/** @type {string | null} */ (null))
 
 function interactionRank(choice) {
   if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
-  return { corpse: 0, bag: 1, chest: 1, resource: 2, lever: 3, ally: 5 }[choice.kind] ?? 3
+  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, ally: 5 }[choice.kind] ?? 3
 }
 
 const interactionChoices = computed(() => {
@@ -943,6 +944,11 @@ function npcStatus(npc) {
     if (riddle && !riddle.locked) return 'todo'
     return mine.met ? 'done' : 'todo'
   }
+  if (npc.role === 'hell_keeper') {
+    // le Passeur des Enfers : tant que son énigme attend une réponse
+    const riddle = heroRiddle(npc)
+    return riddle && !riddle.locked ? 'todo' : 'done'
+  }
   if (npc.role === 'quest') {
     const quests = availableQuestsForNpc(run.value, heroId.value, npc.id)
     if (!quests.length) return mine.met ? 'done' : 'todo'
@@ -1005,6 +1011,9 @@ function describeInteraction(choice) {
   if (choice.kind === 'ally') {
     return { type: 'ally', name: choice.entity.name, label: `Donner à ${choice.entity.name}` }
   }
+  if (choice.kind === 'snared') {
+    return { type: 'snared', name: choice.entity.name, label: `Libérer ${choice.entity.name} du piège` }
+  }
   if (choice.kind === 'corpse') {
     const spell = hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40
     return { type: 'corpse', name: choice.entity.name, label: `Relever ${choice.entity.name} (${spell ? 'sort, 40 mana' : 'pierre de résurrection'})` }
@@ -1036,6 +1045,62 @@ function cycleInteractionFocus() {
 const leverOpenedWalls = reactive(new Set())
 const leverJustActivated = reactive(new Set())
 const leverJustReset = reactive(new Set())
+
+/*
+ * Outils de test (voir game/debugTools.js) : une fenêtre du menu, derrière un identifiant et un mot de
+ * passe, avec un bouton par fonctionnalité. Une fois ouverte, elle le reste jusqu'à la fermeture de l'onglet.
+ */
+const ADMIN_KEY = 'rpg.outils-de-test'
+const adminOpen = ref(false)
+const adminUnlocked = ref(typeof sessionStorage !== 'undefined' && sessionStorage.getItem(ADMIN_KEY) === '1')
+const adminLogin = reactive({ id: '', password: '', error: '' })
+const adminFamilies = computed(() => testTools(gameEngine))
+
+function openAdminTools() {
+  closeSystemMenu()
+  adminLogin.error = ''
+  adminOpen.value = true
+}
+
+function submitAdminLogin() {
+  if (!checkAdmin(adminLogin.id, adminLogin.password)) {
+    adminLogin.error = 'Identifiant ou mot de passe incorrect.'
+    adminLogin.password = ''
+    return
+  }
+  adminUnlocked.value = true
+  adminLogin.password = ''
+  adminLogin.error = ''
+  try {
+    sessionStorage.setItem(ADMIN_KEY, '1')
+  } catch {
+    // pas de stockage : il faudra se réidentifier
+  }
+}
+
+function lockAdminTools() {
+  adminUnlocked.value = false
+  try {
+    sessionStorage.removeItem(ADMIN_KEY)
+  } catch {
+    // rien à effacer
+  }
+}
+
+function useTestTool(tool) {
+  if (!run.value || !adminUnlocked.value) return
+  if (coop.role === 'guest') {
+    setInfo('À plusieurs, c’est l’hôte qui lance les outils de test.')
+    return
+  }
+  const result = runTestTool({ engine: gameEngine, run: run.value, pid: heroId.value }, tool.id)
+  setInfo(result.message)
+  if (!result.ok) return
+  adminOpen.value = false
+  npcOpen.value = false
+  syncMapPlayerToRun()
+  persistRun()
+}
 const playerSpeechBubble = ref('')
 let speechBubbleTimer = null
 const puzzleHintShownMaps = reactive(new Set())
@@ -1068,6 +1133,15 @@ async function triggerInteraction(choice) {
     tradeWithId.value = choice.entity.id
   } else if (choice.kind === 'bag') {
     lootBagId.value = choice.entity.id
+  } else if (choice.kind === 'snared') {
+    const result = await act('freeAlly', choice.entity.id)
+    if (result?.ok) {
+      playSfx('grind')
+      setInfo(`${choice.entity.name} est libre !`)
+    } else if (result?.reason) {
+      setInfo(result.reason)
+    }
+    persistRun()
   } else if (choice.kind === 'corpse') {
     const result = await act('resurrectAlly', choice.entity.id)
     if (result?.ok) {
@@ -1123,7 +1197,7 @@ async function triggerInteraction(choice) {
           leverOpenedWalls.add(key)
           window.setTimeout(() => leverOpenedWalls.delete(key), 1800)
         }
-        setInfo(result.buried ? 'Quelque part, une dalle se soulève : un coffre enfoui !' : result.cache ? 'Quelque part, un pan de mur glisse : une cache secrète !' : 'Un passage secret s\'ouvre dans un grondement de pierre !')
+        setInfo(result.buried ? `Un coffre enfoui remonte ${result.where} : suis la colonne de lumière !` : result.cache ? `Une cache s’ouvre ${result.where} : suis la colonne de lumière !` : 'Un passage secret s\'ouvre dans un grondement de pierre !')
         if (result.cache) playSfx('grind')
       }
     } else {
@@ -2873,7 +2947,10 @@ const combatSpriteScale = computed(() => {
   const enemySource = combatSpriteMeta.enemy.src || combatEnemyVisual.value?.asset || ''
   const enemyMaxScale = enemySource.includes('/sprites/spider/') ? 1.42 : 1
   const enemyMinScale = enemySource.includes('/sprites/spider/') ? 0.92 : 0.58
-  const enemyScale = Math.max(enemyMinScale, Math.min(enemyMaxScale, enemyAutoScale))
+  // Cerbère est un géant : presque deux fois la taille du héros
+  const enemyScale = enemySource.includes('/sprites/cerberus/')
+    ? Math.max(1.3, Math.min(2.3, enemyAutoScale * 1.8))
+    : Math.max(enemyMinScale, Math.min(enemyMaxScale, enemyAutoScale))
   return {
     player: playerScale,
     enemy: enemyScale,
@@ -2971,6 +3048,9 @@ function spriteFrameCountForSource(source, fallback = 4) {
   }
   if (source.includes('/sprites/spider/spider-death.png')) {
     return 4
+  }
+  if (source.includes('/sprites/cerberus/cerberus-idle.png')) {
+    return 6
   }
   return fallback
 }
@@ -4207,27 +4287,38 @@ function torchRadiusOf(player, modifiers) {
   if (run.value?.metadata?.difficulty === 'hardcore') return boosted ? 2.9 : 1.9
   let radius = boosted ? 4.1 : 3.1
   if (!boosted && modifiers.includes('night')) radius = 2.1
-  if (modifiers.includes('thick_mist')) radius -= 1
   return Math.max(1.9, radius)
 }
 
 /**
- * Ce que la nuit et la brume épaisse changent au dessin de la carte que voit `pid` : `night` (tout
- * est noir hors de la torche), `haze` (un voile gris hors de la zone claire), `sight` (jusqu'où il
- * distingue les monstres, null sur un étage ordinaire), et le rayon de sa torche.
+ * Ce que la nuit et la brume changent au dessin de la carte que voit `pid` : `night` (tout est noir
+ * hors de la torche), `storm` (la zone claire de la brume qui se referme : { cx, cy, radius }, ou null
+ * quand il n'y en a pas ou que le boss est tombé), et le rayon de sa torche.
  */
 function caveSkyOf(pid, mapId) {
   const modifiers = floorModifiersOf(run.value, mapId).map((entry) => entry.id)
+  const storm = floorStormOf(run.value, mapId)
   return {
     night: modifiers.includes('night'),
-    haze: modifiers.includes('thick_mist'),
-    sight: monsterSightOf(run.value, pid),
+    storm: storm?.active ? { cx: storm.cx, cy: storm.cy, radius: storm.radius } : null,
     lightRadius: torchRadiusOf(run.value.players[pid], modifiers),
   }
 }
 
-const caveSky = computed(() => (run.value && hero.value ? caveSkyOf(heroId.value, hero.value.mapId) : { night: false, haze: false, sight: null, lightRadius: 3.1 }))
+const caveSky = computed(() => (run.value && hero.value ? caveSkyOf(heroId.value, hero.value.mapId) : { night: false, storm: null, lightRadius: 3.1 }))
 const caveLightRadius = computed(() => caveSky.value.lightRadius)
+
+// le héros passe dans la brume : on le lui dit tout de suite (elle ronge à chaque pas)
+const heroInMist = computed(() => {
+  const storm = caveSky.value.storm
+  const at = hero.value?.position
+  return Boolean(storm && at && hero.value.phase !== 'hub' && Math.hypot(at.x - storm.cx, at.y - storm.cy) > storm.radius)
+})
+watch(heroInMist, (inside, before) => {
+  if (!inside || before || heroCombat.value) return
+  setInfo('Tu es dans la brume : elle te ronge à chaque pas. Regagne la zone claire, vers le boss.')
+  playSfx('deny')
+})
 
 const mapEnemyTokens = computed(() => {
   const state = activeMapState.value
@@ -4247,7 +4338,7 @@ const mapEnemyTokens = computed(() => {
       templateId: e.templateId,
       asset: ENEMY_TEMPLATES[e.templateId]?.asset ?? '',
       // ce qu'on lit au-dessus de sa tête : un élite, un dormeur, le geôlier qui porte la clé
-      mark: e.elite ? 'elite' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : null,
+      mark: e.elite ? 'elite' : e.stealth ? 'stealth' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : null,
       ...mapEnemyVisuals[e.id],
     }))
 })
@@ -4261,6 +4352,7 @@ const caveEnemies = computed(() =>
     y: token.visualY,
     walking: token.walking,
     mark: token.mark,
+    scale: ENEMY_TEMPLATES[token.templateId]?.giant ? 2.2 : 1,
   })),
 )
 
@@ -4302,6 +4394,12 @@ function announceTrap(trap) {
   if (trap.type === 'gate') {
     setInfo('Herse ! Un mur de pierre s’abat derrière toi : il faut avancer.')
     showSpeechBubble('Piégé !')
+    playSfx('slam')
+    return
+  }
+  if (trap.type === 'snare') {
+    setInfo('Piège à mâchoires ! Tu ne peux plus bouger : un allié doit venir te libérer.')
+    showSpeechBubble('À l’aide\u202f!')
     playSfx('slam')
     return
   }
@@ -4535,7 +4633,7 @@ function buildMapCellSprite(cell) {
     return {
       src: MAP_PORTAL_SPRITES.secret,
       frames: 8,
-      className: 'entity-portal secret',
+      className: cell.portalHell ? 'entity-portal hell' : 'entity-portal secret',
     }
   }
   if (cell.hasBackPortal) {
@@ -4603,6 +4701,8 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
       // un indice de la chasse au trésor, pas encore ramassé
       const clue = discovered && mapState.event?.kind === 'treasure' ? (mapState.event.clues.find((entry) => !entry.found && entry.x === x && entry.y === y) ?? null) : null
       const trap = discovered ? mapState.traps?.find((entry) => !entry.triggered && entry.x === x && entry.y === y) : null
+      const snareTrap = discovered ? mapState.traps?.find((entry) => entry.type === 'snare' && entry.triggered && entry.x === x && entry.y === y) : null
+      const snare = !snareTrap ? null : snareTrap.holding ? 'closed' : 'spent'
       // la case où tombe le mur d'une herse : 'armed' (pas encore tombé), 'closed', 'opening' (il tremble), 'spent'
       const gateTrap = discovered ? mapState.traps?.find((entry) => entry.type === 'gate' && entry.gate?.x === x && entry.gate?.y === y) : null
       // la herse d'une réserve (défi à plusieurs) : baissée ('closed') ou levée ('spent')
@@ -4663,12 +4763,17 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         trap,
         // jet de flammes : 'idle', 'warn' (il rougeoie) ou 'fire' ; dalle de herse ; mur de herse
         flame: trap?.type === 'flame' ? (trap.phase ?? 'idle') : null,
-        plate: trap?.type === 'gate' || trap?.type === 'boulder',
+        plate: trap?.type === 'gate' || trap?.type === 'boulder' || trap?.type === 'snare',
+        // un piège à mâchoires déjà refermé : 'closed' (il tient quelqu'un) ou 'spent' (ouvert, inoffensif)
+        snare,
+        // un coffre de récompense qu'une colonne de lumière signale (même là où l'on ne voit pas encore)
+        beacon: mapState.chests.some((entry) => !entry.opened && entry.beacon && entry.x === x && entry.y === y),
         coopPlate,
         gate,
         blocked: rawTile === GATE_TILE,
         isExit,
         hasPortal,
+        portalHell: Boolean(hasPortal && mapState.secretPortal.hell),
         hasBackPortal,
         hasCampPortal,
         chestFxFrame,
@@ -5897,6 +6002,7 @@ async function usePortalHere() {
       portalType: result.portalType,
       targetMapId: result.targetMapId ?? null,
       currentMapId: hero.value.mapId,
+      hell: Boolean(result.hell),
     }
     persistRun()
     return
@@ -7023,6 +7129,12 @@ const npcServicesView = computed(() => {
   const npc = currentNpc.value
   const player = hero.value
   if (!npc || !player) return []
+  if (npc.role === 'hell_keeper') {
+    // une énigme, une seule tentative pour tout le groupe ; la bonne réponse ouvre le portail des Enfers
+    const riddle = heroRiddle(npc)
+    if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter son énigme', icon: GLYPHS.scroll, note: 'Une seule tentative, pour tout le groupe' }]
+    return [{ id: 'keeper_done', label: riddle?.solved ? 'Le portail des Enfers est ouvert' : 'Il ne te connaît plus', icon: GLYPHS.lock, disabled: true }]
+  }
   if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
     const riddle = heroRiddle(npc)
     if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter l’énigme', icon: GLYPHS.scroll }]
@@ -8225,7 +8337,7 @@ onBeforeUnmount(() => {
         :next-xp="hero.nextXp"
         :gold="hero.gold"
         :low="!hero.dead && hero.hp <= stats.maxHp * 0.3"
-        :torch-steps="hero.visionBoostSteps ?? 0"
+        :torch-steps="torchStepsLeft(run, heroId)"
         :portrait="playerPortrait"
         :sprite-style="animatedSpriteStripStyle"
       >
@@ -8263,7 +8375,7 @@ onBeforeUnmount(() => {
             <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
               Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
             </span>
-            <div v-if="floorModifiersView.length || floorEventView || floorCoopView" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
               <button
                 v-for="modifier in floorModifiersView"
                 :key="modifier.id"
@@ -8275,8 +8387,10 @@ onBeforeUnmount(() => {
                 data-sfx="tick"
                 @click="explainFloorModifier(modifier)"
               >
-                {{ modifier.name }}
+                {{ modifier.name }}<small v-if="modifier.id === 'thick_mist' && caveSky.storm">zone {{ caveSky.storm.radius }}</small>
               </button>
+              <!-- le héros est pris dans un piège à mâchoires -->
+              <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège : un allié doit te libérer</span>
               <!-- l'événement facultatif de l'étage, et où l'on en est -->
               <button
                 v-if="floorEventView"
@@ -8325,8 +8439,7 @@ onBeforeUnmount(() => {
             :mist="caveMist"
             :light-radius="caveLightRadius"
             :night="caveSky.night"
-            :haze="caveSky.haze"
-            :sight="caveSky.sight"
+            :storm="caveSky.storm"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
             :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
             :speech="playerSpeechBubble"
@@ -8694,6 +8807,7 @@ onBeforeUnmount(() => {
           </section>
         </div>
         <template #actions>
+          <RpgButton variant="wood" size="sm" icon="/assets/Icons/ui/key.png" @click="openAdminTools">Outils de test</RpgButton>
           <template v-if="coop.role !== 'guest'">
             <RpgButton v-if="!abandonArmed" variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="abandonArmed = true">Abandonner</RpgButton>
             <RpgButton v-else variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
@@ -8702,6 +8816,51 @@ onBeforeUnmount(() => {
             {{ coop.role === 'guest' ? 'Quitter la partie' : 'Écran-titre' }}
           </RpgButton>
           <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="closeSystemMenu">Reprendre</RpgButton>
+        </template>
+      </RpgModal>
+
+      <!-- Outils de test : réservés (identifiant et mot de passe), un bouton par fonctionnalité -->
+      <RpgModal :open="adminOpen" title="Outils de test" width="760px" @close="adminOpen = false">
+        <form v-if="!adminUnlocked" class="admin-login" @submit.prevent="submitAdminLogin">
+          <p class="admin-note">Ce menu est réservé. Identifie-toi pour l’ouvrir.</p>
+          <label class="admin-field">
+            <span>Identifiant</span>
+            <input v-model="adminLogin.id" class="rpg-input" type="text" name="identifiant" autocomplete="username" autocapitalize="none" spellcheck="false" />
+          </label>
+          <label class="admin-field">
+            <span>Mot de passe</span>
+            <input v-model="adminLogin.password" class="rpg-input" type="password" name="mot-de-passe" autocomplete="current-password" />
+          </label>
+          <p v-if="adminLogin.error" class="admin-error" role="alert">{{ adminLogin.error }}</p>
+          <button type="submit" hidden></button>
+          <RpgButton variant="gold" icon="/assets/Icons/ui/key.png" @click="submitAdminLogin">Entrer</RpgButton>
+        </form>
+        <div v-else class="admin-tools">
+          <p v-if="coop.role === 'guest'" class="admin-note">À plusieurs, c’est l’hôte qui lance les outils : ils sont grisés chez toi.</p>
+          <p v-else class="admin-note">Chaque bouton met la fonctionnalité sous tes yeux tout de suite. Un étage refait remplace celui où tu es.</p>
+          <section v-for="family in adminFamilies" :key="family.title" class="admin-family">
+            <h3>{{ family.title }}</h3>
+            <p v-if="family.note" class="admin-note">{{ family.note }}</p>
+            <div class="admin-list">
+              <button
+                v-for="tool in family.tools"
+                :key="tool.id"
+                type="button"
+                class="admin-tool"
+                v-tip="tool.hint"
+                :disabled="coop.role === 'guest' || (tool.group && !groupCampaign)"
+                :data-tool="tool.id"
+                data-sfx="tick"
+                @click="useTestTool(tool)"
+              >
+                {{ tool.label }}
+              </button>
+            </div>
+          </section>
+        </div>
+        <template v-if="adminUnlocked" #actions>
+          <RpgButton variant="slate" size="sm" @click="lockAdminTools">Verrouiller</RpgButton>
+          <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="adminOpen = false">Fermer</RpgButton>
         </template>
       </RpgModal>
 
@@ -9016,8 +9175,8 @@ onBeforeUnmount(() => {
       <div v-if="exitChoiceModal" class="overlay-meta" @click="exitChoiceModal = null">
         <article class="meta-modal rpg-win exit-choice-modal" @click.stop>
           <WinFrame
-            :title="exitChoiceModal.group ? 'Partir avec le groupe' : exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
-            :sub="exitChoiceModal.group ? 'Où emmènes-tu le groupe ? Ceux qui acceptent te suivent.' : exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
+            :title="exitChoiceModal.group ? 'Partir avec le groupe' : exitChoiceModal.hell ? 'Portail des Enfers' : exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
+            :sub="exitChoiceModal.group ? 'Où emmènes-tu le groupe ? Ceux qui acceptent te suivent.' : exitChoiceModal.hell ? 'Ça sent le soufre. Trois gueules gardent ce qu’il y a dessous. Que fais-tu ?' : exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
             :icon="GLYPHS.star"
             @close="exitChoiceModal = null"
           >
@@ -9048,7 +9207,7 @@ onBeforeUnmount(() => {
               <button type="button" class="rpg-choice" @click="chooseExitNextLevel">
                 <img src="/assets/Icons/sword.png" alt="" />
                 <strong>{{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}</strong>
-                <small v-if="exitChoiceModal.portalType === 'secret'">Plonger dans la zone secrète maintenant</small>
+                <small v-if="exitChoiceModal.portalType === 'secret'">{{ exitChoiceModal.hell ? 'Descendre affronter Cerbère maintenant' : 'Plonger dans la zone secrète maintenant' }}</small>
                 <small v-else-if="hubNextLevel">Partir vers {{ hubNextLevel.name }}</small>
               </button>
               <button

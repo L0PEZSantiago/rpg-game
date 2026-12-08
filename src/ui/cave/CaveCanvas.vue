@@ -35,10 +35,8 @@ const props = defineProps({
   lightRadius: { type: Number, default: 2.8 },
   /** Étage de nuit : tout est noir hors de la torche. */
   night: { type: Boolean, default: false },
-  /** Brume épaisse : un voile gris hors de la zone claire autour du héros. */
-  haze: { type: Boolean, default: false },
-  /** Jusqu'où le héros distingue les monstres, en cases (null : partout) : c'est la zone que la brume laisse claire. */
-  sight: { type: Number, default: null },
+  /** La zone claire de la brume qui se referme : { cx, cy, radius } en cases de la carte, ou null. */
+  storm: { type: Object, default: null },
   torchLit: { type: Boolean, default: false },
   /** Met le rendu en pause (combat, fenêtre plein écran). */
   paused: { type: Boolean, default: false },
@@ -135,8 +133,8 @@ function loop(now) {
       mist: viewMist.value,
       lightRadius: props.lightRadius,
       night: props.night,
-      haze: props.haze,
-      sight: props.sight,
+      // (ramenée aux colonnes de la partie affichée)
+      storm: props.storm ? { cx: props.storm.cx - (origin.value ?? 0), cy: props.storm.cy, radius: props.storm.radius } : null,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),
     },

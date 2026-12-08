@@ -161,3 +161,24 @@ test('en combat, les compétences posent bien les effets que l’écran sait des
     assert.ok(seen.has(kind), `l’état « ${kind} » a été posé par une compétence de classe (vus : ${[...seen].join(', ')})`)
   }
 })
+
+test('Cerbère : chacune de ses attaques a son animation et son bruitage', async () => {
+  const fx = await game.load('/src/ui/fx/skillFx.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+  const { BOSS_PATTERNS } = await game.load('/src/game/data/bossPatterns.js')
+  const skills = [...game.data.ENEMY_TEMPLATES.boss_cerberus.skills, ...BOSS_PATTERNS.boss_cerberus.extraSkills]
+  assert.ok(skills.length >= 6)
+  for (const skill of skills) {
+    const spec = fx.BOSS_FX[skill.id]
+    assert.ok(spec, `${skill.id} a son animation`)
+    assert.equal(fx.fxForSkill(skill), spec, `${skill.id} : c’est elle qui est jouée`)
+    assert.ok(fx.FX_NAMES.includes(spec.fx), `${skill.id} : l’animation « ${spec.fx} » existe`)
+    assert.ok(sfx.SFX_NAMES.includes(spec.sound), `${skill.id} : le bruitage « ${spec.sound} » existe`)
+  }
+  // ses attaques propres ont des animations que personne d'autre n'utilise
+  for (const name of ['tripleBite', 'hellBreath', 'hellInferno', 'hellHowl']) {
+    assert.ok(fx.FX_NAMES.includes(name), `${name} existe`)
+    assert.ok(!Object.values(fx.SKILL_FX).some((spec) => spec.fx === name), `${name} n’est qu’à Cerbère`)
+  }
+  for (const id of Object.keys(fx.BOSS_FX)) assert.ok(skills.some((skill) => skill.id === id), `${id} est encore une attaque de Cerbère`)
+})

@@ -302,8 +302,16 @@ test('à plusieurs : un étage assemblé reçoit ses parties, assemblées elles 
         // les passages percés dans les murs communs mis à part, chaque partie ajoutée est un tracé connu
         for (const part of [1, 2]) {
           const rows = tiles.map((row) => `#${row.slice(part * W + 1, part * W + W - 1)}#`)
-          const isRooms = isAssembledPlan(tiles, part)
-          const isDrawn = layouts.has(rows.join('|'))
+          // (un passage se prolonge parfois d'une case ou deux dans la partie, jusqu'au premier sol : sur
+          // une ligne de passage, un mur du tracé peut être devenu du sol)
+          const pierced = tiles.map((row) => row[part * W] === '.' || row[part * W + W - 1] === '.')
+          const matches = (plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === rows[y][x] || (pierced[y] && tile === '#' && rows[y][x] === '.')))
+          const isRooms = isAssembledPlan(tiles, part) || [0, 1, 2, 3].every((quarter) => {
+            const room = roomAt(tiles, quarter, part)
+            const known = game.data.ROOMS.flatMap((entry) => flips(entry.tiles))
+            return known.some((plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === room[y][x] || (pierced[ORIGINS[quarter].y + y] && tile === '#' && room[y][x] === '.'))))
+          })
+          const isDrawn = layouts.has(rows.join('|')) || [...layouts].some(matches)
           assert.ok(isRooms || isDrawn, `${label} : la partie ${part + 1} est un tracé dessiné ou un assemblage de salles`)
           if (!state.assembled) {
             assert.ok(isDrawn, `${label} : un étage qui suit son plan reçoit des parties dessinées`)

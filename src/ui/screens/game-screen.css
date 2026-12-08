@@ -100,6 +100,19 @@
   color: #ff9d8a;
 }
 
+.gs .gs-mod.rpg-chip > small {
+  color: var(--text);
+  font: 600 0.84rem/1.2 var(--font-ui);
+}
+
+.gs .gs-mod.rpg-chip > small::before {
+  content: ' · ';
+}
+
+.gs .gs-mod.gs-mod--snared.rpg-chip {
+  cursor: default;
+}
+
 /* l'événement facultatif : son nom en or, sa progression à la suite */
 .gs .gs-mod.gs-mod--event.rpg-chip {
   display: inline-flex;
@@ -1537,4 +1550,78 @@
 .gs-trade__mat:focus-visible {
   outline: 2px solid var(--gold-hi);
   outline-offset: 2px;
+}
+
+/* ── Outils de test (menu réservé) ── */
+.admin-login,
+.admin-tools {
+  display: grid;
+  gap: calc(var(--px-ui, 2px) * 5);
+}
+
+.admin-login {
+  max-width: 26rem;
+  margin: 0 auto;
+}
+
+.admin-field {
+  display: grid;
+  gap: calc(var(--px-ui, 2px) * 2);
+  font: 600 0.95rem/1.3 var(--font-ui, inherit);
+}
+
+.admin-field .rpg-input {
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.admin-note {
+  margin: 0;
+  color: var(--text-dim, #cbbd9c);
+  font: 500 0.9rem/1.4 var(--font-ui, inherit);
+}
+
+.admin-error {
+  margin: 0;
+  color: #ff9d8a;
+  font: 700 0.9rem/1.3 var(--font-ui, inherit);
+}
+
+.admin-family {
+  display: grid;
+  gap: calc(var(--px-ui, 2px) * 3);
+}
+
+.admin-family h3 {
+  margin: 0;
+  color: #ffd75a;
+  font: 700 1.05rem/1.2 var(--font-title, var(--font-ui, inherit));
+}
+
+.admin-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui, 2px) * 3);
+}
+
+.admin-tool {
+  min-height: 2.5rem;
+  padding: 0.4rem 0.8rem;
+  border: 2px solid #6b5231;
+  border-radius: 4px;
+  background: #2f2318;
+  color: #f1e3c4;
+  font: 600 0.92rem/1.2 var(--font-ui, inherit);
+  cursor: pointer;
+}
+
+.admin-tool:hover:not(:disabled),
+.admin-tool:focus-visible {
+  border-color: #ffd75a;
+  background: #3d2e1f;
+}
+
+.admin-tool:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }

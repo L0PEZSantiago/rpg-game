@@ -84,6 +84,8 @@ export function plainFloors(run) {
  * du sol, le coffre du groupe et les leviers disparaissent.
  */
 export function withoutCoop(state) {
+  // (les pièges à mâchoires n'existent qu'à plusieurs : ils partent avec le reste)
+  if (state?.traps) state.traps = state.traps.filter((trap) => trap.type !== 'snare')
   const coop = state?.coop
   if (!coop) return state
   for (const cell of [coop.gate, ...(coop.walls ?? [])]) {
@@ -96,10 +98,18 @@ export function withoutCoop(state) {
   return state
 }
 
+/** Un étage sans règle spéciale : ni modificateur, ni brume qui se referme, ni monstre furtif (ce qui est posé reste posé). */
+export function calmFloor(state) {
+  state.modifiers = []
+  delete state.storm
+  for (const enemy of state.enemies ?? []) delete enemy.stealth
+  return state
+}
+
 /** Un étage ramené aux règles de base : ni modificateur, ni événement (élite retiré, dormeurs réveillés), ni défi à plusieurs. */
 export function plainFloor(state) {
   withoutCoop(state)
-  state.modifiers = []
+  calmFloor(state)
   state.event = null
   state.enemies = (state.enemies ?? []).filter((enemy) => !enemy.elite && !enemy.wave)
   for (const enemy of state.enemies) {

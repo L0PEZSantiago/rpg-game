@@ -1140,6 +1140,81 @@ const FX = {
       }
     },
   },
+  /** Cerbère — triple morsure : trois claquements de mâchoires, l'un après l'autre, et le sang. */
+  tripleBite: {
+    ms: 950,
+    draw(ctx, k, g, s) {
+      for (const box of g.to) {
+        const spots = [at(box, 0.3, 0.34), at(box, 0.68, 0.5), at(box, 0.46, 0.72)]
+        spots.forEach((p, i) => {
+          const a = 0.04 + i * 0.25
+          const t = span(k, a, a + 0.24)
+          if (t > 0 && t < 1) {
+            // deux rangées de crocs qui se referment
+            const gap = (1 - Math.min(1, t * 2.2)) * g.L * 0.16
+            const fade = 1 - span(t, 0.65, 1)
+            for (let j = -2; j <= 2; j += 1) {
+              cell(ctx, g, p.x + j * g.u * 3, p.y - gap - g.u, BONEWHITE[0], 2, fade)
+              cell(ctx, g, p.x + j * g.u * 3, p.y - gap - g.u * 3, BONEWHITE[1], 2, fade)
+              cell(ctx, g, p.x + j * g.u * 3 + g.u, p.y + gap + g.u, BONEWHITE[0], 2, fade)
+              cell(ctx, g, p.x + j * g.u * 3 + g.u, p.y + gap + g.u * 3, BONEWHITE[1], 2, fade)
+            }
+          }
+          flash(ctx, g, k, a + 0.1, a + 0.3, p, [255, 226, 205], 0.36)
+          burst(ctx, g, s, k, a + 0.1, a + 0.55, p, { n: 7, colors: BLOOD, reach: 0.3, size: 2, gravity: 0.5, id: i })
+        })
+      }
+    },
+  },
+  /** Cerbère — souffle infernal : une gueule crache un torrent de flammes. */
+  hellBreath: {
+    ms: 1050,
+    draw(ctx, k, g, s) {
+      const from = head(g.from)
+      glow(ctx, from.x, from.y, g.L * 0.42, [255, 140, 50], 0.6 * bell(span(k, 0, 0.6)))
+      for (const box of g.to) {
+        const to = chest(box)
+        waves(ctx, g, k, 0, 0.7, from, to, { n: 5, color: FIRE[2], jag: 1, size: 2, tall: 0.2 })
+        waves(ctx, g, k, 0.05, 0.75, from, to, { n: 4, color: FIRE[1], size: 1, tall: 0.12 })
+        flash(ctx, g, k, 0.4, 0.75, to, [255, 170, 70], 0.8)
+        burst(ctx, g, s, k, 0.4, 0.95, to, { n: 18, colors: FIRE, reach: 0.55, size: 2, gravity: -0.3 })
+        streaks(ctx, g, s, k, 0.5, 1, box, { n: 9, colors: [FIRE[2], FIRE[3]], up: true, long: 0.25 })
+      }
+    },
+  },
+  /** Cerbère — brasier des trois gueules : trois torrents à la fois, puis une colonne de feu. */
+  hellInferno: {
+    ms: 1300,
+    draw(ctx, k, g, s) {
+      const from = head(g.from)
+      glow(ctx, from.x, from.y, g.L * 0.6, [255, 120, 40], 0.75 * bell(span(k, 0, 0.55)))
+      for (const box of g.to) {
+        const to = chest(box)
+        for (const lift of [-0.18, 0, 0.18]) {
+          waves(ctx, g, k, 0, 0.6, { x: from.x, y: from.y + g.L * lift }, { x: to.x, y: to.y + g.L * lift * 0.5 }, { n: 4, color: lift ? FIRE[2] : FIRE[0], jag: 1, size: 2, tall: 0.14 })
+        }
+        pillar(ctx, g, k, 0.45, 1, box, { rgb: [255, 150, 60], core: FIRE[0], edge: FIRE[2], width: 0.62 })
+        flash(ctx, g, k, 0.42, 0.8, to, [255, 200, 110], 1)
+        burst(ctx, g, s, k, 0.45, 1, to, { n: 22, colors: FIRE, reach: 0.7, size: 2, gravity: -0.35 })
+        burst(ctx, g, s, k, 0.5, 1, to, { n: 8, colors: ['#5a3a2a', '#3a2a22'], reach: 0.5, size: 2, gravity: -0.25, id: 4 })
+      }
+    },
+  },
+  /** Cerbère — hurlement des trois gueules : trois ondes rouges qui s'élargissent, et la peur qui retombe. */
+  hellHowl: {
+    ms: 1000,
+    draw(ctx, k, g, s) {
+      const mouth = head(g.from)
+      for (let i = 0; i < 3; i += 1) {
+        ring(ctx, g, k, i * 0.14, 0.55 + i * 0.14, mouth, { rx: g.L * (0.5 + i * 0.25), ry: g.L * (0.3 + i * 0.14), color: i === 1 ? FIRE[2] : BLOOD[1], size: 2, n: 26 })
+      }
+      for (const box of g.to) {
+        waves(ctx, g, k, 0.1, 0.8, mouth, head(box), { n: 4, color: BLOOD[2], jag: 1, tall: 0.26 })
+        streaks(ctx, g, s, k, 0.45, 1, box, { n: 8, colors: [BLOOD[2], SHADOW[1]], up: false, long: 0.2 })
+        glow(ctx, head(box).x, chest(box).y, g.L * 0.55, [200, 50, 40], 0.4 * bell(span(k, 0.4, 1)))
+      }
+    },
+  },
 }
 
 /** Les noms des animations disponibles, et leur durée en millisecondes. */
@@ -1192,6 +1267,16 @@ export const SKILL_FX = Object.freeze({
   healer_circle: spec('healCircle', 'fx-circle', 'allies'),
 })
 
+/** Les attaques d'un boss qui a ses propres animations (Cerbère). */
+export const BOSS_FX = Object.freeze({
+  cerberus_bite: spec('tripleBite', 'fx-rip', 'foe', 'attack'),
+  cerberus_breath: spec('hellBreath', 'fx-fire'),
+  cerberus_inferno: spec('hellInferno', 'fx-fire'),
+  cerberus_howl: spec('hellHowl', 'fx-dread'),
+  cerberus_pounce: spec('stunHit', 'fx-charge', 'foe', 'attack'),
+  cerberus_frenzy: spec('roar', 'fx-roar', 'self'),
+})
+
 const GENERIC = Object.freeze({
   strike: spec('strike', 'fx-claw', 'foe', 'attack'),
   magic: spec('darkBolt', 'fx-dark'),
@@ -1218,6 +1303,7 @@ const GENERIC = Object.freeze({
 export function fxForSkill(skill) {
   if (!skill) return null
   if (SKILL_FX[skill.id]) return SKILL_FX[skill.id]
+  if (BOSS_FX[skill.id]) return BOSS_FX[skill.id]
   const status = skill.statusEffect?.kind
   switch (skill.effect) {
     case 'heal':

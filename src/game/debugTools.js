@@ -1,0 +1,359 @@
+/*
+ * Outils de test : de quoi mettre tout de suite sous les yeux chaque fonctionnalité du jeu, sans
+ * attendre que le hasard la tire — un étage avec telle règle, tel événement, tel défi à plusieurs, le
+ * Passeur, la Salle des Enfers… Ils s'ouvrent depuis le menu, derrière un identifiant et un mot de passe.
+ *
+ * Ce verrou tient les curieux à l'écart, rien de plus : tout se passe sur l'appareil du joueur, et
+ * quelqu'un qui lit le code du jeu peut le contourner. Le mot de passe n'est pas écrit ici, seulement
+ * son empreinte.
+ *
+ * Les outils ne passent que par ce que le moteur expose (`engine`), et par l'état de la campagne : un
+ * étage « neuf » est simplement recréé jusqu'à ce que le hasard donne ce qu'on demande.
+ * À plusieurs, seul l'hôte s'en sert : c'est lui qui tient la campagne.
+ */
+import { MAP_ORDER, MAPS } from './data'
+
+const ADMIN_ID = 'admin'
+const ADMIN_SALT = 'voile-brise|outils-de-test|'
+const ADMIN_HASH = '35376cc1f1615422d339fddc4a09edd28a4a01c3c1437cfecaa0f51ce10c8892'
+
+/** Empreinte SHA-256 d'un texte, en hexadécimal (écrite ici pour marcher aussi hors connexion sécurisée, où le navigateur n'en fournit pas). */
+export function sha256(message) {
+  const rotr = (x, n) => (x >>> n) | (x << (32 - n))
+  const primes = []
+  for (let n = 2; primes.length < 64; n += 1) if (primes.every((p) => n % p)) primes.push(n)
+  const frac = (x) => ((x - Math.floor(x)) * 2 ** 32) >>> 0
+  const K = primes.map((p) => frac(Math.cbrt(p)))
+  const H = primes.slice(0, 8).map((p) => frac(Math.sqrt(p)))
+  const data = [...new TextEncoder().encode(String(message))]
+  const bits = data.length * 8
+  data.push(0x80)
+  while (data.length % 64 !== 56) data.push(0)
+  for (let shift = 56; shift >= 0; shift -= 8) data.push(shift >= 32 ? Math.floor(bits / 2 ** shift) & 0xff : (bits >>> shift) & 0xff)
+  for (let offset = 0; offset < data.length; offset += 64) {
+    const w = []
+    for (let i = 0; i < 64; i += 1) {
+      if (i < 16) {
+        w[i] = ((data[offset + i * 4] << 24) | (data[offset + i * 4 + 1] << 16) | (data[offset + i * 4 + 2] << 8) | data[offset + i * 4 + 3]) >>> 0
+      } else {
+        const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3)
+        const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10)
+        w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0
+      }
+    }
+    let [a, b, c, d, e, f, g, h] = H
+    for (let i = 0; i < 64; i += 1) {
+      const t1 = (h + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + K[i] + w[i]) >>> 0
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) >>> 0
+      h = g
+      g = f
+      f = e
+      e = (d + t1) >>> 0
+      d = c
+      c = b
+      b = a
+      a = (t1 + t2) >>> 0
+    }
+    ;[a, b, c, d, e, f, g, h].forEach((value, i) => {
+      H[i] = (H[i] + value) >>> 0
+    })
+  }
+  return H.map((value) => value.toString(16).padStart(8, '0')).join('')
+}
+
+/** Vrai si cet identifiant et ce mot de passe ouvrent les outils de test. */
+export function checkAdmin(id, password) {
+  return String(id ?? '').trim().toLowerCase() === ADMIN_ID && sha256(ADMIN_SALT + String(password ?? '')) === ADMIN_HASH
+}
+
+const AROUND = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+const ok = (message) => ({ ok: true, message })
+const fail = (message) => ({ ok: false, message })
+
+/** La carte du parcours où l'outil travaille : celle du héros si elle convient (`from` : son rang minimal), sinon la première qui convient. */
+function progressionMap(run, pid, from = 1) {
+  const index = MAP_ORDER.indexOf(run.players[pid].mapId)
+  return MAP_ORDER[Math.max(from, Math.min(index, MAP_ORDER.length - 2))] ?? MAP_ORDER[from]
+}
+
+/** Le héros et ceux qui explorent la même carte que lui : c'est eux qu'un étage refait emmène. */
+function movers(engine, run, pid) {
+  const me = run.players[pid]
+  return engine.playerList(run).filter((player) => player.id === pid || (!player.away && !player.dead && player.phase !== 'hub' && player.mapId === me.mapId))
+}
+
+/**
+ * Refait l'étage `mapId` jusqu'à ce que `wanted(state)` soit vrai (400 essais au plus) et y pose le
+ * groupe. `prepare(counters)` règle les compteurs de la campagne avant chaque essai (pour forcer un
+ * événement, une forge…). Les journaux ne gardent que la dernière arrivée. Rend l'étage, ou null.
+ */
+function rerollFloor({ engine, run, pid }, mapId, wanted, prepare = null) {
+  const group = movers(engine, run, pid)
+  const logs = new Map(group.map((player) => [player.id, [...(player.eventLog ?? [])]]))
+  const counters = JSON.stringify(run.world.spawnCounters ?? {})
+  for (let attempt = 0; attempt < 400; attempt += 1) {
+    run.world.spawnCounters = JSON.parse(counters)
+    prepare?.(run.world.spawnCounters)
+    delete run.world.maps[mapId]
+    if (run.clock?.maps) delete run.clock.maps[mapId]
+    for (const player of group) {
+      delete player.snared
+      player.dead = false
+      player.phase = 'exploring'
+      player.eventLog = [...logs.get(player.id)]
+      engine.navigateToMap(run, player.id, mapId)
+    }
+    const state = run.world.maps[mapId]
+    if (state && wanted(state)) return state
+  }
+  return null
+}
+
+/** Dévoile tout l'étage au héros (la nuit et la brume gardent leurs règles de vue). */
+function revealAll({ engine, run, pid }) {
+  const mapId = run.players[pid].mapId
+  const map = engine.mapOf(run, mapId)
+  for (let y = 0; y < map.height; y += 1) {
+    for (let x = 0; x < map.width; x += 1) engine.revealAround(run, mapId, x, y, 1)
+  }
+}
+
+/** Pose le héros sur une case de sol libre à côté de `cell` (à `gap` cases si on ne veut pas le toucher). Vrai si c'est fait. */
+function standNear({ engine, run, pid }, cell, gap = 1) {
+  const me = run.players[pid]
+  const state = run.world.maps[me.mapId]
+  const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.traps.filter((trap) => !trap.triggered), ...state.enemies.filter((enemy) => enemy.alive), ...engine.playersOnMap(run, me.mapId).filter((player) => player.id !== pid).map((player) => player.position)]
+    .filter(Boolean).map((entry) => `${entry.x},${entry.y}`))
+  for (const reach of [gap, gap + 1, gap + 2]) {
+    for (const [dx, dy] of AROUND) {
+      const spot = { x: cell.x + dx * reach, y: cell.y + dy * reach }
+      const calm = !state.enemies.some((enemy) => enemy.alive && Math.abs(enemy.x - spot.x) + Math.abs(enemy.y - spot.y) <= 1)
+      if (state.tiles[spot.y]?.[spot.x] === '.' && !busy.has(`${spot.x},${spot.y}`) && (calm || gap > 1)) {
+        me.position = spot
+        engine.revealAround(run, me.mapId, spot.x, spot.y, 3)
+        return true
+      }
+    }
+  }
+  return false
+}
+
+/** Les outils, rangés par famille, pour l'écran : [{ title, note?, tools: [{ id, label, hint, group? }] }]. `group` : seulement à plusieurs. */
+export function testTools(engine) {
+  const modifiers = Object.values(engine.FLOOR_MODIFIERS).map((entry) => ({ id: `mod:${entry.id}`, label: entry.name, hint: entry.text }))
+  const events = Object.values(engine.FLOOR_EVENTS).filter((entry) => entry.id !== 'mist').map((entry) => ({ id: `event:${entry.id}`, label: entry.name, hint: entry.text }))
+  const challenges = Object.values(engine.COOP_CHALLENGES).map((entry) => ({ id: `coop:${entry.id}`, label: entry.name, hint: entry.text, group: true }))
+  return [
+    { title: 'Règles d’étage', note: 'Refait l’étage avec cette règle, et t’y pose.', tools: modifiers },
+    { title: 'Événements', note: 'Refait l’étage avec cet événement, et te pose à côté.', tools: events },
+    {
+      title: 'À plusieurs',
+      note: 'Il faut au moins deux joueurs dans la campagne.',
+      tools: [
+        ...challenges,
+        { id: 'snare', label: 'Piège à mâchoires', hint: 'Un piège juste à côté de toi : marche dessus, un allié doit te libérer.', group: true },
+        { id: 'twin', label: 'Deux boss', hint: 'La quatrième carte, gardée par deux boss.', group: true },
+      ],
+    },
+    {
+      title: 'Cartes et lieux',
+      tools: [
+        { id: 'assembled', label: 'Étage assemblé', hint: 'Un étage fait de quatre salles et de couloirs.' },
+        { id: 'cache', label: 'Cache secrète', hint: 'Te pose à côté du levier qui fait sortir un coffre.' },
+        { id: 'forge', label: 'Forge runique', hint: 'Un étage avec une forge runique, toi à côté.' },
+        { id: 'keeper', label: 'Le Passeur', hint: 'Une zone secrète où le Passeur attend avec son énigme.' },
+        { id: 'hell', label: 'Salle des Enfers', hint: 'Droit chez Cerbère.' },
+        { id: 'next', label: 'Carte suivante', hint: 'Passe à la carte suivante du parcours.' },
+      ],
+    },
+    {
+      title: 'Héros',
+      tools: [
+        { id: 'heal', label: 'Soins complets', hint: 'Vie et mana au maximum.' },
+        { id: 'level', label: '+3 niveaux', hint: 'Assez d’expérience pour trois niveaux.' },
+        { id: 'gold', label: '+1000 or', hint: 'Mille pièces d’or.' },
+        { id: 'supplies', label: 'Torches et éclats', hint: 'Trois torches, cinq éclats de boss, cinq éclats de stabilité.' },
+        { id: 'reveal', label: 'Dévoiler l’étage', hint: 'Toute la carte devient connue.' },
+        { id: 'clear', label: 'Vider l’étage', hint: 'Plus aucun monstre de base : il ne reste que le boss.' },
+        { id: 'boss', label: 'Vaincre le boss', hint: 'Le boss de l’étage tombe, la sortie s’ouvre.' },
+      ],
+    },
+  ]
+}
+
+/**
+ * Lance l'outil `id` pour le joueur `pid`. `ctx` : { engine, run, pid }. Rend { ok, message } — le
+ * message dit ce qui a été fait, ou pourquoi rien ne l'a été.
+ */
+export function runTestTool(ctx, id) {
+  const { engine, run, pid } = ctx
+  const me = run.players?.[pid]
+  if (!me) return fail('Aucune campagne en cours.')
+  if (run.combats?.length) return fail('Pas pendant un combat.')
+  const [family, name] = String(id).split(':')
+  const many = engine.isGroupCampaign(run)
+
+  if (family === 'mod') {
+    const def = engine.FLOOR_MODIFIERS[name]
+    if (!def) return fail('Règle inconnue.')
+    const state = rerollFloor(ctx, progressionMap(run, pid), (floor) => floor.modifiers.includes(name))
+    if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+    // cette règle seule, pour bien la voir (ce qui est déjà posé — pièges, marchand — reste)
+    state.modifiers = [name]
+    if (name !== 'thick_mist') delete state.storm
+    if (name !== 'night' && name !== 'thick_mist' && name !== 'stalkers') revealAll(ctx)
+    return ok(`${def.name} : ${def.text}`)
+  }
+
+  if (family === 'event') {
+    const def = engine.FLOOR_EVENTS[name]
+    if (!def || name === 'mist') return fail('Événement inconnu.')
+    const state = rerollFloor(ctx, progressionMap(run, pid), (floor) => floor.event?.kind === name, (counters) => {
+      counters.eventBag = [name]
+    })
+    if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+    state.modifiers = []
+    delete state.storm
+    revealAll(ctx)
+    const event = state.event
+    const target = name === 'elite' ? state.enemies.find((enemy) => enemy.id === event.enemyId)
+      : name === 'sleepers' ? state.enemies.find((enemy) => enemy.asleep)
+        : name === 'treasure' ? event.clues[0]
+          : state.npcs.find((npc) => npc.id === event.npcId)
+    if (target) standNear(ctx, target, name === 'elite' || name === 'sleepers' ? 3 : name === 'treasure' ? 2 : 1)
+    return ok(`${def.name} : ${def.text}`)
+  }
+
+  if (family === 'coop' || id === 'snare' || id === 'twin') {
+    if (!many) return fail('Il faut au moins deux joueurs dans la campagne.')
+    if (id === 'twin') {
+      const state = rerollFloor(ctx, MAP_ORDER[3], (floor) => floor.enemies.filter((enemy) => enemy.isBoss && enemy.alive).length >= 2)
+      if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+      revealAll(ctx)
+      return ok('Deux boss gardent cette carte : il faut vaincre les deux pour ouvrir la sortie.')
+    }
+    if (id === 'snare') {
+      const state = rerollFloor(ctx, progressionMap(run, pid, 0), (floor) => floor.traps.some((trap) => trap.type === 'snare'))
+      if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+      state.modifiers = []
+      delete state.storm
+      revealAll(ctx)
+      const trap = state.traps.find((entry) => entry.type === 'snare')
+      standNear(ctx, trap)
+      const side = trap.x > me.position.x ? 'à droite' : trap.x < me.position.x ? 'à gauche' : trap.y > me.position.y ? 'en bas' : 'en haut'
+      return ok(`Piège à mâchoires : il est sur la case juste ${side} de toi. Marche dessus, puis fais venir un allié.`)
+    }
+    const def = engine.COOP_CHALLENGES[name]
+    if (!def) return fail('Défi inconnu.')
+    const state = rerollFloor(ctx, progressionMap(run, pid, 0), (floor) => floor.coop?.kind === name)
+    if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+    state.modifiers = []
+    delete state.storm
+    revealAll(ctx)
+    standNear(ctx, state.coop.gate)
+    return ok(`${def.name} : ${def.text}`)
+  }
+
+  if (id === 'assembled') {
+    for (const mapId of [...new Set([progressionMap(run, pid), ...MAP_ORDER.slice(1, 7)])]) {
+      const map = MAPS[mapId]
+      if (!map?.exit || map.noVariants || map.leverPuzzle || (map.levers ?? []).length) continue
+      const state = rerollFloor(ctx, mapId, (floor) => Array.isArray(floor.assembled))
+      if (!state) continue
+      revealAll(ctx)
+      return ok(`Étage assemblé à partir de quatre salles : ${state.assembled.join(', ')}.`)
+    }
+    return fail('Aucun étage n’a pu être assemblé : réessaie.')
+  }
+
+  if (id === 'cache') {
+    const mapId = [progressionMap(run, pid), ...MAP_ORDER.slice(1, 7)].find((entry) => !(MAPS[entry].levers ?? []).length)
+    const state = rerollFloor(ctx, mapId, (floor) => (floor.cacheLevers ?? []).length > 0)
+    if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+    standNear(ctx, state.cacheLevers[0])
+    return ok('Cache secrète : le levier est à côté de toi. Actionne-le, il te dira où sort le coffre.')
+  }
+
+  if (id === 'forge') {
+    const mapId = MAP_ORDER[Math.max(4, Math.min(MAP_ORDER.indexOf(me.mapId), MAP_ORDER.length - 2))]
+    const state = rerollFloor(ctx, mapId, (floor) => floor.npcs.some((npc) => npc.role === 'runic_forge'), (counters) => {
+      counters.runicForgeSeen = true
+      counters.sinceRunicForge = 5
+    })
+    if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
+    standNear(ctx, state.npcs.find((npc) => npc.role === 'runic_forge'))
+    return ok('Forge runique : elle est à côté de toi. On y reforge les éclats.')
+  }
+
+  if (id === 'keeper') {
+    if (MAPS[me.mapId]?.isSecret || MAPS[me.mapId]?.isSecretRoom) engine.navigateToMap(run, pid, 'return')
+    const group = movers(engine, run, pid)
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      run.world.spawnCounters ??= {}
+      // (pour l'essai : Cerbère n'est pas « déjà vaincu », et le Passeur est dû)
+      run.world.spawnCounters.hellDone = false
+      run.world.spawnCounters.sinceHellKeeper = 10
+      const zone = engine.generateProceduralSecretDungeon(run, pid)
+      for (const player of group) engine.navigateToMap(run, player.id, zone)
+      const state = run.world.maps[zone]
+      const keeper = state?.npcs.find((npc) => npc.role === 'hell_keeper')
+      if (!keeper) continue
+      revealAll(ctx)
+      standNear(ctx, keeper)
+      return ok(`${keeper.name} t’attend dans cette zone secrète. Parle-lui : une seule tentative pour son énigme.`)
+    }
+    return fail('Le Passeur ne s’est pas montré : réessaie.')
+  }
+
+  if (id === 'hell') {
+    if (MAPS[me.mapId]?.isSecret || MAPS[me.mapId]?.isSecretRoom) engine.navigateToMap(run, pid, 'return')
+    const group = movers(engine, run, pid)
+    const hall = engine.generateHellHall(run, pid)
+    for (const player of group) engine.navigateToMap(run, player.id, hall)
+    revealAll(ctx)
+    return ok('Salle des Enfers : Cerbère garde la sortie. Le portail derrière toi permet de rebrousser chemin.')
+  }
+
+  if (id === 'next') {
+    const index = MAP_ORDER.indexOf(me.mapId)
+    const target = MAP_ORDER[Math.min(MAP_ORDER.length - 1, Math.max(0, index) + 1)]
+    if (target === me.mapId) return fail('C’est déjà la dernière carte.')
+    for (const player of movers(engine, run, pid)) engine.navigateToMap(run, player.id, target)
+    return ok(`Te voilà sur ${MAPS[target].name}.`)
+  }
+
+  if (id === 'heal') {
+    engine.syncVitals(run, pid, true)
+    return ok('Vie et mana au maximum.')
+  }
+  if (id === 'level') {
+    for (let n = 0; n < 3; n += 1) engine.claimChallengeReward(run, pid, 0, Math.max(1, (me.nextXp ?? 100) - (me.xp ?? 0)))
+    engine.syncVitals(run, pid, true)
+    return ok(`Niveau ${me.level}.`)
+  }
+  if (id === 'gold') {
+    me.gold += 1000
+    return ok('+1000 or.')
+  }
+  if (id === 'supplies') {
+    me.inventory.push({ id: `torche_test_${Date.now()}_${me.inventory.length}`, kind: 'consumable', name: 'Torche runique', effect: 'vision_boost', quantity: 3, rarity: 'common', value: 30, icon: '/assets/Icons/torche-runique.png' })
+    me.materials.boss_shard = (me.materials.boss_shard ?? 0) + 5
+    me.materials.stability_shard = (me.materials.stability_shard ?? 0) + 5
+    return ok('Trois torches, cinq éclats de boss et cinq éclats de stabilité.')
+  }
+  const state = run.world.maps[me.mapId]
+  if (id === 'reveal') {
+    revealAll(ctx)
+    return ok('Tout l’étage est dévoilé.')
+  }
+  if (id === 'clear') {
+    for (const enemy of state.enemies) if (!enemy.isBoss) enemy.alive = false
+    return ok('Plus aucun monstre de base sur l’étage.')
+  }
+  if (id === 'boss') {
+    for (const enemy of state.enemies) if (enemy.isBoss) enemy.alive = false
+    state.bossDefeated = true
+    return ok('Le boss est tombé : la sortie est ouverte.')
+  }
+  return fail('Outil inconnu.')
+}

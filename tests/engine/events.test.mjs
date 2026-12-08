@@ -24,8 +24,41 @@ function campaignThrough(count, players = 1) {
 }
 
 /** Une campagne solo arrêtée sur une carte qui a tiré l'événement `kind` (on cherche une graine qui le donne). */
+/** Un étage sans règle spéciale ni piège à mâchoires : seul l'événement compte dans ces tests. */
+function onlyTheEvent(state) {
+  state.modifiers = []
+  delete state.storm
+  for (const enemy of state.enemies) delete enemy.stealth
+  state.traps = state.traps.filter((trap) => trap.type !== 'snare')
+  return state
+}
+
+/**
+ * La « brume qui avance » n'est plus tirée (la brume qui se referme, règle d'étage, la remplace) mais les
+ * étages d'anciennes sauvegardes qui la portent doivent continuer de vivre : on la pose à la main.
+ */
+function legacyMist(players) {
+  const { engine, data } = game
+  return seeded(7, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    for (let index = 1; index < players; index += 1) engine.addPlayer(run, { name: `Ami ${index + 1}`, classId: 'mage' })
+    const mapId = data.MAP_ORDER[2]
+    for (const pid of run.playerOrder) engine.navigateToMap(run, pid, mapId)
+    const state = onlyTheEvent(run.world.maps[mapId])
+    state.enemies = state.enemies.filter((enemy) => !enemy.elite && !enemy.wave)
+    for (const enemy of state.enemies) {
+      delete enemy.asleep
+      delete enemy.jailer
+    }
+    state.npcs = state.npcs.filter((npc) => !['prisoner', 'ritual', 'defense_altar'].includes(npc.role))
+    state.event = { kind: 'mist', status: 'active', steps: 0, covered: 0, from: state.start.x <= (state.width ?? 16) / 2 ? 'left' : 'right' }
+    return { run, mapId, state, event: state.event, me: run.players.p1, seed: 7 }
+  })
+}
+
 function withEvent(kind, players = 1) {
   const { engine, data } = game
+  if (kind === 'mist') return legacyMist(players)
   for (let seed = 1; seed <= 300; seed += 1) {
     const found = seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
@@ -35,7 +68,7 @@ function withEvent(kind, players = 1) {
         const state = run.world.maps[mapId]
         if (state.event?.kind === kind) {
           // seul l'événement compte ici : pas de modificateur qui changerait la vue ou les monstres
-          state.modifiers = []
+          onlyTheEvent(state)
           return { run, mapId, state, event: state.event, me: run.players.p1, seed }
         }
       }
@@ -115,7 +148,18 @@ function standBeside(run, pid, target) {
   const cell = [[1, 0], [-1, 0], [0, 1], [0, -1]]
     .map(([dx, dy]) => ({ x: target.x + dx, y: target.y + dy }))
     .find((spot) => data.mapIsWalkable(map, spot.x, spot.y, state.tiles) && !engine.enemyAtPosition(run, spot.x, spot.y, me.mapId))
-  assert.ok(cell, 'une case libre à côté')
+  if (!cell) {
+    // tout est pris autour : un monstre s'efface
+    const taken = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dy]) => ({ x: target.x + dx, y: target.y + dy }))
+      .find((spot) => data.mapIsWalkable(map, spot.x, spot.y, state.tiles))
+    assert.ok(taken, 'une case de sol à côté')
+    const enemy = engine.enemyAtPosition(run, taken.x, taken.y, me.mapId)
+    enemy.x = -50
+    enemy.y = -50
+    me.position = taken
+    return
+  }
   me.position = cell
 }
 
@@ -152,7 +196,7 @@ test('un événement sur environ deux étages sur trois ; aucun sur la première
     })
   }
   assert.ok(events / floors > 0.52 && events / floors < 0.76, `un événement sur ${Math.round((events / floors) * 100)} % des étages`)
-  assert.equal(seen.size, kinds.length, `tous les événements sortent (${[...seen].join(', ')})`)
+  assert.deepEqual([...seen].sort(), kinds.filter((kind) => kind !== 'mist').sort(), 'tous les événements sortent — sauf la brume qui avance, qui n’est plus tirée')
   seeded(2, () => {
     const run = campaignThrough(5)
     for (const mapId of Object.keys(data.MAPS).filter((id) => !data.MAP_ORDER.includes(id))) {
@@ -443,7 +487,7 @@ test('brume qui avance : une colonne tous les huit pas ; dedans on voit à un pa
     walk(run, 'p1', 1)
     assert.equal(event.status, 'failed')
     assert.equal(event.covered, width)
-    assert.ok(state.modifiers.includes('thick_mist'), 'l’étage est désormais dans la brume épaisse')
+    assert.ok(!state.modifiers.includes('thick_mist'), 'elle ne laisse plus de règle d’étage derrière elle')
     assert.equal(engine.floorEventOf(run, mapId).progress, 'La brume a tout couvert')
     assert.deepEqual(campaignProblems(engine, run), [])
   }

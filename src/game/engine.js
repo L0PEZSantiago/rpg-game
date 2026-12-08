@@ -52,6 +52,9 @@ import {
   ROOMS,
   ROOM_HEIGHT,
   ROOM_WIDTH,
+  HELL_HALL_ID,
+  HELL_KEEPER,
+  HELL_RIDDLES,
 } from './data'
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
@@ -119,11 +122,12 @@ export const HIDDEN_CACHE_SPAWN_CHANCE = 0.6
  * première carte n'en reçoit jamais).
  */
 export const FLOOR_MODIFIERS = Object.freeze({
-  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume épaisse', hard: true, text: 'Un voile couvre l’étage : on découvre la carte moins loin, et les monstres ne se voient qu’à deux cases.' }),
-  night: Object.freeze({ id: 'night', name: 'Nuit', hard: true, text: 'Tout est noir hors de ta lumière : sans torche, les monstres ne se voient qu’à un pas. La torche s’use deux fois plus vite.' }),
+  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume qui se referme', hard: true, text: 'La brume se referme sur le boss : reste dans la zone claire et fonce. Dehors elle ronge, et l’on n’y voit qu’à un pas.' }),
+  night: Object.freeze({ id: 'night', name: 'Nuit', hard: true, text: 'Tout est noir hors de ta lumière : sans torche, les monstres ne se voient qu’à un pas. Une torche n’y éclaire que 7 pas au lieu de 14.' }),
   enraged: Object.freeze({ id: 'enraged', name: 'Monstres enragés', hard: true, text: 'Les monstres sont plus forts, leur butin plus généreux.' }),
   trapped: Object.freeze({ id: 'trapped', name: 'Sol piégé', hard: true, text: 'Des pièges partout : regarde où tu marches.' }),
   cursed: Object.freeze({ id: 'cursed', name: 'Terre maudite', hard: true, text: 'Aucun soin ne prend hors combat (le campement reste sûr).' }),
+  stalkers: Object.freeze({ id: 'stalkers', name: 'Monstres furtifs', hard: true, text: 'Certains monstres restent invisibles tant qu’ils ne sont pas à un pas de toi (deux avec une torche), et ils frappent les premiers.' }),
   rich_vein: Object.freeze({ id: 'rich_vein', name: 'Filon riche', hard: false, text: 'Les ressources se récoltent deux fois plus longtemps.' }),
   lost_merchant: Object.freeze({ id: 'lost_merchant', name: 'Marchand égaré', hard: false, text: 'Un marchand ambulant s’est perdu quelque part ici.' }),
 })
@@ -142,12 +146,29 @@ export const FLOOR_RULES = Object.freeze({
   enragedGold: 1.35,
   enragedDrop: 0.15,
   /** Sol piégé : grappes de chausse-trapes en plus des trois pièges vivants. */
-  trappedSpikeGroups: 2,
-  /** Jusqu'où l'on distingue les monstres, en cases : la nuit, dans la brume épaisse ; sans torche, avec. */
+  trappedSpikeGroups: 4,
+  /** … et rangées de jets de flammes (une seule ailleurs, quand il y en a). */
+  trappedFlameSets: 2,
+  /** La nuit : jusqu'où l'on distingue les monstres, en cases — sans torche, avec. */
   nightSight: 1,
   nightTorchSight: 3,
-  mistSight: 2,
-  mistTorchSight: 3,
+  /** La nuit, une torche brûle à cette vitesse : ses 14 pas de lumière n'en font que 7. */
+  nightTorchBurn: 2,
+  /** Monstres furtifs : la part des monstres de base qui le sont (deux au moins) ; jusqu'où on les distingue, sans torche puis avec. */
+  stalkerShare: 0.5,
+  stalkerSight: 1,
+  stalkerTorchSight: 2,
+  /**
+   * Brume qui se referme. La zone claire est un cercle autour du boss : au départ elle couvre tout
+   * l'étage, plus `stormGrace` cases de marge ; elle perd une case de rayon tous les `stormEvery` pas
+   * du groupe, jusqu'à `stormMinRadius`. Un pas dans la brume coûte `stormStepDamage` des points de
+   * vie (jamais le dernier). L'étage a `stormFewerMonsters` de monstres de base en moins.
+   */
+  stormGrace: 4,
+  stormEvery: 6,
+  stormMinRadius: 3,
+  stormStepDamage: 0.04,
+  stormFewerMonsters: 0.4,
 })
 
 /**
@@ -214,7 +235,7 @@ export const ASSEMBLY = Object.freeze({
  *   plate  — une dalle, dans une autre partie de la carte : la herse reste levée tant qu'un joueur s'y tient ;
  *   levers — deux leviers, dans deux parties différentes, que deux joueurs tirent à quelques secondes d'écart ;
  *   door   — une porte de pierre trop lourde pour un seul : il faut être deux devant pour la pousser.
- * C'est facultatif : rien n'y bloque le parcours. Jamais en solo, ni sur la première carte.
+ * C'est facultatif : rien n'y bloque le parcours. Jamais en solo. Dès la première carte.
  */
 export const COOP_CHALLENGES = Object.freeze({
   plate: Object.freeze({ id: 'plate', name: 'La dalle et la herse', text: 'Une herse garde le coffre du groupe : elle reste levée tant que quelqu’un se tient sur la dalle, dans une autre partie.' }),
@@ -226,12 +247,34 @@ export const COOP_CHALLENGES = Object.freeze({
 export const COOP_RULES = Object.freeze({
   /** Chance qu'une carte à plusieurs parties cache une réserve ; à partir de quelle carte du parcours. */
   chance: 0.6,
-  fromMapIndex: 1,
+  fromMapIndex: 0,
+  /** … et plus souvent sur les premières cartes : le groupe y fait connaissance avec ces défis. */
+  earlyChance: 0.8,
+  earlyMaps: 3,
+  /** Piège à mâchoires : chance qu'une carte à plusieurs parties en cache un (deux à partir de trois parties). */
+  snareChance: 0.6,
+  /** … et le temps au bout duquel un joueur que personne ne peut venir libérer se dégage seul, en millisecondes. */
+  snareAloneRelease: 8000,
   /** Les deux leviers : le temps laissé entre les deux, en millisecondes. */
   leverWindow: 6000,
   /** La porte à deux : à combien de pas de la porte les deux joueurs doivent se tenir. */
   doorReach: 2,
 })
+/*
+ * La Salle des Enfers (voir data/hell.js) : une carte hors du parcours, avec Cerbère pour seul habitant.
+ * On y accède par un portail que le Passeur ouvre à qui résout son énigme ; il apparaît parfois dans
+ * une zone secrète (`keeperChance`, et chaque zone sans lui rend la suivante plus prometteuse). Une
+ * fois Cerbère vaincu, le Passeur ne se montre plus : c'est un boss unique.
+ */
+export const HELL_RULES = Object.freeze({
+  keeperChance: 0.35,
+  keeperChanceStep: 0.2,
+  /** Cerbère est calibré tant de niveaux au-dessus de la carte d'où l'on vient. */
+  levelBonus: 2,
+  /** Ce que reçoit chaque joueur présent quand il tombe : éclats de boss. */
+  shards: 3,
+})
+
 const GAMBLER_NAMES = ['Maud aux Dés', 'Le Borgne Chanceux', 'Dame Fortune', 'Tricheur Repenti', 'Vieux Flambeur']
 const GAMBLER_DIALOGUE = 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?'
 const CHALLENGER_NAMES = ['Mercenaire Borgne', 'Duelliste des Ombres', 'Champion Errant', 'Vétéran des Ruines', 'Gladiateur Exilé']
@@ -1194,6 +1237,61 @@ export function generateProceduralSecretDungeon(run, pid) {
   return newId
 }
 
+/**
+ * Une Salle des Enfers pour ce groupe : la carte dessinée, avec un Cerbère calibré un peu au-dessus de
+ * la carte d'où vient `pid` (voir HELL_RULES.levelBonus). Rend l'identifiant de la carte créée.
+ */
+export function generateHellHall(run, pid) {
+  const template = MAPS[HELL_HALL_ID]
+  const sourceLevel = currentSourceLevelMid(run, pid) + HELL_RULES.levelBonus
+  const newId = `${HELL_HALL_ID}_gen_${uid('hell')}`
+  const clone = deepClone(template)
+  clone.id = newId
+  clone.levelRange = `${Math.max(1, Math.round(sourceLevel - 1))}-${Math.round(sourceLevel + 1)}`
+  clone.levelScale = clamp(sourceLevel / Math.max(1, levelRangeMid(template)), 0.55, 2.6)
+  clone.originTemplateId = HELL_HALL_ID
+  MAPS[newId] = clone
+  run.world.generatedMaps ??= {}
+  run.world.generatedMaps[newId] = clone
+  return newId
+}
+
+/** Le Passeur a eu sa réponse : le sol se fend près de lui, sur un portail qui mène à la Salle des Enfers. */
+function openHellPortal(run, pid, mapState, npc) {
+  const me = playerOf(run, pid)
+  const map = mapOf(run, me.mapId)
+  const taken = new Set()
+  for (const entity of [mapState.exit, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...mapState.resources, ...mapState.enemies.filter((enemy) => enemy.alive), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
+    if (entity) taken.add(toKey(entity.x, entity.y))
+  }
+  const spot = findNearestWalkable(map, npc.x, npc.y, taken, mapState.tiles)
+  mapState.secretPortal = { x: spot.x, y: spot.y, targetMapId: generateHellHall(run, pid), hell: true }
+  mapState.secretPortalRevealed = true
+  for (const key of [toKey(spot.x, spot.y), ...mapNeighbors(spot.x, spot.y).map(([nx, ny]) => toKey(nx, ny))]) {
+    if (!mapState.discovered.includes(key)) mapState.discovered.push(key)
+  }
+  tellFloor(run, me.mapId, 'Le sol se fend près du Passeur : un portail des Enfers vient de s’ouvrir.')
+}
+
+/**
+ * Cerbère vient de tomber : il ne reviendra pas dans cette campagne (le Passeur ne se montrera plus),
+ * chaque joueur présent reçoit des éclats de boss, et un coffre mythique sort de ses cendres.
+ */
+function noteHellKill(run, pid, enemy, participants) {
+  const me = playerOf(run, pid)
+  if (!enemy.isBoss || !currentMapById(me.mapId)?.isHell) {
+    return
+  }
+  run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
+  run.world.spawnCounters.hellDone = true
+  const present = new Set([...participants, ...playersOnMap(run, me.mapId).map((player) => player.id)])
+  for (const id of present) {
+    addMaterial(run, id, 'boss_shard', HELL_RULES.shards)
+    writeLog(run, id, `Cerbère s’effondre, ses trois gueules enfin muettes : +${HELL_RULES.shards} éclats de boss. Un coffre sort de ses cendres.`)
+  }
+  dropRewardChest(run, me.mapId, { x: enemy.x, y: enemy.y }, 'mythic')
+}
+
 function mapNeighbors(x, y) {
   return [
     [x + 1, y],
@@ -1619,7 +1717,7 @@ function proceduralSpiderTemplateForMap(map) {
 }
 
 function proceduralSpiderSpawnsForMap(mapId, map) {
-  if (!map || mapId === TUTORIAL_MAP_ID || map.isSecretRoom) {
+  if (!map || mapId === TUTORIAL_MAP_ID || map.isSecretRoom || map.isHell) {
     return []
   }
   const minLevel = Number.parseInt(String(map.levelRange ?? '1').split('-')[0], 10) || 1
@@ -1698,7 +1796,7 @@ function rollAuxiliaryNpcSpawns(map, mapId, pool, blocked, start, npcs, counters
  * encore reçu sa bénédiction (`wanted`). Une zone secrète sans autel augmente la chance de la suivante.
  */
 function rollShrineSpawn(map, pool, blocked, start, npcs, counters, wanted) {
-  if (!map.isSecret || !wanted || npcs.some((npc) => npc.role === 'shrine')) {
+  if (!map.isSecret || map.isHell || !wanted || npcs.some((npc) => npc.role === 'shrine')) {
     return
   }
   const missed = counters.sinceShrine ?? 0
@@ -1715,6 +1813,34 @@ function rollShrineSpawn(map, pool, blocked, start, npcs, counters, wanted) {
     role: 'shrine',
     portrait: '/assets/Icons/lunar_altar.svg',
     dialogue: 'Un autel de pierre baigné d\'une lumière argentée. Il semble attendre une présence.',
+    x: cell.x,
+    y: cell.y,
+  })
+}
+
+/**
+ * Le Passeur des Enfers : dans une zone secrète, au hasard, tant que Cerbère n'a pas été vaincu dans
+ * cette campagne. Il porte une seule énigme, tirée au sort — bien plus tordue que celles des cartes.
+ */
+function rollHellKeeperSpawn(map, pool, blocked, start, npcs, counters) {
+  if (!map.isSecret || map.isHell || counters.hellDone || npcs.some((npc) => npc.role === 'hell_keeper')) {
+    return
+  }
+  const missed = counters.sinceHellKeeper ?? 0
+  const cell = chance(Math.min(1, HELL_RULES.keeperChance + HELL_RULES.keeperChanceStep * missed)) ? takeCellFromPool(pool, blocked, start, 3) : null
+  if (!cell) {
+    counters.sinceHellKeeper = missed + 1
+    return
+  }
+  blocked.add(toKey(cell.x, cell.y))
+  counters.sinceHellKeeper = 0
+  npcs.push({
+    id: uid('hell_keeper'),
+    name: HELL_KEEPER.name,
+    role: 'hell_keeper',
+    portrait: HELL_KEEPER.portrait,
+    dialogue: HELL_KEEPER.dialogue,
+    riddlePool: [randomChoice(HELL_RIDDLES)],
     x: cell.x,
     y: cell.y,
   })
@@ -1766,22 +1892,99 @@ function inAdvancingMist(mapState, map, x) {
   return event.from === 'right' ? x >= width - covered : x < covered
 }
 
+/** La zone claire d'un étage où la brume se referme, centrée sur `center` (le boss) : au départ elle couvre tout le sol, et un peu plus. */
+function createStorm(tiles, center) {
+  let far = 0
+  tiles.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) {
+      if (row[x] === '.') far = Math.max(far, Math.hypot(x - center.x, y - center.y))
+    }
+  })
+  const start = Math.ceil(far) + FLOOR_RULES.stormGrace
+  return { cx: center.x, cy: center.y, start, radius: start, steps: 0 }
+}
+
+/** La carte vient de s'agrandir : la zone claire repart assez large pour couvrir la nouvelle partie. */
+function growStorm(mapState) {
+  const storm = mapState.storm
+  const wider = createStorm(mapState.tiles, { x: storm.cx, y: storm.cy })
+  const extra = wider.start - storm.start
+  if (extra > 0) {
+    storm.start += extra
+    storm.radius += extra
+  }
+}
+
+/** Vrai si la brume qui se referme est à l'œuvre sur cet étage (elle se dissipe quand le boss tombe). */
+function stormActive(mapState) {
+  return Boolean(mapState?.storm) && !mapState.bossDefeated && floorHas(mapState, 'thick_mist')
+}
+
+/** Vrai si cette case est dans la brume : hors de la zone claire qui se referme, ou sous la brume qui avance (ancien événement). */
+function inMist(mapState, map, x, y) {
+  const storm = mapState?.storm
+  if (stormActive(mapState) && Math.hypot(x - storm.cx, y - storm.cy) > storm.radius) return true
+  return inAdvancingMist(mapState, map, x)
+}
+
+/**
+ * La zone claire d'un étage où la brume se referme, pour l'écran : { cx, cy, radius, start, min, active },
+ * ou null. `active` : faux une fois le boss vaincu (la brume s'est dissipée).
+ */
+export function floorStormOf(run, mapId) {
+  const mapState = run?.world?.maps?.[mapId]
+  const storm = mapState?.storm
+  if (!storm || !floorHas(mapState, 'thick_mist')) return null
+  return { cx: storm.cx, cy: storm.cy, radius: storm.radius, start: storm.start, min: FLOOR_RULES.stormMinRadius, active: !mapState.bossDefeated }
+}
+
+/**
+ * Un joueur vient de faire un pas sur un étage où la brume se referme : la zone claire rétrécit au
+ * fil des pas de tout le groupe, et celui qui marche dans la brume y laisse des points de vie —
+ * jamais le dernier.
+ */
+function noteStormStep(run, pid, mapState, from, x, y) {
+  if (!stormActive(mapState)) return
+  const storm = mapState.storm
+  const me = playerOf(run, pid)
+  const before = storm.radius
+  storm.steps += 1
+  storm.radius = Math.max(FLOOR_RULES.stormMinRadius, storm.start - Math.floor(storm.steps / FLOOR_RULES.stormEvery))
+  if (storm.radius < before && storm.radius === FLOOR_RULES.stormMinRadius) {
+    tellFloor(run, me.mapId, 'La brume s’est refermée : il ne reste que l’antre du boss.')
+  }
+  if (Math.hypot(x - storm.cx, y - storm.cy) <= storm.radius) return
+  const wasOut = Math.hypot(from.x - storm.cx, from.y - storm.cy) > before
+  if (me.hp > 1) {
+    me.hp -= Math.min(me.hp - 1, Math.max(1, Math.floor(derivedStats(run, pid).maxHp * FLOOR_RULES.stormStepDamage)))
+  }
+  if (!wasOut) appendLog(run, pid, 'Tu es dans la brume : elle te ronge à chaque pas. Regagne la zone claire, vers le boss.')
+}
+
 /**
  * L'événement d'un étage qu'on vient de créer, ou null. Pose ce qu'il lui faut sur la carte : un
  * monstre d'élite, des dormeurs, des indices, une cage et son geôlier, un cercle rituel, un autel.
  */
-function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs) {
+function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, counters = {}) {
   const index = MAP_ORDER.indexOf(mapId)
   if (index < 1 || !chance(EVENT_RULES.chance)) {
     return null
   }
-  const basics = enemies.filter((enemy) => !enemy.isBoss)
+  // (un monstre furtif ne dort pas et ne garde pas de prisonnier : on ne le verrait pas)
+  const basics = enemies.filter((enemy) => !enemy.isBoss && !enemy.stealth)
   const kinds = ['treasure']
   if ((map.enemies ?? []).length) kinds.push('elite', 'altar')
   if (basics.length >= 2) kinds.push('sleepers')
   if (basics.length >= 1) kinds.push('prisoner')
-  if (map.boss) kinds.push('ritual', 'mist')
-  const kind = randomChoice(kinds)
+  // (la « brume qui avance » n'est plus tirée : la brume qui se referme, règle d'étage, la remplace)
+  if (map.boss) kinds.push('ritual')
+  // un sac pour toute la campagne : on ne retombe pas sur un événement tant que les autres ne sont pas sortis
+  counters.eventBag = (Array.isArray(counters.eventBag) ? counters.eventBag : []).filter((entry) => FLOOR_EVENTS[entry] && entry !== 'mist')
+  if (!counters.eventBag.some((entry) => kinds.includes(entry))) {
+    counters.eventBag.push(...shuffled(kinds.filter((entry) => !counters.eventBag.includes(entry))))
+  }
+  const kind = counters.eventBag.find((entry) => kinds.includes(entry))
+  counters.eventBag.splice(counters.eventBag.indexOf(kind), 1)
   const take = (distance) => {
     const cell = takeCellFromPool(pool, blocked, start, distance)
     if (cell) blocked.add(toKey(cell.x, cell.y))
@@ -1884,7 +2087,7 @@ function dropRewardChest(run, mapId, at, rarityBias) {
     if (entity) taken.add(toKey(entity.x, entity.y))
   }
   const spot = taken.has(toKey(at.x, at.y)) || !mapIsWalkable(map, at.x, at.y, mapState.tiles) ? findNearestWalkable(map, at.x, at.y, taken, mapState.tiles) : { x: at.x, y: at.y }
-  mapState.chests.push({ id: uid('chest_event'), x: spot.x, y: spot.y, opened: false, icon: CHEST_ICON, rarityBias, reward: true })
+  mapState.chests.push({ id: uid('chest_event'), x: spot.x, y: spot.y, opened: false, icon: CHEST_ICON, rarityBias, reward: true, beacon: true })
   if (!isHardcoreFog(run)) {
     for (const key of [toKey(spot.x, spot.y), ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => toKey(spot.x + dx, spot.y + dy))]) {
       if (!mapState.discovered.includes(key)) mapState.discovered.push(key)
@@ -1928,7 +2131,6 @@ function noteEventStep(run, pid, mapState, x, y) {
       event.covered = Math.min(width, Math.floor(event.steps / EVENT_RULES.mistEvery))
       if (event.covered >= width) {
         event.status = 'failed'
-        if (!mapState.modifiers.includes('thick_mist')) mapState.modifiers.push('thick_mist')
         tellFloor(run, me.mapId, 'La brume a couvert tout l’étage : on n’y voit plus qu’à un pas.')
       }
     }
@@ -2405,6 +2607,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   }
   rollShrineSpawn(map, pool, blocked, start, npcs, spawnCounters, shrineWanted)
   rollRunicForgeSpawn(mapId, pool, blocked, start, npcs, spawnCounters)
+  rollHellKeeperSpawn(map, pool, blocked, start, npcs, spawnCounters)
 
   // ── étages vivants : tirés en dernier, pour ne rien changer à ce qui est déjà posé ──
   // au moins un piège sur chaque carte du parcours
@@ -2442,12 +2645,34 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
       const boulder = placeBoulderTrap(map, tiles, blocked, start)
       if (boulder) traps.push(boulder)
     }
+    for (let set = 1; set < FLOOR_RULES.trappedFlameSets; set += 1) traps.push(...placeFlameJets(map, tiles, pool, blocked, start))
     const spikes = Array.from({ length: FLOOR_RULES.trappedSpikeGroups }, () => ({ id: uid('trap_spike'), type: 'spike', fixed: false }))
     traps.push(...placeTrapGroups(map, tiles, spikes, pool, blocked, start))
   }
+  // monstres furtifs : la moitié des monstres de base (deux au moins) rôdent sans se montrer
+  if (modifiers.includes('stalkers')) {
+    const basics = shuffled(enemies.filter((enemy) => !enemy.isBoss))
+    for (const enemy of basics.slice(0, Math.max(2, Math.ceil(basics.length * FLOOR_RULES.stalkerShare)))) enemy.stealth = true
+  }
+  // la brume qui se referme : moins de monstres (on n'a pas le temps de tout affronter), et la zone
+  // claire centrée sur le boss ; sans boss, pas de brume
+  let storm = null
+  if (modifiers.includes('thick_mist')) {
+    const boss = enemies.find((enemy) => enemy.isBoss)
+    if (boss) {
+      const basics = shuffled(enemies.filter((enemy) => !enemy.isBoss))
+      const gone = new Set(basics.slice(0, Math.min(Math.max(0, basics.length - 2), Math.round(basics.length * FLOOR_RULES.stormFewerMonsters))).map((enemy) => enemy.id))
+      for (let at = enemies.length - 1; at >= 0; at -= 1) {
+        if (gone.has(enemies[at].id)) enemies.splice(at, 1)
+      }
+      storm = createStorm(tiles, boss)
+    } else {
+      modifiers.splice(modifiers.indexOf('thick_mist'), 1)
+    }
+  }
 
   // l'événement facultatif de l'étage, tiré en tout dernier
-  const event = rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs)
+  const event = rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, spawnCounters)
 
   const levers = Object.fromEntries(leversOf(map, { cacheLevers }).map((l) => [l.id, false]))
 
@@ -2478,6 +2703,8 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     event,
     // les salles d'un étage assemblé, quart par quart (absent d'un étage qui suit son plan)
     ...(assembly ? { assembled: assembly.rooms } : {}),
+    // la zone claire d'un étage où la brume se referme
+    ...(storm ? { storm } : {}),
   }
 }
 
@@ -2603,10 +2830,18 @@ function addMapPart(run, mapId) {
   const door = { x: gates[0].right, y: gates[0].y }
 
   const templates = (map.enemies ?? []).map((spawn) => spawn.templateId)
-  const spawns = Array.from({ length: extensionEnemyCount(map) }, () => ({ id: uid('enemy'), templateId: randomChoice(templates) }))
-  state.enemies.push(
-    ...placeRandomizedEntities(wide, state.tiles, spawns, pool, blocked, door, 4, (spawn, cell) => createEnemyInstance(spawn, cell, false)),
-  )
+  // (dans la brume qui se referme, les parties ajoutées sont moins peuplées elles aussi)
+  const crowd = extensionEnemyCount(map)
+  const thinned = floorHas(state, 'thick_mist') && crowd ? Math.max(1, Math.round(crowd * (1 - FLOOR_RULES.stormFewerMonsters))) : crowd
+  const spawns = Array.from({ length: thinned }, () => ({ id: uid('enemy'), templateId: randomChoice(templates) }))
+  const newcomers = placeRandomizedEntities(wide, state.tiles, spawns, pool, blocked, door, 4, (spawn, cell) => createEnemyInstance(spawn, cell, false))
+  // … et sur un étage de monstres furtifs, la moitié des nouveaux venus le sont
+  if (floorHas(state, 'stalkers')) {
+    for (const enemy of newcomers) {
+      if (chance(FLOOR_RULES.stalkerShare)) enemy.stealth = true
+    }
+  }
+  state.enemies.push(...newcomers)
 
   // un coffre au fond, et de quoi récolter : chaque partie vaut le détour
   const biases = (map.chests ?? []).map((chest) => chest.rarityBias).filter(Boolean)
@@ -2628,6 +2863,7 @@ function addMapPart(run, mapId) {
   state.resources.push(
     ...placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y })),
   )
+  if (state.storm) growStorm(state)
   return true
 }
 
@@ -2758,6 +2994,69 @@ function addTwinBoss(run, mapId) {
   return true
 }
 
+/**
+ * Les cases d'une carte déjà peuplée où l'on ne pose rien de plus (clés « x,y ») : départ, portails,
+ * coffres, ressources, monstres, PNJ, leviers, pièges, joueurs, indices et trésor de l'événement,
+ * réserve du défi — et les murs qu'un levier ouvrira avec leurs voisines (un passage secret, la niche
+ * d'une cache : rien ne doit s'y coller).
+ */
+function heldCells(run, mapId) {
+  const map = currentMapById(mapId)
+  const state = run.world.maps[mapId]
+  const wide = mapOf(run, mapId)
+  const taken = new Set()
+  const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
+  for (const entity of [state.start ?? map.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state), ...(state.coop?.walls ?? []), ...(state.cacheLevers ?? []).map((lever) => lever.cache), ...(state.event?.clues ?? []), state.event?.treasure]) {
+    hold(entity)
+  }
+  for (const trap of state.traps ?? []) {
+    hold(trap)
+    hold(trap.gate)
+    hold(trap.from)
+  }
+  for (const player of playerList(run)) {
+    if (player.mapId === mapId) hold(player.position)
+  }
+  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) {
+    hold(wall)
+    for (const [nx, ny] of mapNeighbors(wall.x, wall.y)) hold({ x: nx, y: ny })
+  }
+  markNoSpawnZones(wide, state.tiles, taken, state.noSpawnZones ?? [])
+  return taken
+}
+
+/**
+ * Les pièges à mâchoires d'une carte (campagnes à plusieurs seulement) : tirés une seule fois, quand
+ * la carte reçoit ses parties. Un par carte, deux à partir de trois parties ; sur du sol qu'on rejoint,
+ * loin du départ et des passages. Rend le nombre de pièges posés.
+ */
+function addSnares(run, mapId) {
+  const map = currentMapById(mapId)
+  const state = run.world?.maps?.[mapId]
+  if (!state || state.snares !== undefined || !canWiden(mapId, map) || mapParts(state, map) < 2 || state.bossDefeated) {
+    return 0
+  }
+  state.snares = 0
+  if (!chance(COOP_RULES.snareChance)) {
+    return 0
+  }
+  const wide = mapOf(run, mapId)
+  const start = state.start ?? map.start
+  const taken = heldCells(run, mapId)
+  const cells = []
+  for (const [key, steps] of walkingDistances(wide, state.tiles, [start])) {
+    const [x, y] = key.split(',').map(Number)
+    const local = x % map.width
+    if (steps >= 6 && !taken.has(key) && local >= 2 && local <= map.width - 3) cells.push({ x, y })
+  }
+  const wanted = mapParts(state, map) >= 3 ? 2 : 1
+  for (const cell of shuffled(cells).slice(0, wanted)) {
+    state.traps.push({ id: uid('trap_snare'), type: 'snare', x: cell.x, y: cell.y, triggered: false })
+    state.snares += 1
+  }
+  return state.snares
+}
+
 /** Pose ou retire le mur de la herse d'une réserve. */
 function setCoopGate(mapState, coop, open) {
   const { x, y } = coop.gate
@@ -2780,7 +3079,7 @@ function addCoopChallenge(run, mapId) {
     return false
   }
   state.coop = null
-  if (!chance(COOP_RULES.chance)) {
+  if (!chance(MAP_ORDER.indexOf(mapId) < COOP_RULES.earlyMaps ? COOP_RULES.earlyChance : COOP_RULES.chance)) {
     return false
   }
   const wide = mapOf(run, mapId)
@@ -2789,24 +3088,7 @@ function addCoopChallenge(run, mapId) {
   const reachable = walkingDistances(wide, tiles, [start])
   const taken = new Set()
   const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
-  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...(state.cacheLevers ?? []).map((lever) => lever.cache), ...(state.event?.clues ?? []), state.event?.treasure]) {
-    hold(entity)
-  }
-  for (const trap of state.traps ?? []) {
-    hold(trap)
-    hold(trap.gate)
-    hold(trap.from)
-  }
-  for (const player of playerList(run)) {
-    if (player.mapId === mapId) hold(player.position)
-  }
-  // les murs qu'un levier ouvrira (passage secret, niche d'une cache) : rien du défi ne les touche —
-  // sans cela un mur ouvert plus tard pourrait donner dans la réserve, ou une cache s'y retrouver enfermée
-  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) {
-    hold(wall)
-    for (const [nx, ny] of mapNeighbors(wall.x, wall.y)) hold({ x: nx, y: ny })
-  }
-  markNoSpawnZones(wide, tiles, taken, state.noSpawnZones ?? [])
+  for (const key of heldCells(run, mapId)) taken.add(key)
   const walkable = (x, y) => mapIsWalkable(wide, x, y, tiles)
   const partOf = (cell) => Math.floor(cell.x / map.width)
   const local = (cell) => cell.x % map.width
@@ -3098,6 +3380,7 @@ export function growMapForParty(run, mapId, { extra = 0, fresh = false } = {}) {
   // une carte qui naît à plusieurs peut cacher une réserve, qu'on n'ouvre qu'ensemble
   if (fresh) {
     addCoopChallenge(run, mapId)
+    addSnares(run, mapId)
   }
   return added
 }
@@ -3625,7 +3908,10 @@ export function addPlayer(run, { name, classId, device = null, join = null, shee
       const widened = widenMapState(run, visited)
       if (widened) scatterNpcs(run, visited, 1)
       addTwinBoss(run, visited)
-      if (widened) addCoopChallenge(run, visited)
+      if (widened) {
+        addCoopChallenge(run, visited)
+        addSnares(run, visited)
+      }
     }
   }
   character.mapId = mapId
@@ -3887,6 +4173,7 @@ export function hydrateRun(rawSnapshot) {
     delete player.notices
     player.mapIndex ??= MAP_ORDER.indexOf(player.mapId)
     player.away ??= false
+    if (player.snared && typeof player.snared.trapId !== 'string') delete player.snared
     ensurePlayerState(player)
   }
   for (const combat of run.combats) {
@@ -3951,6 +4238,15 @@ export function hydrateRun(rawSnapshot) {
     // étages d'avant les modificateurs : aucun, et pas de cache secrète
     state.modifiers = Array.isArray(state.modifiers) ? state.modifiers.filter((id) => FLOOR_MODIFIERS[id]) : []
     state.cacheLevers = Array.isArray(state.cacheLevers) ? state.cacheLevers : []
+    // la brume qui se referme : une zone claire abîmée est refaite ; un étage qui portait l'ancienne
+    // « brume épaisse » reçoit la sienne, autour de son boss (sans boss en vie, plus de brume)
+    if (state.storm && !['cx', 'cy', 'start', 'radius', 'steps'].every((field) => Number.isFinite(state.storm[field]))) delete state.storm
+    if (state.modifiers.includes('thick_mist') && !state.storm) {
+      const boss = state.enemies.find((enemy) => enemy?.isBoss && enemy.alive)
+      if (boss) state.storm = createStorm(state.tiles, boss)
+      else state.modifiers = state.modifiers.filter((id) => id !== 'thick_mist')
+    }
+    if (!state.modifiers.includes('thick_mist')) delete state.storm
     if (state.assembled !== undefined && !(Array.isArray(state.assembled) && state.assembled.every((id) => typeof id === 'string'))) delete state.assembled
     state.event = state.event && FLOOR_EVENTS[state.event.kind] ? state.event : null
     // le défi à plusieurs : gardé s'il tient debout ; sinon sa herse ne doit pas rester fermée sur rien
@@ -4393,6 +4689,10 @@ export function proposeGroupTravel(run, pid, to = 'next') {
   if (!state.bossDefeated) {
     return { ok: false, reason: 'La sortie est encore verrouillée.' }
   }
+  const caught = playerList(run).find((player) => player.snared && !player.away)
+  if (caught) {
+    return { ok: false, reason: `${caught.name} est pris dans un piège à mâchoires : libérez-le d’abord.` }
+  }
   if (!state.exit || state.exit.x !== me.position.x || state.exit.y !== me.position.y) {
     return { ok: false, reason: 'Va jusqu’au portail de sortie pour proposer le départ.' }
   }
@@ -4554,23 +4854,19 @@ export function isTileDiscovered(run, pid, mapId, x, y) {
 
 /**
  * Jusqu'où `pid` distingue les monstres sur son étage, en cases autour de lui (null : partout où la
- * carte est connue). La nuit et la brume épaisse cachent ceux qui sont plus loin : on garde le
- * souvenir des lieux, pas de ce qui s'y promène. Une torche allumée porte plus loin.
+ * carte est connue). La nuit cache ceux qui sont plus loin : on garde le souvenir des lieux, pas de
+ * ce qui s'y promène. Une torche allumée porte plus loin.
  */
 export function monsterSightOf(run, pid) {
   const me = playerOf(run, pid)
-  const mapState = run.world?.maps?.[me.mapId]
-  const torch = (me.visionBoostSteps ?? 0) > 0
-  const limits = []
-  if (floorHas(mapState, 'night')) limits.push(torch ? FLOOR_RULES.nightTorchSight : FLOOR_RULES.nightSight)
-  if (floorHas(mapState, 'thick_mist')) limits.push(torch ? FLOOR_RULES.mistTorchSight : FLOOR_RULES.mistSight)
-  return limits.length ? Math.min(...limits) : null
+  if (!floorHas(run.world?.maps?.[me.mapId], 'night')) return null
+  return (me.visionBoostSteps ?? 0) > 0 ? FLOOR_RULES.nightTorchSight : FLOOR_RULES.nightSight
 }
 
 /**
  * Vrai si `pid` voit ce monstre de sa carte : sa case est connue, et il est à portée de vue (voir
- * monsterSightOf ; un pas seulement s'il se tient dans la brume qui avance) — ou bien il se bat
- * contre un allié, ou se tient tout contre l'un d'eux : la torche de l'allié l'éclaire.
+ * monsterSightOf ; un monstre furtif, ou qui se tient dans la brume, ne se voit que de tout près) —
+ * ou bien il se bat contre un allié, ou se tient tout contre l'un d'eux : la torche de l'allié l'éclaire.
  */
 export function enemyInSight(run, pid, enemy) {
   const me = playerOf(run, pid)
@@ -4579,7 +4875,8 @@ export function enemyInSight(run, pid, enemy) {
   }
   const mapState = run.world?.maps?.[me.mapId]
   let sight = monsterSightOf(run, pid)
-  if (inAdvancingMist(mapState, mapOf(run, me.mapId), enemy.x)) sight = Math.min(sight ?? 1, 1)
+  if (enemy.stealth) sight = Math.min(sight ?? Infinity, (me.visionBoostSteps ?? 0) > 0 ? FLOOR_RULES.stalkerTorchSight : FLOOR_RULES.stalkerSight)
+  if (inMist(mapState, mapOf(run, me.mapId), enemy.x, enemy.y)) sight = Math.min(sight ?? 1, 1)
   if (sight == null) {
     return true
   }
@@ -4590,14 +4887,20 @@ export function enemyInSight(run, pid, enemy) {
   return playersOnMap(run, me.mapId).some((player) => player.id !== pid && near(player, 1))
 }
 
+/** Les pas de lumière qu'il reste à la torche de `pid` : la nuit, elle brûle deux fois plus vite. */
+export function torchStepsLeft(run, pid) {
+  const me = playerOf(run, pid)
+  const fuel = me.visionBoostSteps ?? 0
+  return floorHas(run.world?.maps?.[me.mapId], 'night') ? Math.ceil(fuel / FLOOR_RULES.nightTorchBurn) : fuel
+}
+
 export function revealAround(run, mapId, x, y, radius = 2) {
   const mapState = ensureMapState(run, mapId)
   const map = mapOf(run, mapId)
-  // la nuit, sans torche (rayon ordinaire), on ne voit qu'à un pas ; la brume retire une case à tous
+  // la nuit, sans torche (rayon ordinaire), on ne voit qu'à un pas
   if (floorHas(mapState, 'night') && radius <= 2) radius = 1
-  if (floorHas(mapState, 'thick_mist')) radius = Math.max(1, radius - 1)
-  // dans la brume qui avance, on ne voit qu'à un pas
-  if (inAdvancingMist(mapState, map, x)) radius = 1
+  // dans la brume, on ne voit qu'à un pas
+  if (inMist(mapState, map, x, y)) radius = 1
   if (isHardcoreFog(run)) {
     const r = radius
     const keys = []
@@ -4865,6 +5168,9 @@ function triggerTrap(run, pid, trap, from = null) {
   if (trap.type === 'boulder') {
     return dropBoulder(run, pid, trap)
   }
+  if (trap.type === 'snare') {
+    return snapSnare(run, pid, trap)
+  }
   const me = playerOf(run, pid)
   trap.triggered = true
   const def = TRAP_TYPES[trap.type] ?? TRAP_TYPES.spike
@@ -4876,6 +5182,92 @@ function triggerTrap(run, pid, trap, from = null) {
     pushPreparedBuff(run, pid, { type: 'debuff', stat: def.debuff.stat, value: def.debuff.value, turns: def.debuff.turns })
   }
   return { type: trap.type, label: def.label, icon: def.icon, hpLost }
+}
+
+/** Ce qu'on répond à un joueur pris dans un piège à mâchoires qui veut bouger ou partir. */
+function snaredAnswer() {
+  return { ok: false, snared: true, reason: 'Tu es pris dans un piège à mâchoires : un allié doit venir te libérer.' }
+}
+
+/**
+ * `pid` marche sur un piège à mâchoires (campagnes à plusieurs) : il ne peut plus bouger ni quitter la
+ * carte tant qu'un allié n'est pas venu l'ouvrir (voir freeAlly). Tous les autres joueurs sont prévenus.
+ */
+function snapSnare(run, pid, trap) {
+  const me = playerOf(run, pid)
+  const def = TRAP_TYPES.snare
+  trap.triggered = true
+  trap.holding = pid
+  me.snared = { trapId: trap.id }
+  const hpLost = me.hp > 1 ? Math.min(me.hp - 1, Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent))) : 0
+  me.hp -= hpLost
+  appendLog(run, pid, `${def.label} ! ${def.triggerText}`)
+  const line = `${me.name} est pris dans un piège à mâchoires (${currentMapById(me.mapId)?.name ?? 'sa carte'}) : il faut aller le libérer.`
+  for (const other of playerList(run)) {
+    if (other.id === pid || other.away) continue
+    writeLog(run, other.id, line)
+    notifyPlayer(run, other.id, 'info', line)
+  }
+  return { type: 'snare', label: def.label, icon: def.icon, hpLost, x: trap.x, y: trap.y }
+}
+
+/** Les mâchoires lâchent `player`. */
+function releaseSnare(run, player) {
+  const trap = (run.world?.maps?.[player.mapId]?.traps ?? []).find((entry) => entry.id === player.snared?.trapId)
+  if (trap) delete trap.holding
+  delete player.snared
+}
+
+/** `pid` ouvre le piège à mâchoires qui retient l'allié `targetPid`, à portée de main. */
+export function freeAlly(run, pid, targetPid) {
+  const me = playerOf(run, pid)
+  const target = run.players?.[targetPid]
+  if (!target?.snared || targetPid === pid) {
+    return { ok: false, reason: 'Personne à libérer.' }
+  }
+  if (me.dead || me.snared || combatOf(run, pid)) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  if (target.mapId !== me.mapId || me.phase === 'hub' || Math.abs(me.position.x - target.position.x) + Math.abs(me.position.y - target.position.y) > 1) {
+    return { ok: false, reason: `Approche-toi de ${target.name}.` }
+  }
+  releaseSnare(run, target)
+  appendLog(run, pid, `Tu écartes les mâchoires : ${target.name} est libre.`)
+  const line = `${me.name} t’a libéré du piège.`
+  writeLog(run, targetPid, line)
+  notifyPlayer(run, targetPid, 'info', line)
+  return { ok: true, freed: targetPid }
+}
+
+/** Un joueur pris au piège que personne ne peut venir libérer (tous les autres absents ou à terre) finit par se dégager seul. */
+function tickSnares(run, mapId, mapClock, now, events) {
+  for (const player of playerList(run)) {
+    if (!player.snared || player.mapId !== mapId) continue
+    mapClock.snares ??= {}
+    if (playerList(run).some((other) => other.id !== player.id && !other.away && !other.dead)) {
+      delete mapClock.snares[player.id]
+      continue
+    }
+    const since = (mapClock.snares[player.id] ??= now)
+    if (now - since < COOP_RULES.snareAloneRelease) continue
+    delete mapClock.snares[player.id]
+    releaseSnare(run, player)
+    writeLog(run, player.id, 'Personne ne viendra : tu forces les mâchoires et tu te dégages.')
+    events.push({ type: 'snareReleased', mapId, pid: player.id })
+  }
+}
+
+/** En quelques mots, où se trouve `to` vu de `from` : « à 9 pas vers le nord-est », et dans quelle partie d'une carte agrandie. */
+function whereFrom(map, from, to) {
+  const dx = to.x - from.x
+  const dy = to.y - from.y
+  const steps = Math.abs(dx) + Math.abs(dy)
+  const northSouth = dy < 0 ? 'nord' : 'sud'
+  const eastWest = dx > 0 ? 'est' : 'ouest'
+  const direction = Math.abs(dx) >= 2 * Math.abs(dy) ? `l’${eastWest}` : Math.abs(dy) >= 2 * Math.abs(dx) ? `le ${northSouth}` : `le ${northSouth}-${eastWest}`
+  const view = map?.viewWidth ?? 0
+  const part = view && Math.floor(to.x / view) !== Math.floor(from.x / view) ? `, dans la partie ${Math.floor(to.x / view) + 1} de la carte` : ''
+  return steps ? `à ${steps} pas vers ${direction}${part}` : 'juste sous tes pieds'
 }
 
 /** Vrai si l'entité est sur la case du héros ou l'une de ses quatre voisines. */
@@ -4915,6 +5307,13 @@ export function nearbyInteractions(run, pid) {
     if (other.id === pid || !other.dead || other.away || other.mapId !== me.mapId || combatOf(run, other.id)) continue
     const steps = Math.abs(me.position.x - other.position.x) + Math.abs(me.position.y - other.position.y)
     if (steps <= reviveRange(run, pid)) push('corpse', other.id, { x: other.position.x, y: other.position.y, id: other.id, name: other.name })
+  }
+  // un allié pris dans un piège à mâchoires, à portée de main : on peut le libérer
+  for (const other of playerList(run)) {
+    if (other.id === pid || !other.snared || other.away || other.dead || other.mapId !== me.mapId || other.phase === 'hub' || me.phase === 'hub') continue
+    if (Math.abs(me.position.x - other.position.x) + Math.abs(me.position.y - other.position.y) <= 1) {
+      push('snared', other.id, { x: other.position.x, y: other.position.y, id: other.id, name: other.name })
+    }
   }
   if (me.phase !== 'hub') {
     for (const ally of alliesInReach(run, pid)) {
@@ -5047,14 +5446,17 @@ export function activateLever(run, pid, leverId) {
       }
       if (taken.has(toKey(spot.x, spot.y))) spot = findNearestWalkable(mapOf(run, me.mapId), spot.x, spot.y, taken, mapState.tiles)
     }
-    mapState.chests.push({ id: uid('chest_cache'), x: spot.x, y: spot.y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true })
+    mapState.chests.push({ id: uid('chest_cache'), x: spot.x, y: spot.y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true, beacon: true })
     if (!isHardcoreFog(run)) {
       for (const key of [toKey(spot.x, spot.y), ...[[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => toKey(spot.x + dx, spot.y + dy))]) {
         if (!mapState.discovered.includes(key)) mapState.discovered.push(key)
       }
     }
-    appendLog(run, pid, lever.buried ? 'Levier actionné : quelque part, une dalle se soulève sur un coffre enfoui.' : 'Levier actionné : quelque part, un pan de mur glisse et découvre une cache.')
-    return { ok: true, openedPositions, cache: spot, ...(lever.buried ? { buried: true } : {}) }
+    const where = whereFrom(mapOf(run, me.mapId), me.position, spot)
+    appendLog(run, pid, lever.buried
+      ? `Levier actionné : une dalle se soulève sur un coffre enfoui, ${where}. Une colonne de lumière le signale.`
+      : `Levier actionné : un pan de mur glisse sur une cache, ${where}. Une colonne de lumière la signale.`)
+    return { ok: true, openedPositions, cache: spot, where, ...(lever.buried ? { buried: true } : {}) }
   }
   appendLog(run, pid, `Levier actionné : un passage secret s'ouvre dans la pierre.`)
   return { ok: true, openedPositions }
@@ -6243,6 +6645,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   if (isGroupCampaign(run)) {
     resolveGroupKill(run, pid, enemyRef, participants)
     noteEventKill(run, pid, enemyRef.id, participants)
+    noteHellKill(run, pid, enemyRef, participants)
     noteMapCleared(run, playerOf(run, pid).mapId)
     return
   }
@@ -6309,11 +6712,15 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
     appendLog(run, pid, left ? `${template?.name ?? 'Boss'} vaincu. Un autre boss garde encore ${currentMap(run, pid).name} : la sortie reste verrouillée.` : `Boss de ${currentMap(run, pid).name} vaincu. La sortie est desormais ouverte.`)
   }
   noteEventKill(run, pid, enemy.id, participants)
+  noteHellKill(run, pid, enemy, participants)
   noteMapCleared(run, me.mapId)
 }
 
 function transitionToMap(run, pid, targetMapId) {
   const me = playerOf(run, pid)
+  if (me.snared) {
+    return snaredAnswer()
+  }
   if (targetMapId === 'ending') {
     run.victory = true
     run.gameOver = true
@@ -6373,7 +6780,7 @@ function portalAtPosition(run, mapState, x, y) {
     mapState.secretPortal.x === x &&
     mapState.secretPortal.y === y
   ) {
-    return { type: 'secret', targetMapId: mapState.secretPortal.targetMapId }
+    return { type: 'secret', targetMapId: mapState.secretPortal.targetMapId, ...(mapState.secretPortal.hell ? { hell: true } : {}) }
   }
   if (mapState.backPortal && mapState.backPortal.x === x && mapState.backPortal.y === y) {
     return { type: 'back', targetMapId: mapState.backPortal.targetMapId }
@@ -6390,7 +6797,7 @@ function resolvePortal(run, pid, portal, mapState) {
     return { ok: true, exitChoice: true, portalType: 'exit' }
   }
   if (portal.type === 'secret') {
-    return { ok: true, exitChoice: true, portalType: 'secret', targetMapId: portal.targetMapId }
+    return { ok: true, exitChoice: true, portalType: 'secret', targetMapId: portal.targetMapId, ...(portal.hell ? { hell: true } : {}) }
   }
   if (portal.type === 'camp') {
     return enterHub(run, pid, me.mapId)
@@ -6431,6 +6838,9 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (me.dead) {
     return { ok: false, reason: 'Tu es tombé : un allié peut te relever avec une pierre de résurrection.' }
   }
+  if (me.snared) {
+    return snaredAnswer()
+  }
 
   const map = currentMap(run, pid)
   const mapState = currentMapState(run, pid)
@@ -6453,9 +6863,10 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   const visionBoost = me.visionBoostSteps ?? 0
   revealAround(run, map.id, nx, ny, visionBoost > 0 ? 3 : 2)
   if (visionBoost > 0) {
-    me.visionBoostSteps = Math.max(0, visionBoost - (floorHas(mapState, 'night') ? 2 : 1))
+    me.visionBoostSteps = Math.max(0, visionBoost - (floorHas(mapState, 'night') ? FLOOR_RULES.nightTorchBurn : 1))
   }
   noteEventStep(run, pid, mapState, nx, ny)
+  noteStormStep(run, pid, mapState, { x: px, y: py }, nx, ny)
   syncCoopGate(run, map.id)
 
   const trap = trapAtPosition(run, nx, ny, map.id)
@@ -7742,6 +8153,7 @@ function resolveGroupDeath(run, pid) {
 
   me.hp = 0
   me.dead = true
+  if (me.snared) releaseSnare(run, me)
   writeLog(run, pid, 'Tu es tombé. Un allié peut te relever avec une pierre de résurrection.')
   if (combat && group) {
     const party = partyOf(combat)
@@ -7897,6 +8309,7 @@ export function startCombat(run, pid, enemy) {
   }))
   me.preparedBuffs = []
 
+  const ambush = Boolean(enemy.stealth) && !enemy.asleep && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
   openCombat(run, pid, {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
@@ -7916,9 +8329,15 @@ export function startCombat(run, pid, enemy) {
     bonusTurnUsed: false,
     // un boss aux points de vie relevés perd patience d'autant plus tard
     enrageDelay: enemy.isBoss ? tuning.hp : 1,
-    actor: enemy.asleep || playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
+    // un monstre furtif frappe le premier, sauf si une torche le trahit
+    actor: enemy.asleep ? 'player' : ambush ? 'enemy' : playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
   })
+  if (enemy.stealth) {
+    // une fois le combat engagé, on sait où il est : il ne se cache plus
+    enemy.stealth = false
+    appendLog(run, pid, ambush ? `Embuscade ! ${template.name} surgit de l’ombre et frappe le premier.` : `Ta torche trahit ${template.name} : pas d’embuscade.`)
+  }
   if (enemy.asleep) {
     enemy.asleep = false
     appendLog(run, pid, `${template.name} dormait : tu le prends par surprise.`)
@@ -8430,7 +8849,7 @@ function applyConsumable(run, pid, effect, itemRarity = null) {
   }
   if (effect === 'vision_boost' || effect === 'torch') {
     me.visionBoostSteps = (me.visionBoostSteps ?? 0) + 14
-    appendLog(run, pid, 'Torche : champ de vision élargi pour 14 pas.')
+    appendLog(run, pid, `Torche allumée : ${torchStepsLeft(run, pid)} pas de lumière${floorHas(currentMapState(run, pid), 'night') ? ' (la nuit, elle brûle deux fois plus vite)' : ''}.`)
     return true
   }
   if (effect === 'campfire') {
@@ -8944,6 +9363,9 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
     mapState.secretPortal.targetMapId = generateProceduralSecretDungeon(run, pid)
     mapState.secretPortalRevealed = true
   }
+  if (reward.revealHellPortal) {
+    openHellPortal(run, pid, mapState, npc)
+  }
 
   appendLog(run, pid, riddle.successText ?? 'Enigme resolue.')
   tellOthersHere(run, pid, `${me.name} a résolu l’énigme de ${npc.name}.`)
@@ -8952,6 +9374,7 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
     correct: true,
     text: riddle.successText ?? 'Enigme resolue.',
     portalOpened: !wasPortalRevealed && Boolean(mapState.secretPortalRevealed),
+    ...(reward.revealHellPortal ? { hell: true } : {}),
     mapId: me.mapId,
   }
 }
@@ -9140,6 +9563,7 @@ function tickMap(run, mapId, events) {
   // 4. Les pièges qui vivent : jets de flammes, murs de herse. Puis le défi à plusieurs : dalle, leviers.
   tickTraps(run, mapId, mapState, mapClock, now, events)
   tickCoop(run, mapId, mapState, mapClock, now, events)
+  tickSnares(run, mapId, mapClock, now, events)
 
   // 5. Un ennemi libre se déplace, s'il y a quelqu'un en train d'explorer la carte.
   if (now >= mapClock.enemyMoveAt) {
@@ -9305,6 +9729,7 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'boulderLanded', mapId, trapId, x, y }               un rocher a touché le sol : il va rouler
  *   { type: 'boulderCrashed', mapId, trapId, x, y }              un rocher s'est fracassé contre une paroi
  *   { type: 'coopLeverReset', mapId, leverId, x, y }             un levier de réserve s'est relâché (le second n'a pas suivi)
+ *   { type: 'snareReleased', mapId, pid }                        un joueur pris au piège, que personne ne pouvait libérer, s'est dégagé seul
  * Seules les cartes où se trouve au moins un personnage présent sont simulées.
  */
 export function tickWorld(run, elapsedMs) {
@@ -9698,6 +10123,9 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
 
 export function enterHub(run, pid, returnToMapId = null) {
   const me = playerOf(run, pid)
+  if (me.snared) {
+    return snaredAnswer()
+  }
   me.phase = 'hub'
   me.hubReturnMapId = returnToMapId ?? null
   const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'

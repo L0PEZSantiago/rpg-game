@@ -11,6 +11,8 @@
 //   boulder rocher : une dalle dans un couloir ; quand on marche dessus, un rocher se décroche de la
 //          voûte quelques cases plus loin, puis roule droit vers la dalle et au-delà, jusqu'à se
 //          fracasser contre une paroi. Il blesse ceux qu'il rattrape : il faut sortir de sa course.
+//   snare  piège à mâchoires (campagnes à plusieurs seulement) : il se referme sur la jambe de celui
+//          qui marche dessus, qui ne peut plus bouger tant qu'un allié n'est pas venu l'ouvrir.
 
 export const TRAP_TYPES = {
   spike: {
@@ -41,6 +43,13 @@ export const TRAP_TYPES = {
     damagePercent: 0.25,
     triggerText: 'Un rocher se décroche de la voûte et roule droit sur toi : sors de sa course !',
     hitText: 'Le rocher te passe dessus !',
+  },
+  snare: {
+    id: 'snare',
+    label: 'Piège à mâchoires',
+    icon: '/assets/Icons/trap_spike.svg',
+    damagePercent: 0.05,
+    triggerText: 'Des mâchoires d’acier se referment sur ta jambe : tu ne peux plus bouger. Un allié doit venir les ouvrir.',
   },
 }
 
