@@ -59,8 +59,12 @@ import {
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
 const MAX_LOG_ENTRIES = 120
-/** Le temps que dure la cinématique d'un boss qui change de phase : le combat attend qu'elle soit passée (millisecondes). */
-export const BOSS_CINEMATIC_MS = 4200
+/**
+ * Le temps que dure la cinématique d'un boss qui change de phase (millisecondes) : le combat attend
+ * qu'elle soit finie, ou que tous ceux qui se battent l'aient passée (skipBossCinematic). Un peu plus
+ * long que la cinématique elle-même (ui/fx/bossCinematic.js) : elle démarre un instant plus tard chez un invité.
+ */
+export const BOSS_CINEMATIC_MS = 11000
 const MAX_EVENT_LENGTH = 170
 const CHEST_ICON = '/assets/Environment/Props/Static/Resources.png'
 const COMBAT_NORMAL_ATTACK_COST = 2
@@ -700,6 +704,10 @@ function groupTurnBlock(run, pid) {
   if (!combat || !isGroupCombat(combat)) return null
   const entry = partyOf(combat)[pid]
   if (entry?.down) return { ok: false, reason: 'Tu es à terre.' }
+  // la cinématique d'un boss n'est pas finie pour tout le monde : personne n'agit pendant qu'un allié la regarde
+  if (combat.cinematic && !combat.cinematic.done) {
+    return { ok: false, reason: 'La scène n’est pas finie pour tout le monde : le combat reprend dans un instant.' }
+  }
   if (combat.actor === 'player') {
     if (entry?.ready) {
       return { ok: false, reason: entry.late ? 'Tu joues au prochain tour.' : 'Tu as fini ton tour : attends tes alliés.' }
@@ -9743,6 +9751,8 @@ function tickCombat(run, combat, events) {
   if (now < timer.introUntil) {
     return
   }
+  // (la cinématique d'un boss a eu son temps : les écrans le savent, invités compris)
+  if (combat.cinematic && !combat.cinematic.done) combat.cinematic.done = true
   if (combat.actor !== 'enemy') {
     timer.enemyActsAt = null
     if (isGroupCombat(combat)) {
@@ -9848,11 +9858,45 @@ export function tickWorld(run, elapsedMs) {
   return events
 }
 
+/** La cinématique d'un boss est finie pour ce combat : il reprend, et le sablier des joueurs rend le temps qu'on lui avait ajouté. */
+function endBossCinematic(run, combat) {
+  if (!combat.cinematic || combat.cinematic.done) return
+  combat.cinematic.done = true
+  const clock = clockOf(run)
+  const timer = clock.combats[combat.id]
+  if (!timer) return
+  const left = Math.max(0, timer.introUntil - clock.t)
+  timer.introUntil = Math.min(timer.introUntil, clock.t)
+  if (left > 0 && timer.phaseEndsAt != null) timer.phaseEndsAt -= left
+}
+
+/**
+ * Un joueur passe la cinématique du boss qu'il combat. Elle disparaît de son écran tout de suite ; le
+ * combat, lui, reprend quand tous ceux qui se battent (et sont là) l'ont passée, ou quand elle est finie.
+ * Rend { ok, waiting } — `waiting` : combien la regardent encore.
+ */
+export function skipBossCinematic(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat?.cinematic || combat.cinematic.done) {
+    return { ok: false, reason: 'Aucune cinématique en cours.' }
+  }
+  const skipped = (combat.cinematic.skipped ??= [])
+  if (!skipped.includes(pid)) skipped.push(pid)
+  const watching = combat.participants.filter((id) => !skipped.includes(id) && !playerOf(run, id)?.away)
+  if (!watching.length) endBossCinematic(run, combat)
+  return { ok: true, waiting: watching.length }
+}
+
 /** Le joueur a fini de regarder l'annonce de son combat : l'ennemi n'a plus à l'attendre. */
 export function skipCombatIntro(run, pid) {
   const combat = combatOf(run, pid)
   if (!combat) {
     return { ok: false, reason: 'Aucun combat en cours.' }
+  }
+  // (la cinématique d'un boss fait attendre le combat par le même minuteur : l'annonce d'un joueur
+  // qui vient d'arriver ne l'écourte pas — elle a son propre « passer », skipBossCinematic)
+  if (combat.cinematic && !combat.cinematic.done) {
+    return { ok: true }
   }
   const clock = clockOf(run)
   const timer = (clock.combats[combat.id] ??= { introUntil: clock.t, enemyActsAt: null })

@@ -37,6 +37,7 @@ import ChatWidget from './ui/screens/ChatWidget.vue'
 import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
 import StatusAuras from './ui/components/StatusAuras.vue'
+import BossCinematic from './ui/components/BossCinematic.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
 import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
@@ -1224,15 +1225,23 @@ const combatEnemy = computed(() => {
 })
 
 /*
- * La cinématique d'un boss qui change de phase (voir gateBossPhase dans le moteur) : tous ceux qui se
- * battent contre lui, ou qui sont sur sa carte, la voient ; chacun peut la passer de son côté.
+ * La cinématique d'un boss qui change de phase (voir gateBossPhase dans le moteur, et le composant
+ * BossCinematic) : tous ceux qui se battent contre lui, ou qui sont sur sa carte, la voient. Chacun
+ * peut la passer : elle quitte son écran, et le combat reprend quand tous ceux qui se battent l'ont
+ * passée (ou qu'elle est finie).
  */
 const bossCinematic = ref(null)
-let bossCinematicTimer = null
 const bossSceneCombat = computed(() => heroCombat.value ?? run.value?.combats?.find((combat) => combat.mapId === hero.value?.mapId && hero.value?.phase !== 'hub') ?? null)
 
-function skipBossCinematic() {
-  window.clearTimeout(bossCinematicTimer)
+async function skipBossCinematic() {
+  if (!bossCinematic.value) return
+  bossCinematic.value = null
+  // (celui qui regarde depuis la carte sans se battre ne fait attendre personne)
+  if (!heroCombat.value?.cinematic || heroCombat.value.cinematic.done) return
+  await act('skipBossCinematic')
+}
+
+function endBossCinematic() {
   bossCinematic.value = null
 }
 
@@ -1244,21 +1253,28 @@ watch(
   (key, before) => {
     // (à l'ouverture de la partie, une cinématique déjà passée ne se rejoue pas)
     if (!key || before === undefined) return
-    const scene = bossSceneCombat.value.cinematic
+    const combat = bossSceneCombat.value
+    const scene = combat.cinematic
+    // (ni pour celui qui arrive sur la carte après coup)
+    if (scene.done) return
+    const template = ENEMY_TEMPLATES[scene.templateId]
+    const art = template?.pattern?.cinematics?.[scene.phase]
+    // un boss sans images de cinématique : ses planches de combat, avant et après
+    const still = (phase) => ({ src: enemyAssetFor(scene.templateId, Math.max(0, phase)), w: 64, h: 64, ground: 60 })
     bossCinematic.value = {
+      key,
       phase: scene.phase,
       of: scene.of,
       title: scene.title,
       text: scene.text,
-      name: ENEMY_TEMPLATES[scene.templateId]?.name ?? '',
-      asset: enemyAssetFor(scene.templateId, scene.phase),
+      name: template?.name ?? '',
+      wounded: art?.wounded ?? still(scene.phase - 1),
+      roar: art?.roar ?? still(scene.phase),
+      closeUp: art?.closeUp ?? { ...still(scene.phase), eyes: 24 },
+      panels: art?.panels ?? 1,
+      backdrop: combatBackdrop.value,
+      group: (combat.participants?.length ?? 1) > 1,
     }
-    playSfx('fx-roar')
-    playSfx('rumble')
-    window.clearTimeout(bossCinematicTimer)
-    bossCinematicTimer = window.setTimeout(() => {
-      bossCinematic.value = null
-    }, gameEngine.BOSS_CINEMATIC_MS)
   },
   { immediate: true },
 )
@@ -2253,9 +2269,13 @@ const combatSceneStyle = computed(() => {
     backgroundImage: `radial-gradient(circle at 52% 110%, ${glowColor}, transparent 46%), linear-gradient(178deg, rgba(7, 16, 22, 0.82), rgba(3, 9, 13, 0.96))`,
   }
 })
+/** À plusieurs : j'ai passé la cinématique du boss, un allié la regarde encore — le combat attend. */
+const cinematicWaiting = computed(() => Boolean(heroCombat.value?.group && heroCombat.value.cinematic && !heroCombat.value.cinematic.done && !bossCinematic.value))
 const combatTurnLabel = computed(() => {
   if (heroCombat.value?.group) {
     if (heroCombat.value.party?.[heroId.value]?.down) return 'Tu es à terre'
+    // (sur le bandeau du tour : il ne déplace rien à l'écran)
+    if (cinematicWaiting.value) return 'Le combat va reprendre'
     if (heroCombat.value.actor !== 'player' || combatFeedHold.value) return 'Tour des ennemis'
     const turnOf = heroCombat.value.turnOf
     if (turnOf && turnOf !== heroId.value) return `Tour de ${run.value?.players?.[turnOf]?.name ?? 'ton allié'}`
@@ -8046,6 +8066,12 @@ function keyHandler(event) {
   if (!run.value || run.value.gameOver) {
     return
   }
+  // pendant la cinématique d'un boss, le jeu ne répond pas : seule Échap agit (elle la passe)
+  if (bossCinematic.value) {
+    event.preventDefault()
+    if (event.key === 'Escape') skipBossCinematic()
+    return
+  }
 
   const key = event.key.toLowerCase()
   if (key === 'escape' && !event.defaultPrevented && dismissChestEvent()) {
@@ -8926,16 +8952,9 @@ onBeforeUnmount(() => {
         </template>
       </RpgModal>
 
-      <!-- un boss change de phase : une courte cinématique, que chacun peut passer -->
-      <Transition name="boss-cine">
-        <div v-if="bossCinematic && run" class="boss-cine" :data-phase="bossCinematic.phase" role="dialog" aria-modal="true" :aria-label="`${bossCinematic.name} : ${bossCinematic.title}`" @click="skipBossCinematic" @keydown.esc="skipBossCinematic">
-          <p class="boss-cine__kicker">Phase {{ bossCinematic.phase + 1 }} sur {{ bossCinematic.of }}</p>
-          <div class="boss-cine__beast" :style="{ backgroundImage: `url('${bossCinematic.asset}')` }" aria-hidden="true"></div>
-          <h2 class="boss-cine__title">{{ bossCinematic.title }}</h2>
-          <p class="boss-cine__text">{{ bossCinematic.text }}</p>
-          <p class="boss-cine__regen">{{ bossCinematic.name.split(',')[0] }} retrouve toute sa vie.</p>
-          <button type="button" class="boss-cine__skip" data-sfx="tick" @click.stop="skipBossCinematic">Passer</button>
-        </div>
+      <!-- un boss change de phase : une cinématique en plusieurs plans, que chacun peut passer -->
+      <Transition name="bc-fade">
+        <BossCinematic v-if="bossCinematic && run" :key="bossCinematic.key" :scene="bossCinematic" @skip="skipBossCinematic" @done="endBossCinematic" />
       </Transition>
 
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
@@ -10913,161 +10932,6 @@ img[data-rarity="mythic"] {
 .location-toast-mods b.is-hard {
   color: #ff9d8a;
 }
-/* ── cinématique d'un boss qui change de phase ── */
-.boss-cine {
-  position: fixed;
-  inset: 0;
-  z-index: 400;
-  display: grid;
-  place-content: center;
-  justify-items: center;
-  gap: 0.7rem;
-  padding: 1.5rem;
-  text-align: center;
-  cursor: pointer;
-  background: radial-gradient(circle at 50% 52%, rgba(128, 26, 10, 0.95), rgba(10, 3, 3, 0.98) 72%);
-  animation: boss-cine-shake 0.55s 0.1s;
-}
-
-.boss-cine[data-phase='2'] {
-  background: radial-gradient(circle at 50% 52%, rgba(214, 78, 14, 0.96), rgba(14, 3, 2, 0.98) 74%);
-}
-
-.boss-cine__kicker {
-  margin: 0;
-  color: #ffc24a;
-  font: 700 1rem/1.2 var(--font-ui);
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-}
-
-.boss-cine__beast {
-  width: min(62vw, 46vh, 400px);
-  aspect-ratio: 1;
-  background-repeat: no-repeat;
-  background-size: 600% 100%;
-  image-rendering: pixelated;
-  filter: drop-shadow(0 0 28px rgba(255, 120, 40, 0.85));
-  animation: boss-cine-sprite 0.9s steps(6) infinite, boss-cine-rise 1.2s cubic-bezier(0.2, 0.9, 0.3, 1.2);
-}
-
-.boss-cine__title {
-  margin: 0;
-  color: #fff3b0;
-  font: 700 clamp(1.7rem, 6vw, 3rem)/1.1 var(--font-title, var(--font-ui));
-  text-shadow: 0 0 18px rgba(255, 110, 30, 0.9), 0 3px 0 #3a0d08;
-  animation: boss-cine-title 0.7s 0.25s both;
-}
-
-.boss-cine__text {
-  max-width: 34rem;
-  margin: 0;
-  color: #f4dcc0;
-  font: 500 1.05rem/1.45 var(--font-ui);
-}
-
-.boss-cine__regen {
-  margin: 0;
-  color: #a6e3a1;
-  font: 700 0.95rem/1.3 var(--font-ui);
-}
-
-.boss-cine__skip {
-  margin-top: 0.4rem;
-  min-height: 2.6rem;
-  padding: 0.45rem 1.4rem;
-  border: 2px solid #ffc24a;
-  border-radius: 4px;
-  background: rgba(20, 6, 4, 0.75);
-  color: #fff3b0;
-  font: 700 1rem/1 var(--font-ui);
-  cursor: pointer;
-}
-
-.boss-cine__skip:hover,
-.boss-cine__skip:focus-visible {
-  background: #5a1a0c;
-}
-
-.boss-cine-enter-active,
-.boss-cine-leave-active {
-  transition: opacity 0.3s ease;
-}
-
-.boss-cine-enter-from,
-.boss-cine-leave-to {
-  opacity: 0;
-}
-
-@keyframes boss-cine-sprite {
-  from { background-position: 0 0; }
-  to { background-position: 120% 0; }
-}
-
-@keyframes boss-cine-rise {
-  from { transform: translateY(18%) scale(0.6); opacity: 0; }
-  to { transform: none; opacity: 1; }
-}
-
-@keyframes boss-cine-title {
-  from { transform: scale(1.5); opacity: 0; letter-spacing: 0.3em; }
-  to { transform: none; opacity: 1; letter-spacing: normal; }
-}
-
-@keyframes boss-cine-shake {
-  0%, 100% { transform: none; }
-  20% { transform: translate(-6px, 3px); }
-  40% { transform: translate(5px, -4px); }
-  60% { transform: translate(-4px, -2px); }
-  80% { transform: translate(3px, 2px); }
-}
-
-/* écran bas (téléphone couché) : la bête à gauche, le texte à droite — tout tient sans défiler */
-@media (max-height: 520px) {
-  .boss-cine {
-    grid-template-columns: auto minmax(0, 26rem);
-    grid-template-areas: 'beast kicker' 'beast title' 'beast text' 'beast regen' 'beast skip';
-    align-items: center;
-    gap: 0.4rem 1.5rem;
-    padding: 0.8rem 1.2rem;
-  }
-
-  .boss-cine__beast {
-    grid-area: beast;
-    width: min(70vh, 38vw);
-  }
-
-  .boss-cine__kicker {
-    grid-area: kicker;
-  }
-
-  .boss-cine__title {
-    grid-area: title;
-    font-size: clamp(1.5rem, 8vh, 2.2rem);
-  }
-
-  .boss-cine__text {
-    grid-area: text;
-  }
-
-  .boss-cine__regen {
-    grid-area: regen;
-  }
-
-  .boss-cine__skip {
-    grid-area: skip;
-    margin-top: 0.2rem;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .boss-cine,
-  .boss-cine__beast,
-  .boss-cine__title {
-    animation: none;
-  }
-}
-
 .location-toast-mods b.is-coop {
   color: #9fd6ff;
 }

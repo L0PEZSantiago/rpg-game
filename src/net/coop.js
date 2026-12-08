@@ -54,6 +54,7 @@ export const GUEST_ACTIONS = new Set([
   'useConsumable',
   'craftItem',
   'skipCombatIntro',
+  'skipBossCinematic',
   'enterHub',
   'navigateToMap',
   'startNextLevel',

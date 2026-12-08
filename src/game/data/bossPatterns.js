@@ -371,6 +371,25 @@ export const BOSS_PATTERNS = {
     gates: [0.3, 0.2],
     phaseNames: ['Le Gardien', 'La Meute enragée', 'Le Brasier des Enfers'],
     phaseAssets: ['/assets/sprites/cerberus/cerberus-idle.png', '/assets/sprites/cerberus/cerberus-phase2.png', '/assets/sprites/cerberus/cerberus-phase3.png'],
+    // Ce que montre la cinématique à l'entrée de chaque phase (ui/components/BossCinematic.vue) : l'ancienne
+    // allure qui chancelle, un gros plan sur une tête dont l'œil s'ouvre (`panels` : une tête, ou trois côte
+    // à côte), la nouvelle allure qui rugit. Planches de six images ; `w` × `h` : une image, en points du dessin ;
+    // `ground` : la ligne où il pose les pattes ; `eyes` : la ligne des yeux du gros plan.
+    cinematics: [
+      null,
+      {
+        wounded: { src: '/assets/sprites/cerberus/cerberus-cine-wounded-1.png', w: 64, h: 64, ground: 60 },
+        closeUp: { src: '/assets/sprites/cerberus/cerberus-cine-eye-2.png', w: 96, h: 72, eyes: 34 },
+        roar: { src: '/assets/sprites/cerberus/cerberus-cine-roar-2.png', w: 80, h: 84, ground: 78 },
+        panels: 1,
+      },
+      {
+        wounded: { src: '/assets/sprites/cerberus/cerberus-cine-wounded-2.png', w: 64, h: 64, ground: 60 },
+        closeUp: { src: '/assets/sprites/cerberus/cerberus-cine-eye-3.png', w: 96, h: 72, eyes: 34 },
+        roar: { src: '/assets/sprites/cerberus/cerberus-cine-roar-3.png', w: 80, h: 84, ground: 78 },
+        panels: 3,
+      },
+    ],
     extraSkills: [
       // deuxième phase
       {

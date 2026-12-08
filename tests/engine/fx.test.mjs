@@ -182,3 +182,61 @@ test('Cerbère : chacune de ses attaques a son animation et son bruitage', async
   }
   for (const id of Object.keys(fx.BOSS_FX)) assert.ok(skills.some((skill) => skill.id === id), `${id} est encore une attaque de Cerbère`)
 })
+
+test('la cinématique d’un boss : un plan qui tient dans l’attente du moteur, des bruitages et des images qui existent', async () => {
+  const { engine, data } = game
+  const { existsSync } = await import('node:fs')
+  const cine = await game.load('/src/ui/fx/bossCinematic.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+
+  for (const panels of [1, 3]) {
+    const plan = cine.cinematicPlan({ panels })
+    assert.deepEqual(plan.shots.map((shot) => shot.id), ['fall', 'wake', 'roar', 'name', 'out'], 'quatre plans, puis le fondu')
+    assert.equal(plan.shots[0].at, 0)
+    plan.shots.slice(1).forEach((shot, index) => assert.ok(shot.at >= plan.shots[index].at + 600, `${shot.id} : chaque plan dure`))
+    assert.ok(plan.total > plan.shots.at(-1).at + 300, 'le fondu a le temps de finir')
+    // le combat attend un peu plus longtemps que la scène : elle démarre un instant plus tard chez un invité
+    assert.ok(engine.BOSS_CINEMATIC_MS >= plan.total + 300, `le moteur attend ${engine.BOSS_CINEMATIC_MS} ms pour une scène de ${plan.total} ms`)
+    assert.ok(engine.BOSS_CINEMATIC_MS <= plan.total + 1000, 'sans traîner après la fin')
+    for (const cue of plan.cues) {
+      assert.ok(sfx.SFX_NAMES.includes(cue.sfx), `le bruitage « ${cue.sfx} » existe`)
+      assert.ok(cue.at >= 0 && cue.at < plan.shots.at(-1).at, `« ${cue.sfx} » sonne pendant la scène`)
+    }
+    // un éclat par regard qui s'ouvre, pendant le gros plan
+    const wake = plan.shots.find((shot) => shot.id === 'wake').at
+    const roar = plan.shots.find((shot) => shot.id === 'roar').at
+    const glints = plan.cues.filter((cue) => cue.sfx === 'cine-glint')
+    assert.equal(glints.length, panels)
+    for (const glint of glints) assert.ok(glint.at > wake && glint.at < roar, 'l’éclat tombe dans le gros plan')
+    assert.equal(cine.closeUpTimings(panels).length, panels)
+    for (const eye of cine.closeUpTimings(panels)) assert.ok(wake + eye.delay + eye.duration <= roar - 200, 'chaque œil est ouvert avant le plan suivant')
+  }
+  // mouvement réduit : le carton seul, plus court
+  const calm = cine.cinematicPlan({ panels: 3, calm: true })
+  assert.deepEqual(calm.shots.map((shot) => shot.id), ['name', 'out'])
+  assert.ok(calm.total < cine.CINEMATIC_TOTAL_MS)
+  for (const cue of calm.cues) assert.ok(sfx.SFX_NAMES.includes(cue.sfx))
+
+  // chaque boss à paliers : une scène par phase qui s'ouvre, avec ses trois planches sur le disque
+  let scenes = 0
+  for (const template of Object.values(data.ENEMY_TEMPLATES)) {
+    const pattern = template.pattern
+    if (!pattern?.gates) continue
+    assert.equal(pattern.cinematics?.length, pattern.phases.length, `${template.id} : une entrée par phase`)
+    assert.equal(pattern.cinematics[0], null, 'pas de scène pour la première phase')
+    pattern.cinematics.slice(1).forEach((scene, index) => {
+      scenes += 1
+      const label = `${template.id}, phase ${index + 2}`
+      for (const part of ['wounded', 'closeUp', 'roar']) {
+        const art = scene[part]
+        assert.match(art.src, /^\/assets\/sprites\/[a-z0-9/-]+\.png$/, `${label} : ${part}`)
+        assert.ok(existsSync(`.${art.src}`), `${label} : ${art.src} est sur le disque`)
+        assert.ok(art.w > 0 && art.h > 0, `${label} : ${part} a une taille`)
+      }
+      assert.ok(scene.wounded.ground > 0 && scene.wounded.ground <= scene.wounded.h && scene.roar.ground > 0 && scene.roar.ground <= scene.roar.h, `${label} : la ligne du sol`)
+      assert.ok(scene.closeUp.eyes > 0 && scene.closeUp.eyes < scene.closeUp.h, `${label} : la ligne des yeux`)
+      assert.ok([1, 3].includes(scene.panels), `${label} : une tête ou trois`)
+    })
+  }
+  assert.equal(scenes, 2, 'Cerbère : deux scènes')
+})

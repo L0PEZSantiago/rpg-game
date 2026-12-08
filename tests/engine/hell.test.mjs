@@ -384,9 +384,10 @@ test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune
     assert.match(bo.eventLog.join(' '), /La deuxième tête de Cerbère s’éveille/, 'Bo le lit aussi')
     assert.deepEqual([cerberus.phase, cerberus.alive], [1, true], 'la carte s’en souvient')
     // le combat attend la fin de la cinématique
-    assert.equal(engine.BOSS_CINEMATIC_MS, 4200)
+    assert.ok(engine.BOSS_CINEMATIC_MS >= 8000, 'une vraie scène, pas un simple écran')
     const timer = run.clock.combats[battle.id]
-    assert.ok(timer && timer.introUntil >= run.clock.t + 4000, 'Cerbère ne rejoue pas avant la fin de la cinématique')
+    assert.equal(timer.introUntil, run.clock.t + engine.BOSS_CINEMATIC_MS, 'Cerbère ne rejoue pas avant la fin de la cinématique')
+    assert.ok(!battle.cinematic.done && !battle.cinematic.skipped, 'elle commence : personne ne l’a passée')
     assert.equal(timer.phaseEndsAt, run.clock.t + 30000 + engine.BOSS_CINEMATIC_MS, 'le sablier des joueurs est rallongé d’autant')
     // ce que voit un invité (une copie de la campagne) : la même cinématique, la même phase
     const mirror = saved(run)
@@ -536,4 +537,103 @@ test('Cerbère se joue en trois phases : un héros bien équipé les voit toutes
   // trois barres de vie à vider : un combat long, mais pas interminable
   const turns = mean(won.map((fight) => fight.turns))
   assert.ok(turns >= 9 && turns <= 20, `${turns.toFixed(1)} tours en moyenne pour le vaincre`)
+})
+
+test('la cinématique : chacun peut la passer, et le combat reprend quand tous ceux qui se battent l’ont passée', async () => {
+  const { engine } = game
+  const net = await game.load('/src/net/coop.js')
+  assert.ok(net.GUEST_ACTIONS.has('skipBossCinematic'), 'l’action est ouverte aux invités')
+
+  /** Ana et Bo contre Cerbère ; `openNext` porte le coup qui ouvre la phase suivante. */
+  const duel = (body) => withKeeper(({ run, state, keeper }) => {
+    answer(run, 'p1', state, keeper, true)
+    const hellId = state.secretPortal.targetMapId
+    for (const pid of run.playerOrder) engine.navigateToMap(run, pid, hellId)
+    const cerberus = run.world.maps[hellId].enemies[0]
+    for (const pid of run.playerOrder) {
+      engine.syncVitals(run, pid, true)
+      engine.startCombat(run, pid, cerberus)
+    }
+    const battle = engine.combatOf(run, 'p1')
+    assert.deepEqual(battle.participants, ['p1', 'p2'], 'tous les deux se battent')
+    engine.tickWorld(run, 50)
+    const openNext = () => {
+      const before = battle.patternPhase ?? 0
+      for (let guard = 0; guard < 40 && engine.combatOf(run, 'p1') && (battle.patternPhase ?? 0) === before; guard += 1) {
+        for (const pid of run.playerOrder) engine.syncVitals(run, pid, true)
+        battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+        if (battle.actor === 'enemy') {
+          engine.runEnemyTurn(run, 'p1')
+          continue
+        }
+        const actor = battle.turnOf ?? 'p1'
+        battle.enemyHp = 1
+        if (!engine.playerNormalAttack(run, actor)?.ok) engine.endPlayerTurn(run, actor)
+      }
+      assert.equal(battle.patternPhase, before + 1, 'la phase suivante est ouverte')
+    }
+    /** Le monde avance de `ms` (par petits pas, comme en jeu). */
+    const wait = (ms) => {
+      const until = run.clock.t + ms
+      for (let guard = 0; guard < 2000 && run.clock.t < until; guard += 1) engine.tickWorld(run, Math.min(50, until - run.clock.t))
+    }
+    body({ run, battle, openNext, wait, timer: () => run.clock.combats[battle.id] })
+  }, { players: 2 })
+
+  duel(({ run, battle, openNext, wait, timer }) => {
+    // hors cinématique : rien à passer
+    assert.equal(engine.skipBossCinematic(run, 'p1').ok, false)
+
+    // deuxième phase : Ana passe la scène, Bo la regarde jusqu'au bout
+    openNext()
+    const until = timer().introUntil
+    assert.equal(until, run.clock.t + engine.BOSS_CINEMATIC_MS)
+    wait(2000)
+    assert.ok(!battle.cinematic.done, 'le combat attend')
+    // l'annonce de combat de Bo, qui vient d'arriver, se termine : elle n'écourte pas la scène
+    assert.equal(engine.skipCombatIntro(run, 'p2').ok, true)
+    wait(200)
+    assert.deepEqual([timer().introUntil, Boolean(battle.cinematic.done)], [until, false], 'la fin d’une annonce de combat ne coupe pas la cinématique')
+    assert.deepEqual(engine.skipBossCinematic(run, 'p1'), { ok: true, waiting: 1 })
+    assert.deepEqual(engine.skipBossCinematic(run, 'p1'), { ok: true, waiting: 1 }, 'la passer deux fois ne compte pas double')
+    assert.deepEqual([timer().introUntil, Boolean(battle.cinematic.done)], [until, false], 'Bo regarde encore : rien ne reprend')
+    assert.deepEqual(saved(run).combats[0].cinematic.skipped, ['p1'], 'l’invité le sait aussi')
+    // … et tant que Bo regarde, personne n'agit : ni Ana qui l'a passée, ni Bo
+    const lifeBefore = battle.enemyHp
+    for (const pid of ['p1', 'p2']) {
+      const refused = engine.playerNormalAttack(run, pid)
+      assert.equal(refused.ok, false)
+      if (pid === (battle.turnOf ?? 'p1')) assert.match(refused.reason, /scène n’est pas finie/)
+    }
+    assert.equal(battle.enemyHp, lifeBefore, 'aucun coup n’est parti')
+    wait(engine.BOSS_CINEMATIC_MS)
+    assert.equal(battle.cinematic.done, true, 'son temps écoulé, elle est finie pour tout le monde')
+    assert.equal(engine.skipBossCinematic(run, 'p2').ok, false, 'plus rien à passer')
+
+    // troisième phase : tous les deux la passent, le combat reprend aussitôt — et le sablier rend le temps prêté
+    openNext()
+    assert.deepEqual([battle.cinematic.seq, Boolean(battle.cinematic.done), battle.cinematic.skipped ?? null], [2, false, null], 'une scène neuve')
+    const clock = timer()
+    const started = run.clock.t
+    // (le sablier du joueur dont c'est le tour : trente secondes, rallongées de la durée de la scène à son ouverture)
+    clock.phaseEndsAt = started + 30000 + engine.BOSS_CINEMATIC_MS
+    wait(1500)
+    assert.deepEqual(engine.skipBossCinematic(run, 'p2'), { ok: true, waiting: 1 })
+    assert.ok(clock.introUntil > run.clock.t)
+    assert.deepEqual(engine.skipBossCinematic(run, 'p1'), { ok: true, waiting: 0 })
+    assert.ok(clock.introUntil <= run.clock.t, 'Cerbère n’attend plus')
+    assert.equal(battle.cinematic.done, true)
+    assert.equal(clock.phaseEndsAt, started + 30000 + (run.clock.t - started), 'le sablier n’a perdu que le temps réellement regardé')
+    // celui qui regarde depuis la salle sans se battre ne passe rien pour les autres
+    assert.equal(engine.skipBossCinematic(run, 'p3')?.ok ?? false, false)
+  })
+
+  // un joueur absent (déconnecté) ne fait attendre personne
+  duel(({ run, battle, openNext, timer }) => {
+    openNext()
+    run.players.p2.away = true
+    assert.deepEqual(engine.skipBossCinematic(run, 'p1'), { ok: true, waiting: 0 })
+    assert.ok(timer().introUntil <= run.clock.t)
+    assert.equal(battle.cinematic.done, true)
+  })
 })

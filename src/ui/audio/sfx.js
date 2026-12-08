@@ -72,6 +72,22 @@ function tone({ type = 'triangle', from, to = from, at = 0, dur = 0.08, gain = 0
   osc.stop(start + dur + 0.02)
 }
 
+/** Note qui enfle puis retombe (bourdon, rugissement) : le sommet arrive à `peak` de sa durée. */
+function swell({ type = 'sine', from, to = from, at = 0, dur = 1, gain = 0.1, peak = 0.6 }) {
+  const start = ctx.currentTime + at
+  const osc = ctx.createOscillator()
+  const env = ctx.createGain()
+  osc.type = type
+  osc.frequency.setValueAtTime(from, start)
+  if (to !== from) osc.frequency.exponentialRampToValueAtTime(Math.max(20, to), start + dur)
+  env.gain.setValueAtTime(0.0001, start)
+  env.gain.exponentialRampToValueAtTime(gain, start + dur * peak)
+  env.gain.exponentialRampToValueAtTime(0.0001, start + dur)
+  osc.connect(env).connect(out)
+  osc.start(start)
+  osc.stop(start + dur + 0.02)
+}
+
 /** Souffle filtré (froissement, frottement) dont la couleur glisse de `from` à `to`. */
 function noise({ from, to = from, at = 0, dur = 0.1, gain = 0.06, q = 1.1 }) {
   if (!noiseBuffer) {
@@ -426,6 +442,51 @@ const RECIPES = {
     tone({ type: 'sawtooth', from: 110, to: 70, dur: 0.6, gain: 0.1 })
     tone({ type: 'sawtooth', from: 165, to: 95, dur: 0.6, gain: 0.05 })
     noise({ from: 500, to: 1400, dur: 0.6, gain: 0.08, q: 0.7 })
+  },
+  /* ── cinématique d'un boss (ui/fx/bossCinematic.js) ── */
+  /** l'air qui s'alourdit : un bourdon grave qui enfle */
+  'cine-drone': () => {
+    swell({ from: 55, to: 62, dur: 2.8, gain: 0.2, peak: 0.75 })
+    swell({ type: 'sawtooth', from: 55.6, to: 82, dur: 2.8, gain: 0.03, peak: 0.8 })
+    noise({ from: 90, to: 260, dur: 2.6, gain: 0.05, q: 0.6 })
+  },
+  /** un battement de cœur, lourd */
+  'cine-heart': () => {
+    tone({ type: 'sine', from: 72, to: 38, dur: 0.22, gain: 0.36 })
+    tone({ type: 'sine', from: 62, to: 34, at: 0.2, dur: 0.3, gain: 0.26 })
+  },
+  /** des maillons qui cèdent */
+  'cine-chains': () => {
+    ;[0, 0.13, 0.31].forEach((at, index) => {
+      noise({ from: 3400 - index * 300, to: 1700, at, dur: 0.09, gain: 0.08, q: 4 })
+      tone({ type: 'square', from: 560 - index * 60, to: 190, at, dur: 0.1, gain: 0.04 })
+    })
+  },
+  /** l'œil qui s'ouvre : un éclat aigu sur un coup sourd */
+  'cine-glint': () => {
+    tone({ from: 1760, to: 2640, dur: 0.5, gain: 0.05 })
+    tone({ type: 'sine', from: 3520, at: 0.02, dur: 0.35, gain: 0.02 })
+    tone({ type: 'sine', from: 92, to: 44, dur: 0.5, gain: 0.26 })
+  },
+  /** le rugissement des trois gueules, l'une après l'autre */
+  'cine-roar': () => {
+    ;[[128, 60, 0], [152, 70, 0.12], [176, 82, 0.24]].forEach(([from, to, at]) => {
+      swell({ type: 'sawtooth', from, to, at, dur: 1.5, gain: 0.09, peak: 0.25 })
+      swell({ type: 'square', from: from / 2, to: to / 2, at, dur: 1.5, gain: 0.035, peak: 0.25 })
+    })
+    noise({ from: 380, to: 1900, dur: 0.5, gain: 0.1, q: 0.6 })
+    noise({ from: 1900, to: 500, at: 0.5, dur: 1.1, gain: 0.08, q: 0.6 })
+  },
+  /** le volcan qui éclate */
+  'cine-erupt': () => {
+    tone({ type: 'sine', from: 96, to: 27, dur: 1.3, gain: 0.42 })
+    noise({ from: 220, to: 60, dur: 1.5, gain: 0.22, q: 0.5 })
+    noise({ from: 2600, to: 500, at: 0.1, dur: 1.0, gain: 0.05, q: 1 })
+  },
+  /** le carton du titre : un glas */
+  'cine-toll': () => {
+    ;[[49, 3.2, 0.12], [98, 3.0, 0.2], [116.5, 2.4, 0.07], [147, 2.2, 0.06], [196, 1.8, 0.05], [246, 1.4, 0.03]].forEach(([freq, dur, gain]) => tone({ type: 'sine', from: freq, dur, gain }))
+    noise({ from: 900, to: 300, dur: 0.08, gain: 0.05, q: 1 })
   },
   /** crachat de venin : le jet, l'éclaboussure */
   'fx-spit': () => {

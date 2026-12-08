@@ -1801,6 +1801,7 @@ export const ENEMY_TEMPLATES = Object.fromEntries(
               gates: BOSS_PATTERNS[templateId].gates ?? null,
               phaseNames: BOSS_PATTERNS[templateId].phaseNames ?? null,
               phaseAssets: BOSS_PATTERNS[templateId].phaseAssets ?? null,
+              cinematics: BOSS_PATTERNS[templateId].cinematics ?? null,
             }
           : null,
       },
