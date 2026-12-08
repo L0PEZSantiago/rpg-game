@@ -4520,6 +4520,50 @@ watch(
  */
 const floorCoopView = computed(() => (run.value && hero.value ? floorCoopOf(run.value, hero.value.mapId) : null))
 
+/*
+ * Les règles de l'étage (modificateurs, événement, défi à plusieurs) ne couvrent pas la carte : le
+ * bandeau d'arrivée les annonce, puis elles tiennent sous une pastille posée sur le cadre, qu'un appui
+ * déplie un moment. Sur téléphone debout la liste tombe sous la carte : elle s'y déplie aussi d'elle-même
+ * un instant quand l'événement ou le défi avance.
+ */
+const RULES_SHOWN_MS = { progress: 3500, asked: 10000 }
+const rulesOpen = ref(false)
+let rulesTimer = null
+const floorRulesCount = computed(() => floorModifiersView.value.length + (floorEventView.value ? 1 : 0) + (floorCoopView.value ? 1 : 0))
+const floorRulesHard = computed(() => floorModifiersView.value.some((modifier) => modifier.hard))
+
+function showRules(ms) {
+  window.clearTimeout(rulesTimer)
+  rulesOpen.value = true
+  rulesTimer = window.setTimeout(() => { rulesOpen.value = false }, ms)
+}
+
+function toggleRules() {
+  if (!rulesOpen.value) {
+    showRules(RULES_SHOWN_MS.asked)
+    return
+  }
+  window.clearTimeout(rulesTimer)
+  rulesOpen.value = false
+}
+
+watch(
+  // (une autre carte, ou le départ au campement : la liste se replie)
+  () => (hero.value && hero.value.phase !== 'hub' ? hero.value.mapId : null),
+  () => {
+    window.clearTimeout(rulesTimer)
+    rulesOpen.value = false
+  },
+)
+watch(
+  () => `${floorEventView.value?.status}|${floorEventView.value?.progress}|${floorCoopView.value?.status}|${floorCoopView.value?.progress}`,
+  (now, before) => {
+    // (seulement là où la liste ne couvre rien : téléphone debout)
+    const below = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px) and (orientation: portrait)').matches
+    if (before !== undefined && below && floorRulesCount.value && !heroCombat.value) showRules(RULES_SHOWN_MS.progress)
+  },
+)
+
 function explainFloorCoop() {
   const coop = floorCoopView.value
   if (coop) setInfo(`${coop.name} : ${coop.text}`)
@@ -8714,61 +8758,77 @@ onBeforeUnmount(() => {
             <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
               Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
             </span>
-            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared || hero.burning || hero.stealth" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
-              <button
-                v-for="modifier in floorModifiersView"
-                :key="modifier.id"
-                type="button"
-                class="gs-mod rpg-chip"
-                :class="{ 'is-hard': modifier.hard }"
-                v-tip="modifier.text"
-                :aria-label="`${modifier.name} : ${modifier.text}`"
-                data-sfx="tick"
-                @click="explainFloorModifier(modifier)"
+            <!-- le bord gauche du cadre : parties de la carte, règles de l'étage (repliées), états du héros. Rien n'est posé sur la carte. -->
+            <div v-if="mapPartView || floorRulesCount || hero.snared || hero.burning || hero.stealth" class="gs-map__edge">
+              <span
+                v-if="mapPartView"
+                v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
+                class="gs-map__part rpg-chip"
+                :aria-label="`Partie ${mapPartView.current} sur ${mapPartView.total}`"
               >
-                {{ modifier.name }}<small v-if="modifier.id === 'thick_mist' && caveSky.storm">zone {{ caveSky.storm.radius }}</small>
-              </button>
-              <!-- le héros est pris dans un piège à mâchoires -->
-              <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège : un allié doit te libérer</span>
-              <!-- le héros a pris feu dans un jet de flammes : la brûlure le suit encore quelques pas -->
+                <i v-for="n in mapPartView.total" :key="n" :class="{ 'is-here': n === mapPartView.current }"></i>
+              </span>
+              <!-- les règles de l'étage (déjà annoncées par le bandeau d'arrivée) : une pastille qui se déplie à la demande -->
+              <div v-if="floorRulesCount" class="gs-rules" :class="{ 'is-open': rulesOpen }">
+                <button
+                  type="button"
+                  class="gs-rules__toggle rpg-chip"
+                  :class="{ 'is-hard': floorRulesHard }"
+                  :aria-expanded="rulesOpen"
+                  aria-controls="gs-rules-list"
+                  :aria-label="`Règles de cet étage : ${floorRulesCount}`"
+                  data-sfx="tick"
+                  @click="toggleRules"
+                >
+                  <img :src="GLYPHS.scroll" alt="" /><b>{{ floorRulesCount }}</b><i class="gs-rules__caret" aria-hidden="true"></i>
+                </button>
+                <div v-show="rulesOpen" id="gs-rules-list" class="gs-rules__list" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+                  <button
+                    v-for="modifier in floorModifiersView"
+                    :key="modifier.id"
+                    type="button"
+                    class="gs-mod rpg-chip"
+                    :class="{ 'is-hard': modifier.hard }"
+                    v-tip="modifier.text"
+                    :aria-label="`${modifier.name} : ${modifier.text}`"
+                    data-sfx="tick"
+                    @click="explainFloorModifier(modifier)"
+                  >
+                    {{ modifier.name }}<small v-if="modifier.id === 'thick_mist' && caveSky.storm">zone {{ caveSky.storm.radius }}</small>
+                  </button>
+                  <!-- l'événement facultatif de l'étage, et où l'on en est -->
+                  <button
+                    v-if="floorEventView"
+                    type="button"
+                    class="gs-mod gs-mod--event rpg-chip"
+                    :class="`is-${floorEventView.status}`"
+                    v-tip="floorEventView.text"
+                    :aria-label="`Événement facultatif — ${floorEventView.name} : ${floorEventView.progress}`"
+                    data-sfx="tick"
+                    @click="explainFloorEvent"
+                  >
+                    <img :src="floorEventView.status === 'done' ? GLYPHS.check : GLYPHS.star" alt="" />{{ floorEventView.name }}<small>{{ floorEventView.progress }}</small>
+                  </button>
+                  <!-- le défi à plusieurs : la réserve et sa herse -->
+                  <button
+                    v-if="floorCoopView"
+                    type="button"
+                    class="gs-mod gs-mod--event gs-mod--coop rpg-chip"
+                    :class="`is-${floorCoopView.status}`"
+                    v-tip="floorCoopView.text"
+                    :aria-label="`Défi à plusieurs — ${floorCoopView.name} : ${floorCoopView.progress}`"
+                    data-sfx="tick"
+                    @click="explainFloorCoop"
+                  >
+                    <img :src="floorCoopView.status === 'done' ? GLYPHS.check : GLYPHS.lock" alt="" />{{ floorCoopView.name }}<small>{{ floorCoopView.progress }}</small>
+                  </button>
+                </div>
+              </div>
+              <!-- ce qui arrive au héros en ce moment : pris au piège, en feu, furtif -->
+              <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège</span>
               <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure : {{ hero.burning.steps }} pas</span>
-              <!-- l'assassin s'est fondu dans l'ombre : il lui reste tant de pas -->
               <span v-if="hero.stealth" class="gs-mod gs-mod--stealth rpg-chip" role="status">Furtif : {{ hero.stealth.steps }} pas</span>
-              <!-- l'événement facultatif de l'étage, et où l'on en est -->
-              <button
-                v-if="floorEventView"
-                type="button"
-                class="gs-mod gs-mod--event rpg-chip"
-                :class="`is-${floorEventView.status}`"
-                v-tip="floorEventView.text"
-                :aria-label="`Événement facultatif — ${floorEventView.name} : ${floorEventView.progress}`"
-                data-sfx="tick"
-                @click="explainFloorEvent"
-              >
-                <img :src="floorEventView.status === 'done' ? GLYPHS.check : GLYPHS.star" alt="" />{{ floorEventView.name }}<small>{{ floorEventView.progress }}</small>
-              </button>
-              <!-- le défi à plusieurs : la réserve et sa herse -->
-              <button
-                v-if="floorCoopView"
-                type="button"
-                class="gs-mod gs-mod--event gs-mod--coop rpg-chip"
-                :class="`is-${floorCoopView.status}`"
-                v-tip="floorCoopView.text"
-                :aria-label="`Défi à plusieurs — ${floorCoopView.name} : ${floorCoopView.progress}`"
-                data-sfx="tick"
-                @click="explainFloorCoop"
-              >
-                <img :src="floorCoopView.status === 'done' ? GLYPHS.check : GLYPHS.lock" alt="" />{{ floorCoopView.name }}<small>{{ floorCoopView.progress }}</small>
-              </button>
             </div>
-            <span
-              v-if="mapPartView"
-              v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
-              class="gs-map__part rpg-chip"
-              :aria-label="`Partie ${mapPartView.current} sur ${mapPartView.total}`"
-            >
-              <i v-for="n in mapPartView.total" :key="n" :class="{ 'is-here': n === mapPartView.current }"></i>
-            </span>
           <CaveCanvas
             :map-id="activeMap.id"
             :cols="activeMap.width"

@@ -75,15 +75,67 @@
 
 /* Carte en deux parties : deux pastilles, celle où l'on se trouve est allumée */
 /* les règles spéciales de l'étage : posées en haut à gauche de la carte, une par ligne */
-.gs-map__mods {
+/* le bord gauche du cadre : parties de la carte, règles de l'étage (repliées), états du héros — rien sur la carte */
+.gs-map__edge {
   position: absolute;
-  top: calc(var(--px) * 3);
-  left: calc(var(--px) * 3);
-  z-index: 2;
+  top: calc(var(--px) * -7);
+  left: calc(var(--px) * 2);
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+}
+
+/* les règles de l'étage : une pastille (leur nombre) qui se déplie */
+.gs-rules {
+  position: relative;
+}
+
+.gs .gs-rules__toggle.rpg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  margin: 0;
+  border: 0;
+  color: #a6e3a1;
+  font: 700 0.84rem/1.2 var(--font-ui);
+  cursor: pointer;
+}
+
+.gs .gs-rules__toggle.rpg-chip.is-hard {
+  color: #ff9d8a;
+}
+
+.gs-rules__toggle img {
+  width: calc(var(--px-ui) * 7);
+  height: calc(var(--px-ui) * 7);
+  image-rendering: pixelated;
+}
+
+.gs-rules__caret {
+  width: 0;
+  height: 0;
+  border: calc(var(--px-ui) * 2) solid transparent;
+  border-top-color: currentColor;
+  border-bottom-width: 0;
+  transition: rotate 120ms;
+}
+
+.gs-rules.is-open .gs-rules__caret {
+  rotate: 180deg;
+}
+
+/* dépliées à la demande, elles tombent sous la pastille : sous la carte sur téléphone debout, sur son coin ailleurs (le temps de les lire) */
+.gs-rules__list {
+  position: absolute;
+  top: calc(100% + var(--px-ui) * 2);
+  left: 0;
+  z-index: 3;
   display: grid;
   justify-items: start;
   gap: calc(var(--px-ui) * 2);
-  pointer-events: none;
+  width: max-content;
+  max-width: min(84vw, 24rem);
 }
 
 .gs .gs-mod.rpg-chip {
@@ -163,10 +215,6 @@
 }
 
 .gs-map__part.rpg-chip {
-  position: absolute;
-  top: calc(var(--px) * -7);
-  left: calc(var(--px) * 2);
-  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: calc(var(--px-ui) * 2);
@@ -1185,10 +1233,16 @@
 
 /* téléphone : le titre prend la largeur, la pastille de niveaux passe en bas du cadre */
 @media (max-width: 900px) and (orientation: portrait) {
+  /* les pastilles pendent sous le cadre : rien ne touche la carte */
   .gs-map__levels.rpg-chip,
-  .gs-map__part.rpg-chip {
-    top: auto;
-    bottom: calc(var(--px) * -5);
+  .gs-map__edge {
+    top: 100%;
+    bottom: auto;
+  }
+
+  /* (leur place, entre la carte et ce qui suit) */
+  .gs .gs-map {
+    margin-bottom: 1.6rem;
   }
 }
 
@@ -1254,10 +1308,12 @@
     margin-bottom: calc(var(--px) * 1);
   }
 
-  .gs-map__levels.rpg-chip,
-  .gs-map__part.rpg-chip {
-    top: auto;
-    bottom: calc(var(--px) * -5);
+  /* (les pastilles du cadre restent en haut : en bas elles sortiraient de l'écran et mordraient sur la carte.
+     Celle des niveaux passe à droite du cadre, pour ne pas couvrir la fin du titre.) */
+  .gs-map__levels.rpg-chip {
+    right: auto;
+    left: calc(100% + var(--px) * 1);
+    white-space: nowrap;
   }
 
   .gs-controls__actions {
