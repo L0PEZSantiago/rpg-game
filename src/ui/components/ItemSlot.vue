@@ -144,6 +144,10 @@ button.rpg-slot.rpg-slot:disabled {
   filter: drop-shadow(0 0 3px rgba(255, 110, 200, 0.9));
 }
 
+.rpg-slot__icon[data-rarity='unique'] {
+  filter: drop-shadow(0 0 3px rgba(255, 110, 20, 0.95)) drop-shadow(0 0 7px rgba(255, 60, 0, 0.6));
+}
+
 .rpg-slot.is-empty .rpg-slot__icon {
   filter: grayscale(1) brightness(0.55);
   opacity: 0.45;

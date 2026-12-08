@@ -85,9 +85,24 @@ export const RARITIES = {
     powerMultiplier: 1.85,
     valueMultiplier: 5,
   },
+  // au-dessus du mythique, couleur de lave : seul Cerbère en laisse (voir data/uniques.js)
+  unique: {
+    id: 'unique',
+    label: 'Unique',
+    color: '#ff6a12',
+    powerMultiplier: 2.1,
+    valueMultiplier: 8,
+  },
 }
 
+/** Les raretés qui se tirent au hasard et se transcendent, de la plus commune à la plus rare. */
 export const RARITY_ORDER = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic']
+
+/** La rareté « Unique » n'est pas du lot : ni tirée, ni atteinte par transcendance. */
+export const UNIQUE_RARITY = 'unique'
+
+/** Toutes les raretés, pour trier et comparer. */
+export const RARITY_RANKING = [...RARITY_ORDER, UNIQUE_RARITY]
 
 export const PLAYER_ASSET = '/assets/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Down-Sheet.png'
 export const KNIGHT_ASSET = "/assets/Entities/Npc's/Knight/Idle/Idle-Sheet.png"

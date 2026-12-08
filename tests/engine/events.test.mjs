@@ -493,60 +493,321 @@ test('brume qui avance : une colonne tous les huit pas ; dedans on voit à un pa
   }
 })
 
-test('autel à défendre : trois vagues l’une après l’autre, de plus en plus fortes ; la dernière repoussée, un coffre', () => {
+/** Les ennemis du combat de `pid`, tels que la carte les connaît. */
+function siegeFoes(run, pid = 'p1') {
+  const { engine } = game
+  const battle = engine.combatOf(run, pid)
+  const state = run.world.maps[battle.mapId]
+  return engine.combatFoes(battle).map((foe) => ({ ...foe, onMap: state.enemies.find((enemy) => enemy.id === foe.enemyRefId) }))
+}
+
+/** Donne la main à `pid` dans son combat (les ennemis, désarmés, jouent s'il le faut ; les alliés passent). */
+function handTo(run, pid) {
+  const { engine } = game
+  for (let guard = 0; guard < 12; guard += 1) {
+    const battle = engine.combatOf(run, pid)
+    if (!battle) return null
+    battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+    for (const foe of battle.reinforcements ?? []) foe.enemyStats = { ...foe.enemyStats, attack: 1 }
+    for (const member of battle.participants) engine.syncVitals(run, member, true)
+    if (battle.actor === 'enemy') {
+      engine.runEnemyTurn(run, battle.participants[0])
+      continue
+    }
+    const hand = engine.isGroupCombat(battle) ? (battle.turnOf ?? battle.participants[0]) : battle.participants[0]
+    if (hand === pid) return battle
+    engine.endPlayerTurn(run, hand)
+  }
+  throw new Error(`la main n’arrive jamais à ${pid}`)
+}
+
+/** Fait tomber l'ennemi `refId` du combat de `pid`, sans toucher aux autres. */
+function fell(run, refId, pid = 'p1') {
+  const { engine } = game
+  for (let guard = 0; guard < 60; guard += 1) {
+    const battle = handTo(run, pid)
+    if (!battle || !engine.combatFoes(battle).some((foe) => foe.enemyRefId === refId)) return
+    if (engine.isGroupCombat(battle)) assert.equal(engine.selectCombatTarget(run, pid, refId).ok, true)
+    const foe = battle.enemyRefId === refId ? battle : battle.reinforcements.find((entry) => entry.enemyRefId === refId)
+    foe.enemyHp = 1
+    foe.enemyEffects = []
+    if (battle.participants[0] === pid) battle.playerAp = Math.max(battle.playerAp, 4)
+    else battle.allies[pid].playerAp = Math.max(battle.allies[pid].playerAp, 4)
+    if (!engine.playerNormalAttack(run, pid)?.ok) engine.endPlayerTurn(run, pid)
+  }
+  throw new Error('l’ennemi ne tombe pas')
+}
+
+/** `pid` fuit son combat, à coup sûr. */
+function fleeFor(run, pid) {
+  const { engine } = game
+  const battle = handTo(run, pid)
+  if (battle.participants[0] === pid) battle.playerAp = 6
+  else battle.allies[pid].playerAp = 6
+  const random = Math.random
+  Math.random = () => 0
+  try {
+    const fled = engine.fleeCombat(run, pid)
+    assert.equal(fled.success, true, fled.reason)
+  } finally {
+    Math.random = random
+  }
+}
+
+test('autel à défendre : les vagues s’enchaînent dans le même combat, sans répit, puis le meneur ; lui tombé, un coffre', () => {
   const { engine } = game
   const { run, state, event, me, mapId } = withEvent('altar')
   const npc = state.npcs.find((entry) => entry.id === event.npcId)
   assert.equal(npc.role, 'defense_altar')
+  assert.match(npc.dialogue, /vagues/, 'la réplique de l’autel porte la règle')
+  assert.match(npc.dialogue, /meneur/)
   assert.deepEqual([event.wave, event.waves], [0, 3])
   assert.equal(engine.floorEventOf(run, mapId).progress, 'Vague 1/3')
   me.position = { ...state.start }
   if (steps(me.position, npc) > 1) assert.match(engine.defendAltar(run, 'p1', npc.id).reason, /Approche/)
   const chests = state.chests.length
+  const realBoss = state.enemies.find((enemy) => enemy.isBoss && enemy.alive)
+  assert.ok(realBoss, 'la carte a son boss')
+  standBeside(run, 'p1', npc)
+  engine.syncVitals(run, 'p1', true)
+  const goldBefore = me.gold
+  me.pendingLootModal = null
+  // (une montée de niveau soigne : on l'écarte, pour voir que rien d'autre ne le fait)
+  me.nextXp = 1e9
+  const called = engine.defendAltar(run, 'p1', npc.id)
+  assert.equal(called.ok, true, called.reason)
+  assert.equal(called.wave, 1)
+  const combatId = engine.combatOf(run, 'p1').id
+  assert.deepEqual(engine.combatOf(run, 'p1').siege, { npcId: npc.id, wave: 1, waves: 3, seq: 1 })
+  assert.equal(engine.defendAltar(run, 'p1', npc.id).ok, false, 'on ne rappelle pas l’autel en plein siège')
+
+  const sizes = []
   for (let wave = 1; wave <= 3; wave += 1) {
+    const battle = engine.combatOf(run, 'p1')
+    assert.equal(battle?.id, combatId, `vague ${wave} : c’est toujours le même combat`)
+    assert.equal(battle.siege.wave, wave)
+    assert.equal(battle.siege.seq, wave)
+    assert.equal(engine.floorEventOf(run, mapId).progress, `Vague ${wave}/3`)
+    const foes = siegeFoes(run)
+    sizes.push(foes.length)
+    for (const foe of foes) {
+      assert.equal(foe.onMap.wave, wave)
+      assert.equal(foe.onMap.alive, true)
+      assert.ok(!foe.onMap.leader && !foe.enemyIsBoss, 'un monstre ordinaire')
+      assert.ok(event.templates.includes(foe.enemyTemplateId), 'un monstre de l’étage')
+      assert.ok(steps(foe.onMap, npc) <= 4 || steps(foe.onMap, me.position) <= 4, 'il surgit tout près')
+    }
+    assert.equal(new Set(foes.map((foe) => `${foe.onMap.x},${foe.onMap.y}`)).size, foes.length, 'chacun sa case')
+    if (wave === 3) {
+      // seul face à deux monstres : personne n'attend, le tour n'a pas de durée
+      handTo(run, 'p1')
+      assert.equal(engine.isGroupCombat(engine.combatOf(run, 'p1')), true)
+      assert.equal(engine.teamPhaseRemaining(run, 'p1'), null)
+      const turn = engine.combatOf(run, 'p1').turn
+      for (let n = 0; n < 14; n += 1) engine.tickWorld(run, 5000)
+      const waiting = engine.combatOf(run, 'p1')
+      assert.equal(waiting.actor, 'player', 'la main reste au joueur')
+      assert.equal(waiting.turn, turn, 'son tour n’a pas été passé d’office')
+      assert.equal(waiting.phaseLeft, undefined, 'pas de sablier')
+      assert.ok(!me.eventLog.some((line) => /Temps écoulé/.test(line)))
+    }
+    // pas de répit : la blessure et les effets du héros passent d'une vague à l'autre
+    for (const foe of foes.slice(0, -1)) fell(run, foe.enemyRefId)
+    const last = handTo(run, 'p1')
+    me.hp = 7
+    last.playerEffects.push({ id: `mark-${wave}`, type: 'buff', stat: 'attackPercent', value: 0.01, turns: 9 })
+    const turnBefore = last.turn
+    const target = foes.at(-1).enemyRefId
+    for (let guard = 0; guard < 30 && siegeFoes(run).some((foe) => foe.enemyRefId === target); guard += 1) {
+      const now = engine.combatOf(run, 'p1')
+      assert.equal(now.actor, 'player')
+      if (engine.isGroupCombat(now)) engine.selectCombatTarget(run, 'p1', target)
+      const foe = now.enemyRefId === target ? now : now.reinforcements.find((entry) => entry.enemyRefId === target)
+      foe.enemyHp = 1
+      foe.enemyEffects = []
+      now.playerAp = 4
+      engine.playerNormalAttack(run, 'p1')
+    }
+    const after = engine.combatOf(run, 'p1')
+    assert.ok(after, `vague ${wave} repoussée : le combat ne se ferme pas`)
+    assert.equal(after.id, combatId)
+    assert.equal(me.hp, 7, 'le héros n’est pas soigné entre deux vagues')
+    assert.ok(after.playerEffects.some((effect) => effect.id === `mark-${wave}`), 'ses effets restent')
+    assert.equal(after.turn, turnBefore, 'le tour en cours continue')
+    assert.equal(after.actor, 'player')
+    assert.equal(event.wave, wave)
+    assert.equal(event.status, 'active')
+    assert.equal(state.chests.length, chests, 'pas de coffre avant la fin')
+    assert.ok(me.eventLog.some((line) => (wave < 3 ? new RegExp(`Vague ${wave + 1}/3`) : /meneur/).test(line)), 'le journal annonce la suite')
+  }
+  assert.deepEqual(sizes, [1, 1, 2], `monstres par vague : ${sizes.join(', ')}`)
+  assert.deepEqual([...engine.EVENT_RULES.altarWaveSizes], sizes)
+
+  // le meneur : le boss de la carte, amoindri, qui n'en est pas un pour la carte
+  const final = engine.combatOf(run, 'p1')
+  assert.equal(engine.floorEventOf(run, mapId).progress, 'Le meneur')
+  assert.equal(engine.combatFoes(final).length, 1)
+  assert.equal(final.enemyIsBoss, true, 'il se bat comme un boss')
+  assert.equal(final.enemyTemplateId, realBoss.templateId)
+  assert.deepEqual([final.siege.wave, final.siege.seq, final.siege.leader], [4, 4, true])
+  const leader = state.enemies.find((enemy) => enemy.id === final.enemyRefId)
+  assert.deepEqual([leader.isBoss, leader.leader, leader.wave], [false, 'boss', 4])
+  const leaderStats = { ...final.enemyStats }
+  fell(run, leader.id)
+  assert.equal(engine.combatOf(run, 'p1'), null, 'le siège est fini')
+  assert.equal(leader.alive, false)
+  assert.equal(event.status, 'done')
+  assert.equal(engine.floorEventOf(run, mapId).progress, 'Autel sauvé')
+  assert.equal(state.chests.length, chests + 1)
+  assert.equal(state.chests.at(-1).rarityBias, 'legendary')
+  assert.ok(steps(state.chests.at(-1), npc) <= 3, 'le coffre apparaît près de l’autel')
+  assert.ok(!state.bossDefeated && realBoss.alive, 'le boss de la carte garde toujours la sortie')
+  assert.equal(engine.defendAltar(run, 'p1', npc.id).ok, false, 'l’autel n’a plus besoin d’aide')
+
+  // le bilan additionne tout le siège, et le meneur laisse une pièce
+  const modal = me.pendingLootModal
+  assert.equal(modal.siege, true)
+  assert.equal(modal.enemyName, 'Les assaillants de l’autel')
+  assert.equal(modal.gold, me.gold - goldBefore, 'l’or des six combats')
+  assert.ok(modal.items.length >= 1, 'la pièce du meneur')
+  assert.ok(modal.xp > 0)
+  assert.deepEqual(campaignProblems(engine, run), [])
+
+  // amoindri : 70 % de la vie et 85 % de l'attaque du vrai boss
+  engine.syncVitals(run, 'p1', true)
+  me.pendingLootModal = null
+  engine.startCombat(run, 'p1', realBoss)
+  const real = engine.combatOf(run, 'p1').enemyStats
+  assert.ok(Math.abs(leaderStats.maxHp - real.maxHp * engine.EVENT_RULES.altarLeaderHp) <= 1, `vie ${leaderStats.maxHp} contre ${real.maxHp}`)
+  assert.ok(Math.abs(leaderStats.attack - real.attack * engine.EVENT_RULES.altarLeaderAttack) <= 1, `attaque ${leaderStats.attack} contre ${real.attack}`)
+  assert.ok(engine.EVENT_RULES.altarLeaderHp < 1 && engine.EVENT_RULES.altarLeaderAttack < 1)
+})
+
+test('autel : fuir ou tomber pendant le siège le fait repartir de sa première vague', () => {
+  const { engine } = game
+  const { run, state, event, me, mapId } = withEvent('altar')
+  const npc = state.npcs.find((entry) => entry.id === event.npcId)
+  const waveFoes = () => state.enemies.filter((enemy) => enemy.alive && enemy.wave)
+  const start = () => {
     standBeside(run, 'p1', npc)
     engine.syncVitals(run, 'p1', true)
     const called = engine.defendAltar(run, 'p1', npc.id)
     assert.equal(called.ok, true, called.reason)
-    assert.equal(called.wave, wave)
-    const battle = engine.combatOf(run, 'p1')
-    assert.ok(battle, `vague ${wave} : le combat s’engage`)
-    const foe = state.enemies.find((enemy) => enemy.id === battle.enemyRefId)
-    assert.equal(foe.wave, wave)
-    assert.ok(event.templates.includes(foe.templateId), 'un monstre de l’étage')
-    assert.ok(steps(foe, me.position) <= 2, 'il surgit tout près')
-    kill(run, foe)
-    assert.equal(event.wave, wave)
-    if (wave < 3) {
-      assert.equal(event.status, 'active')
-      assert.equal(engine.floorEventOf(run, mapId).progress, `Vague ${wave + 1}/3`)
-      assert.equal(state.chests.length, chests)
-    }
+    assert.equal(called.wave, 1)
+    assert.equal(siegeFoes(run).length, 1, 'la première vague')
   }
-  assert.equal(event.status, 'done')
-  assert.equal(engine.floorEventOf(run, mapId).progress, 'Autel sauvé')
-  assert.equal(state.chests.length, chests + 1)
-  assert.ok(steps(state.chests.at(-1), npc) <= 3, 'le coffre apparaît près de l’autel')
-  assert.equal(engine.defendAltar(run, 'p1', npc.id).ok, false, 'l’autel n’a plus besoin d’aide')
-  assert.deepEqual(campaignProblems(engine, run), [])
+  const toThirdWave = () => {
+    fell(run, siegeFoes(run)[0].enemyRefId)
+    assert.equal(event.wave, 1)
+    fell(run, siegeFoes(run)[0].enemyRefId)
+    assert.equal(event.wave, 2)
+    assert.equal(siegeFoes(run).length, 2, 'la troisième vague : deux monstres')
+  }
 
-  // chaque vague est plus forte que la précédente (+12 % par vague), à gabarit égal
-  const again = withEvent('altar')
-  const template = again.event.templates[0]
-  again.event.templates = [template]
-  const altar = again.state.npcs.find((entry) => entry.id === again.event.npcId)
-  const sizes = []
-  for (let wave = 1; wave <= 3; wave += 1) {
-    standBeside(again.run, 'p1', altar)
-    engine.syncVitals(again.run, 'p1', true)
-    assert.equal(engine.defendAltar(again.run, 'p1', altar.id).ok, true)
-    const battle = engine.combatOf(again.run, 'p1')
-    sizes.push(battle.enemyStats.maxHp)
-    // une vague à la fois : tant qu'elle vit, l'autel n'en appelle pas d'autre
-    kill(again.run, again.state.enemies.find((enemy) => enemy.id === battle.enemyRefId))
+  // fuite
+  start()
+  toThirdWave()
+  fleeFor(run, 'p1')
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.equal(waveFoes().length, 0, 'les assaillants se retirent')
+  assert.deepEqual([event.wave, event.status], [0, 'active'])
+  assert.equal(engine.floorEventOf(run, mapId).progress, 'Vague 1/3')
+  assert.ok(me.eventLog.some((line) => /se retirent/.test(line)))
+
+  // défaite
+  start()
+  toThirdWave()
+  const battle = handTo(run, 'p1')
+  const deaths = me.deaths
+  for (let guard = 0; guard < 20 && engine.combatOf(run, 'p1'); guard += 1) {
+    const now = engine.combatOf(run, 'p1')
+    now.enemyStats = { ...now.enemyStats, attack: 99999, critChance: 0 }
+    for (const foe of now.reinforcements ?? []) foe.enemyStats = { ...foe.enemyStats, attack: 99999 }
+    now.playerEffects = []
+    me.hp = 1
+    if (now.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
+    else engine.endPlayerTurn(run, 'p1')
   }
-  assert.ok(sizes[1] > sizes[0] && sizes[2] > sizes[1], `vagues de plus en plus coriaces : ${sizes.join(' → ')} PV`)
-  assert.ok(Math.abs(sizes[2] / sizes[0] - 1.24) < 0.03, `la troisième : +24 % (${(sizes[2] / sizes[0]).toFixed(2)})`)
+  assert.ok(battle)
+  assert.equal(me.deaths, deaths + 1, 'le héros est tombé')
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.equal(waveFoes().length, 0)
+  assert.deepEqual([event.wave, event.status], [0, 'active'])
+
+  // et l'on peut retenter : première vague de nouveau
+  start()
+  assert.deepEqual(campaignProblems(engine, run), [])
+})
+
+test('autel d’une ancienne sauvegarde : un assaillant resté là est écarté, le siège repart de sa première vague', () => {
+  const { engine } = game
+  const { run, state, event, me } = withEvent('altar')
+  const npc = state.npcs.find((entry) => entry.id === event.npcId)
+  // (avant, on appelait les vagues une à une : la deuxième attendait à côté de l'autel)
+  event.wave = 1
+  state.enemies.push({ id: 'wave_old', templateId: event.templates[0], x: npc.x, y: npc.y + 1, isBoss: false, alive: true, currentHp: 10, currentMana: 0, wave: 2 })
+  standBeside(run, 'p1', npc)
+  engine.syncVitals(run, 'p1', true)
+  const called = engine.defendAltar(run, 'p1', npc.id)
+  assert.equal(called.ok, true, called.reason)
+  assert.equal(called.wave, 1)
+  assert.ok(!state.enemies.some((enemy) => enemy.id === 'wave_old'), 'l’ancien assaillant a disparu')
+  assert.equal(event.wave, 0)
+  assert.deepEqual(siegeFoes(run).map((foe) => foe.onMap.wave), [1])
+  assert.ok(me.eventLog.some((line) => /Vague 1\/3/.test(line)))
+})
+
+test('autel à plusieurs : un allié rejoint le siège par l’autel, les vagues grossissent, et le siège tient si l’un s’en va', () => {
+  const { engine } = game
+  const { run, state, event } = withEvent('altar', 2)
+  const npc = state.npcs.find((entry) => entry.id === event.npcId)
+  // (pas de monstre libre alentour : seuls les assaillants comptent)
+  for (const enemy of state.enemies.filter((entry) => !entry.isBoss)) {
+    enemy.x = -40
+    enemy.y = -40
+  }
+  standBeside(run, 'p1', npc)
+  for (const pid of ['p1', 'p2']) engine.syncVitals(run, pid, true)
+  assert.equal(engine.defendAltar(run, 'p1', npc.id).ok, true)
+  const combat = engine.combatOf(run, 'p1')
+  run.players.p2.position = { ...run.players.p1.position }
+  const joined = engine.defendAltar(run, 'p2', npc.id)
+  assert.equal(joined.ok, true, joined.reason)
+  assert.equal(joined.joined, true)
+  assert.equal(engine.combatOf(run, 'p2'), combat, 'le même combat')
+  assert.deepEqual([...combat.participants].sort(), ['p1', 'p2'])
+  assert.equal(siegeFoes(run).length, 1, 'la première vague était déjà là')
+
+  // deuxième vague : un monstre seul, plus un par allié debout au combat
+  fell(run, siegeFoes(run)[0].enemyRefId)
+  assert.equal(event.wave, 1)
+  assert.equal(siegeFoes(run).length, 2)
+  for (const pid of ['p1', 'p2']) assert.ok(run.players[pid].eventLog.some((line) => /Vague 2\/3/.test(line)), `${pid} est prévenu`)
+
+  // l'un s'en va : le siège continue pour l'autre
+  fleeFor(run, 'p2')
+  assert.equal(engine.combatOf(run, 'p2'), null)
+  assert.equal(engine.combatOf(run, 'p1'), combat)
+  assert.deepEqual([event.wave, event.status], [1, 'active'], 'le siège n’est pas retombé')
+  assert.equal(siegeFoes(run).length, 2)
+  for (const foe of siegeFoes(run)) fell(run, foe.enemyRefId)
+  assert.equal(event.wave, 2)
+  assert.equal(siegeFoes(run).length, 2, 'seul de nouveau : deux monstres')
+
+  // enregistré en plein siège, le combat se retrouve tel quel et la suite arrive
+  const loaded = engine.hydrateRun(saved(run))
+  const again = engine.combatOf(loaded, 'p1')
+  assert.deepEqual(again.siege, combat.siege)
+  for (const foe of siegeFoes(run)) fell(run, foe.enemyRefId)
+  const final = engine.combatOf(run, 'p1')
+  assert.equal(final.siege.leader, true)
+  assert.equal(final.enemyIsBoss, true)
+  fell(run, final.enemyRefId)
+  assert.equal(event.status, 'done')
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.equal(state.chests.at(-1).rarityBias, 'legendary')
+  assert.ok(!state.bossDefeated)
+  assert.deepEqual(campaignProblems(engine, run), [])
 })
 
 test('à plusieurs : l’événement est le même pour tous, et un allié peut y prendre part', () => {

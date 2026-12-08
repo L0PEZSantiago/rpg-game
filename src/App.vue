@@ -9,7 +9,6 @@ import {
   MAPS,
   MATERIAL_LABELS,
   QUESTS,
-  RARITY_ORDER,
   RARITIES,
   RECIPES,
   RESOURCE_TABLE,
@@ -38,6 +37,7 @@ import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
 import StatusAuras from './ui/components/StatusAuras.vue'
 import BossCinematic from './ui/components/BossCinematic.vue'
+import ReflexTrial from './ui/components/ReflexTrial.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
 import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
@@ -93,6 +93,10 @@ import {
   sellValueForItem,
   upgradeCostInfo,
   unlockedSkills,
+  maxEnhancementLevel,
+  stabilityShardCost,
+  QTE_RULES,
+  qteDuration,
 } from './game/engine'
 import {
   MAX_CAMPAIGNS,
@@ -113,7 +117,7 @@ import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId
 import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
-import { MAP_ORDER } from './game/data'
+import { MAP_ORDER, RARITY_RANKING, UNIQUE_RARITY } from './game/data'
 import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -1296,7 +1300,6 @@ watch(
       closeUp: art?.closeUp ?? { ...still(scene.phase), eyes: 24 },
       panels: art?.panels ?? 1,
       backdrop: combatBackdrop.value,
-      group: (combat.participants?.length ?? 1) > 1,
     }
   },
   { immediate: true },
@@ -1332,7 +1335,6 @@ watch(
       closeUp: scene.closeUp,
       panels: scene.panels ?? 1,
       backdrop: combatBackdrop.value,
-      group: false,
     }
   },
   { immediate: true },
@@ -1468,10 +1470,7 @@ const forgeRarityUpgradeCost = computed(() =>
   run.value && forgeSelectedItemId.value ? rarityUpgradeCostInfo(run.value, heroId.value, forgeSelectedItemId.value) : null,
 )
 const forgeStabilityShardCost = computed(() => {
-  const item = forgeSelectedItem.value
-  if (!item) return 1
-  const level = item.enhancementLevel ?? 0
-  return item.rarity === 'legendary' && level === 4 ? 2 : 1
+  return stabilityShardCost(forgeSelectedItem.value)
 })
 const forgeSocketInfo = computed(() =>
   run.value && forgeSelectedItemId.value ? socketInfoForItem(run.value, heroId.value, forgeSelectedItemId.value, { atNpc: Boolean(spiritSocketerModal.value) }) : null,
@@ -1612,7 +1611,7 @@ function wieldInfo(item) {
   return { ok, text: ok ? `Maniable par : ${list}` : `Maniable par : ${list} — pas par ton ${classDisplayName(classId)}` }
 }
 function rarityRank(rarity) {
-  const index = RARITY_ORDER.indexOf(rarity)
+  const index = RARITY_RANKING.indexOf(rarity)
   return index < 0 ? -1 : index
 }
 
@@ -2230,6 +2229,8 @@ const audioPools = new Map()
 let uiSoundsPrimed = false
 const combatPlayerState = ref('idle')
 const combatEnemyState = ref('idle')
+/** Compte les ennemis entrés en scène pendant un duel (vagues d'un autel) : chaque entrée rejoue son animation. */
+const combatEnemyEntrance = ref(0)
 const combatStateTokens = reactive({
   player: 0,
   enemy: 0,
@@ -2328,6 +2329,61 @@ const combatSceneStyle = computed(() => {
     backgroundImage: `radial-gradient(circle at 52% 110%, ${glowColor}, transparent 46%), linear-gradient(178deg, rgba(7, 16, 22, 0.82), rgba(3, 9, 13, 0.96))`,
   }
 })
+/**
+ * Une épreuve de réflexes (l'attaque annoncée d'un boss part) : celle que le joueur doit jouer, ou null.
+ * Elle reste à l'écran, réponse donnée, jusqu'à ce que le combat reprenne (à plusieurs : quand tous ont répondu).
+ */
+const reflexTrial = computed(() => {
+  const qte = heroCombat.value?.qte
+  if (!qte || qte.done || !qte.for?.includes(heroId.value) || bossCinematic.value) return null
+  return {
+    seq: qte.seq,
+    kind: qte.kind,
+    name: qte.name,
+    duration: qteDuration(qte),
+    arrows: qte.arrows ?? [],
+    beat: qte.beat ?? QTE_RULES.arrowBeatMs[0],
+    lead: QTE_RULES.arrowLeadMs,
+    answered: qte.answers?.[heroId.value] !== undefined,
+  }
+})
+/** L'épreuve montrée à l'écran : la même, gardée un instant après la réponse pour que le verdict se lise. */
+const shownTrial = ref(null)
+let shownTrialTimer = null
+watch(
+  reflexTrial,
+  (trial) => {
+    window.clearTimeout(shownTrialTimer)
+    if (trial) {
+      // (la même épreuve garde son composant : seule une nouvelle le remplace)
+      if (shownTrial.value?.seq !== trial.seq) shownTrial.value = trial
+    } else if (shownTrial.value) {
+      shownTrialTimer = window.setTimeout(() => { shownTrial.value = null }, heroCombat.value ? 750 : 0)
+    }
+  },
+  { immediate: true },
+)
+/** Écran tactile : la croix de flèches de l'épreuve se fait grande, sous le pouce. */
+const touchScreen = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none), (pointer: coarse)').matches
+
+async function answerReflex(seq, value) {
+  if (!run.value || !heroCombat.value) return
+  await act('answerQte', seq, value)
+}
+
+/** Un autel assiégé : la vague en cours (ou le meneur), que l'écran de combat annonce quand elle surgit. */
+const combatSiegeView = computed(() => {
+  const siege = heroCombat.value?.siege
+  if (!siege) return null
+  return { seq: siege.seq ?? 1, text: siege.leader ? 'Le meneur' : `Vague ${siege.wave}/${siege.waves}`, leader: Boolean(siege.leader) }
+})
+watch(
+  () => combatSiegeView.value?.seq ?? 0,
+  (seq, previous) => {
+    // (la première vague a déjà le bruit de l'entrée en combat)
+    if (seq > 1 && seq !== previous) playSfx(combatSiegeView.value.leader ? 'fx-roar' : 'slam')
+  },
+)
 /** À plusieurs : j'ai passé la cinématique du boss, un allié la regarde encore — le combat attend. */
 const cinematicWaiting = computed(() => Boolean(heroCombat.value?.group && heroCombat.value.cinematic && !heroCombat.value.cinematic.done && !bossCinematic.value))
 const combatTurnLabel = computed(() => {
@@ -3667,6 +3723,7 @@ function resetCombatVisuals(clearTimers = true) {
   }
   combatPlayerState.value = 'idle'
   combatEnemyState.value = 'idle'
+  combatEnemyEntrance.value = 0
   combatStateTokens.player = 0
   combatStateTokens.enemy = 0
   combatSpriteFrame.player = 0
@@ -3682,6 +3739,16 @@ function resetCombatVisuals(clearTimers = true) {
   } else {
     stopAllSpriteTickers()
   }
+}
+
+/** Un duel qui continue contre un nouvel ennemi (les vagues d'un autel) : celui-ci entre en scène, debout. */
+function enterNextFoe() {
+  combatStateTokens.enemy += 1
+  combatEnemyState.value = 'idle'
+  combatSpriteFrame.enemy = 0
+  combatPopups.enemy.splice(0, combatPopups.enemy.length)
+  restartSpriteTicker('enemy')
+  combatEnemyEntrance.value += 1
 }
 
 function setActorState(side, state, holdMs = 300) {
@@ -3827,6 +3894,11 @@ function processCombatLogEntry(entry, delayMs = 0) {
   const enemyName = (heroCombat.value?.enemyName ?? combatOutro.value?.enemyName ?? '').toLowerCase()
 
   if (lower.includes(' vaincu: ')) {
+    if (heroCombat.value) {
+      // un autel assiégé : le combat continue, un autre ennemi a pris la place — c'est lui qui entre en scène
+      queueCombatFx(enterNextFoe, delayMs)
+      return
+    }
     queueCombatFx(() => {
       setActorState('enemy', 'death', 0)
       playCombatSound(COMBAT_SOUND_BANK.enemyDeath, 0.26)
@@ -5051,6 +5123,10 @@ function itemIcon(item) {
     }
     // un consommable sans icône attitrée garde celle que lui donne sa recette ; à défaut, une potion
     return item.icon || '/assets/Icons/potion.png'
+  }
+  if (item.kind === 'equipment' && item.rarity === UNIQUE_RARITY && item.icon) {
+    // l'arsenal flamboyant des Enfers a ses propres dessins
+    return item.icon
   }
   if (isWeapon(item)) {
     // une icône par type d'arme : on voit d'un coup d'œil ce qu'on peut manier
@@ -6991,7 +7067,7 @@ async function unequipAction(slot) {
   persistRun()
 }
 
-const HIGH_VALUE_RARITIES = new Set(['legendary', 'mythic'])
+const HIGH_VALUE_RARITIES = new Set(['legendary', 'mythic', UNIQUE_RARITY])
 
 function isHighValueItem(item) {
   return HIGH_VALUE_RARITIES.has(item?.rarity)
@@ -7375,8 +7451,7 @@ const npcServicesView = computed(() => {
     return [{ id: 'interrupt_ritual', label: 'Briser le cercle', icon: '/assets/Icons/event_ritual.svg', note: `${floorEvent?.stepsLeft ?? 0} pas` }]
   }
   if (npc.role === 'defense_altar') {
-    const wave = Math.min(floorEvent?.waves ?? 3, (floorEvent?.wave ?? 0) + 1)
-    return [{ id: 'defend_altar', label: `Défendre l’autel`, icon: '/assets/Icons/event_altar.svg', note: `Vague ${wave}/${floorEvent?.waves ?? 3}` }]
+    return [{ id: 'defend_altar', label: 'Défendre l’autel', icon: '/assets/Icons/event_altar.svg' }]
   }
   if (npc.role === 'respec') {
     const left = passiveResetRemaining.value
@@ -7495,6 +7570,7 @@ const benchItemsView = computed(() =>
     isNew: false,
     equipped: Boolean(item._isEquipped),
     level: item.enhancementLevel ?? 0,
+    maxLevel: maxEnhancementLevel(item),
   })),
 )
 
@@ -8185,6 +8261,11 @@ function keyHandler(event) {
   if (!run.value || run.value.gameOver) {
     return
   }
+  // pendant une épreuve de réflexes, les touches sont à elle (voir ReflexTrial)
+  if (reflexTrial.value) {
+    event.preventDefault()
+    return
+  }
   // pendant la cinématique d'un boss, le jeu ne répond pas : seule Échap agit (elle la passe)
   if (bossCinematic.value) {
     event.preventDefault()
@@ -8500,6 +8581,7 @@ onBeforeUnmount(() => {
           :selected-id="forgeSelectedItemId"
           :detail="forgeDetailView"
           :level="forgeSelectedItem?.enhancementLevel ?? 0"
+          :max-level="forgeSelectedItem ? maxEnhancementLevel(forgeSelectedItem) : 5"
           :upgrade="forgeUpgradeView"
           :ascend="forgeAscendView"
           :result="forgeResultView"
@@ -9077,6 +9159,9 @@ onBeforeUnmount(() => {
         <BossCinematic v-if="bossCinematic && run" :key="bossCinematic.key" :scene="bossCinematic" @skip="skipBossCinematic" @done="endBossCinematic" />
       </Transition>
 
+      <!-- l'attaque annoncée d'un boss part : une épreuve de réflexes décide de ce qu'on encaisse -->
+      <ReflexTrial v-if="shownTrial && run" :key="`reflex-${shownTrial.seq}`" :trial="shownTrial" :touch="touchScreen" @answer="answerReflex(shownTrial.seq, $event)" />
+
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
         <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
           <article class="combat-intro-modal" :class="{ 'is-boss': heroCombat.enemyIsBoss }">
@@ -9098,6 +9183,7 @@ onBeforeUnmount(() => {
           :live="Boolean(heroCombat)"
           :can-act="heroCombat?.actor === 'player' && !heroWaiting && !combatFeedHold"
           :group="combatGroupView"
+          :siege="combatSiegeView"
           :player="combatPlayerView"
           :enemy="combatEnemyView"
           :attack="combatAttackView"
@@ -9144,7 +9230,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template #enemy>
-            <div class="battle-actor enemy" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
+            <div :key="`foe-${combatEnemyEntrance}`" class="battle-actor enemy" :class="{ 'is-arriving': combatEnemyEntrance > 0 }" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
               <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
                 <img class="battle-sprite-strip" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt=""
                   :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
@@ -10029,6 +10115,12 @@ button.danger {
   color: rgb(255, 93, 134);
 }
 
+/* la lave : un orange qui couve */
+.unique {
+  color: rgb(255, 106, 18);
+  text-shadow: 0 0 6px rgba(255, 70, 0, 0.55);
+}
+
 
 .npc-box {
   margin-top: 10px;
@@ -10056,6 +10148,18 @@ img[data-rarity="legendary"] {
 img[data-rarity="mythic"] {
   filter: drop-shadow(0 0 4px rgba(255, 110, 200, 0.95)) drop-shadow(0 0 9px rgba(255, 60, 170, 0.6));
   animation: aura-mythic 2.4s ease-in-out infinite;
+}
+img[data-rarity="unique"] {
+  filter: drop-shadow(0 0 4px rgba(255, 120, 20, 0.95)) drop-shadow(0 0 10px rgba(255, 60, 0, 0.7));
+  animation: aura-unique 1.8s ease-in-out infinite;
+}
+@keyframes aura-unique {
+  0%, 100% { filter: drop-shadow(0 0 2px rgba(255, 90, 0, 0.45)) drop-shadow(0 0 5px rgba(200, 30, 0, 0.3)); }
+  40% { filter: drop-shadow(0 0 5px rgba(255, 200, 80, 1)) drop-shadow(0 0 13px rgba(255, 90, 0, 0.95)); }
+  70% { filter: drop-shadow(0 0 3px rgba(255, 140, 30, 0.85)) drop-shadow(0 0 9px rgba(230, 50, 0, 0.7)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  img[data-rarity="unique"] { animation: none; }
 }
 @keyframes aura-legendary {
   0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 200, 70, 0.12)) drop-shadow(0 0 3px rgba(255, 176, 30, 0.08)); }
@@ -10415,6 +10519,28 @@ img[data-rarity="mythic"] {
 
 .battle-actor[data-state='death'] {
   animation: battler-death 880ms ease forwards;
+}
+
+/* un nouvel ennemi entre dans un duel qui continue (les vagues d'un autel) */
+.battle-actor.enemy.is-arriving[data-state='idle'] {
+  animation: battler-arrive 420ms cubic-bezier(0.2, 0.8, 0.2, 1) 1;
+}
+
+@keyframes battler-arrive {
+  from {
+    opacity: 0;
+    translate: 28% 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .battle-actor.enemy.is-arriving[data-state='idle'] {
+    animation: none;
+  }
 }
 
 .battle-projectile {

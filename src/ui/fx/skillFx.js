@@ -1327,6 +1327,8 @@ export const BOSS_FX = Object.freeze({
   cerberus_chains: spec('hellChains', 'fx-clang'),
   cerberus_ashfall: spec('ashRain', 'fx-fire'),
   cerberus_maw: spec('hellMaw', 'fx-rip', 'foe', 'attack'),
+  cerberus_rush: spec('stunHit', 'fx-charge', 'foe', 'attack'),
+  cerberus_meteors: spec('ashRain', 'fx-fire'),
 })
 
 const GENERIC = Object.freeze({

@@ -17,6 +17,8 @@ import {
   RARITY_BONUS_RULES,
   RARITIES,
   RARITY_ORDER,
+  UNIQUE_GEAR,
+  UNIQUE_RARITY,
   RECIPES,
   RESOURCE_TABLE,
   ROGUE_ASSET,
@@ -190,7 +192,7 @@ export const FLOOR_EVENTS = Object.freeze({
   prisoner: Object.freeze({ id: 'prisoner', name: 'Prisonnier', text: 'Quelqu’un est enfermé ici. Le geôlier — un des monstres de l’étage — a la clé.' }),
   ritual: Object.freeze({ id: 'ritual', name: 'Rituel', text: 'Un rituel nourrit le boss : brise le cercle avant qu’il s’achève, chaque pas compte.' }),
   mist: Object.freeze({ id: 'mist', name: 'Brume qui avance', text: 'La brume gagne du terrain à chaque pas : vaincs le boss avant qu’elle couvre tout.' }),
-  altar: Object.freeze({ id: 'altar', name: 'Autel à défendre', text: 'Un autel assiégé : tiens trois vagues de monstres pour mériter son trésor.' }),
+  altar: Object.freeze({ id: 'altar', name: 'Autel à défendre', text: 'Un autel assiégé : trois vagues sans répit, puis leur meneur.' }),
 })
 
 /** Les réglages des événements d'étage. */
@@ -211,9 +213,16 @@ export const EVENT_RULES = Object.freeze({
   /** Brume : pas de tout le groupe par colonne gagnée ; ce que coûte un pas dedans (part des points de vie). */
   mistEvery: 8,
   mistStepDamage: 0.02,
-  /** Autel : nombre de vagues, et ce que chaque vague gagne en force. */
+  /**
+   * Autel : les vagues s'enchaînent dans le même combat, sans répit. Monstres par vague pour un joueur
+   * seul (un de plus par allié au combat, `altarWaveMax` au plus), puis le meneur : le boss de la
+   * carte, amoindri — on l'affronte usé par les vagues.
+   */
   altarWaves: 3,
-  altarWaveBonus: 0.12,
+  altarWaveSizes: Object.freeze([1, 1, 2]),
+  altarWaveMax: 4,
+  altarLeaderHp: 0.55,
+  altarLeaderAttack: 0.75,
 })
 /*
  * Étages assemblés. Une carte du parcours ne suit pas toujours son plan dessiné : une fois sur deux
@@ -278,8 +287,73 @@ export const HELL_RULES = Object.freeze({
   keeperChanceStep: 0.2,
   /** Cerbère est calibré tant de niveaux au-dessus de la carte d'où l'on vient. */
   levelBonus: 2,
-  /** Ce que reçoit chaque joueur présent quand il tombe : éclats de boss. */
+  /** Ce que reçoit chaque joueur présent quand il tombe : éclats de boss, cœurs brumeux, et une pièce « Unique » pour sa classe. */
   shards: 3,
+  hearts: 1,
+})
+
+/*
+ * Un boss « adaptatif » (Cerbère) ne tient pas sa force de la carte : il se mesure à ceux qui
+ * l'affrontent, niveau et équipement compris.
+ *
+ * Sa vie. La première barre vaut ce que le groupe devrait infliger en `turnsPerBar` tours (à la
+ * louche : ses points d'action dépensés en attaques, critiques et bonus de dégâts compris). Les
+ * suivantes se mesurent à ce qu'il a réellement encaissé pendant la phase qui s'achève — une classe
+ * qui frappe moins fort que sa fiche ne le dit n'y passe pas plus de tours qu'une autre —, entre
+ * `observedMin` et `observedMax` fois l'estimation.
+ *
+ * Son attaque est celle qu'il faut pour mettre à terre, en `turnsToKill` de ses tours, un joueur qui
+ * ne se soignerait pas : par tour il porte `directPower` fois son attaque en coups (que l'armure,
+ * l'esquive et la parade amortissent) et `dotPower` fois en brûlures et saignements (qui ignorent
+ * l'armure). Il ne compte que `armorCredit` de ce que l'armure, l'esquive et la parade épargnent au
+ * joueur : bien se protéger reste un avantage, il ne l'annule pas. Il reprend la mesure quand un
+ * allié rejoint le combat et à chaque phase, sans jamais mordre moins fort : se déséquiper avant le
+ * combat ne sert à rien.
+ */
+export const ADAPTIVE_BOSS = Object.freeze({
+  turnsPerBar: 5,
+  observedMin: 0.7,
+  observedMax: 1.6,
+  turnsToKill: 2.45,
+  directPower: 2.1,
+  dotPower: 0.6,
+  armorCredit: 0.5,
+})
+
+/*
+ * Réflexes. Certaines attaques annoncées de Cerbère se jouent aussi avec les doigts. À l'instant où
+ * l'attaque part, le combat s'arrête (`combat.qte`) : chaque joueur debout répond sur son écran — un
+ * bouton à presser au bon moment ('timing'), ou une suite de flèches à suivre, une par météore
+ * ('arrows') — et sa réponse décide de ce qu'il encaisse. Qui ne répond pas à temps prend tout.
+ *
+ *   combat.qte = { seq, kind, skillId, name, foe, turn, for: [pid…], answers: { pid: réponse }, done?,
+ *                  arrows?: ['left' | 'right' | 'up' | 'down'…], beat?: ms entre deux flèches }
+ *   réponse : 'perfect' | 'good' | 'miss' (timing) ; le nombre de météores esquivés (arrows)
+ */
+export const QTE_ARROWS = Object.freeze(['left', 'right', 'up', 'down'])
+export const QTE_RULES = Object.freeze({
+  /** Ce que l'attaque garde de sa force selon la réponse au « bon moment ». */
+  timing: Object.freeze({ perfect: 0.2, good: 0.6, miss: 1 }),
+  /** Ce que dure l'épreuve du bon moment à l'écran, en millisecondes. */
+  timingMs: 3200,
+  /** Pluie de météores : le temps avant la première flèche, puis l'écart entre deux flèches selon la phase du boss. */
+  arrowLeadMs: 1500,
+  arrowBeatMs: Object.freeze([900, 820, 660]),
+  /** Ce que le moteur attend de plus que l'épreuve avant de trancher sans réponse (réseau, annonce à l'écran). */
+  grace: 2600,
+})
+
+/*
+ * L'équipement « Unique » (data/uniques.js) : au-dessus du mythique, que seul Cerbère laisse. Jamais de
+ * piètre qualité (`perfectChance` : forgé par les dieux, sinon de bonne facture) ; ses bonus sont plus
+ * forts (`bonusScale`) ; la forge le pousse jusqu'à +10, deux éclats de stabilité par tentative à
+ * partir de `doubleShardFrom`.
+ */
+export const UNIQUE_RULES = Object.freeze({
+  perfectChance: 0.3,
+  bonusScale: 1.25,
+  baseValue: 260,
+  doubleShardFrom: 5,
 })
 
 const GAMBLER_NAMES = ['Maud aux Dés', 'Le Borgne Chanceux', 'Dame Fortune', 'Tricheur Repenti', 'Vieux Flambeur']
@@ -337,6 +411,19 @@ const UPGRADE_COSTS_BY_RARITY = {
     { goldCost: 500, materials: { boss_shard: 3 }, successRate: 0.55 },
     { goldCost: 750, materials: { boss_shard: 4, obsidian_fragment: 3 }, successRate: 0.40 },
   ],
+  // la seule rareté qui monte jusqu'à +10
+  unique: [
+    { goldCost: 100,  materials: {},              successRate: 1.00 },
+    { goldCost: 220,  materials: {},              successRate: 1.00 },
+    { goldCost: 400,  materials: { ore: 3 },      successRate: 0.80 },
+    { goldCost: 600,  materials: { boss_shard: 2 }, successRate: 0.65 },
+    { goldCost: 850,  materials: { boss_shard: 3, obsidian_fragment: 2 }, successRate: 0.50 },
+    { goldCost: 1100, materials: { boss_shard: 3, obsidian_fragment: 3 }, successRate: 0.45 },
+    { goldCost: 1400, materials: { boss_shard: 4, obsidian_fragment: 3 }, successRate: 0.40 },
+    { goldCost: 1800, materials: { boss_shard: 5, obsidian_fragment: 4 }, successRate: 0.35 },
+    { goldCost: 2300, materials: { boss_shard: 6, obsidian_fragment: 5 }, successRate: 0.30 },
+    { goldCost: 3000, materials: { boss_shard: 8, obsidian_fragment: 6 }, successRate: 0.25 },
+  ],
 }
 // Fallback for unknown rarities
 const UPGRADE_COSTS = UPGRADE_COSTS_BY_RARITY.legendary
@@ -351,6 +438,7 @@ const SELL_RARITY_MULTIPLIER = {
   epic: 1.15,
   legendary: 1.2,
   mythic: 1.3,
+  unique: 1.5,
 }
 // La qualité (piètre/bonne facture/divine) et le niveau d'optimisation en forge (+1..+5)
 // influent maintenant sur la valeur d'un équipement — vente comme recyclage.
@@ -377,6 +465,7 @@ const RECYCLE_RULES_BY_RARITY = {
   epic: { min: 4, max: 6, secondaryChance: 0.55, bossShardChance: 0 },
   legendary: { min: 5, max: 8, secondaryChance: 0.8, bossShardChance: 0.35 },
   mythic: { min: 7, max: 10, secondaryChance: 1, bossShardChance: 0.75, bossShardMax: 2 },
+  unique: { min: 10, max: 14, secondaryChance: 1, bossShardChance: 1, bossShardMax: 3 },
 }
 const RECYCLE_MATERIALS_BY_SLOT = {
   weapon: { primary: 'ore', secondary: 'wood' },
@@ -480,6 +569,7 @@ function closeCombat(run, pid) {
   if (index >= 0) {
     const [combat] = run.combats.splice(index, 1)
     delete clockOf(run).combats[combat.id]
+    if (combat.siege) liftSiege(run, combat.mapId)
   }
 }
 
@@ -526,6 +616,8 @@ const FOE_FIELDS = [
   'enraged',
   'enrageDelay',
   'foeSlot',
+  // boss adaptatif : le tour et la vie au début de la phase en cours (voir remeasureAdaptiveFoes)
+  'phaseMark',
 ]
 
 function pickFields(source, keys) {
@@ -864,7 +956,7 @@ function addFoe(run, pid, combat, enemy) {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
     enemyName: enemy.elite ? `${template.name} d’élite` : template.name,
-    enemyIsBoss: enemy.isBoss,
+    enemyIsBoss: fightsAsBoss(enemy),
     enemyStats: scaled,
     enemyHp: Math.max(1, Math.floor(scaled.maxHp * hpRatio)),
     enemyMana: Math.floor(scaled.maxMana * manaRatio),
@@ -872,7 +964,7 @@ function addFoe(run, pid, combat, enemy) {
     enemyEffects: [],
     enemyCooldowns: {},
     enemyAp: 0,
-    enrageDelay: enemy.isBoss ? tuning.hp : 1,
+    enrageDelay: fightsAsBoss(enemy) ? tuning.hp : 1,
     // un boss à paliers reprend à la phase où on l'a laissé
     patternPhase: enemy.phase ?? 0,
     foeSlot: Math.max(...slots) + 1,
@@ -902,6 +994,8 @@ function joinCombat(run, pid, combat) {
   if (party[pid].ready) party[pid].late = true
   // le combat devient un combat de groupe en plein tour : celui qui jouait garde la main
   currentTurn(run, combat)
+  // (un boss adaptatif se mesure aussi au nouveau venu)
+  remeasureAdaptiveFoes(run, combat)
   const anchor = ensureMapState(run, combat.mapId).enemies.find((enemy) => enemy.id === combat.enemyRefId) ?? me.position
   const extra = nearestFreeEnemy(run, combat.mapId, anchor, 4)
   const added = extra ? addFoe(run, pid, combat, extra) : null
@@ -1287,8 +1381,9 @@ function openHellPortal(run, pid, mapState, npc) {
 }
 
 /**
- * Cerbère vient de tomber : il ne reviendra pas dans cette campagne (le Passeur ne se montrera plus),
- * chaque joueur présent reçoit des éclats de boss, et un coffre mythique sort de ses cendres.
+ * Cerbère vient de tomber : il ne reviendra pas dans cette campagne (le Passeur ne se montrera plus).
+ * Chaque joueur présent — qu'il se soit battu ou non — reçoit des éclats de boss, un cœur brumeux et
+ * une pièce « Unique » pour sa classe, droit dans son sac ; et un coffre mythique sort de ses cendres.
  */
 function noteHellKill(run, pid, enemy, participants) {
   const me = playerOf(run, pid)
@@ -1299,8 +1394,25 @@ function noteHellKill(run, pid, enemy, participants) {
   run.world.spawnCounters.hellDone = true
   const present = new Set([...participants, ...playersOnMap(run, me.mapId).map((player) => player.id)])
   for (const id of present) {
+    const player = run.players[id]
+    if (!player) continue
     addMaterial(run, id, 'boss_shard', HELL_RULES.shards)
-    writeLog(run, id, `Cerbère s’effondre, ses trois gueules enfin muettes : +${HELL_RULES.shards} éclats de boss. Un coffre sort de ses cendres.`)
+    addMaterial(run, id, 'misty_heart', HELL_RULES.hearts)
+    const relic = buildUniqueItem(run, id)
+    addInventoryItem(run, id, relic)
+    // son bilan de fin de combat le montre aussi
+    if (player.pendingLootModal) {
+      const modal = player.pendingLootModal
+      modal.items = [...(modal.items ?? []), { ...relic }]
+      const materials = (modal.materials ?? []).map((entry) => ({ ...entry }))
+      for (const [material, quantity] of [['boss_shard', HELL_RULES.shards], ['misty_heart', HELL_RULES.hearts]]) {
+        const known = materials.find((entry) => entry.material === material)
+        if (known) known.quantity += quantity
+        else materials.push({ material, quantity })
+      }
+      modal.materials = materials
+    }
+    writeLog(run, id, `Cerbère s’effondre, ses trois gueules enfin muettes : ${relic.name}, +${HELL_RULES.hearts} cœur brumeux, +${HELL_RULES.shards} éclats de boss. Un coffre sort de ses cendres.`)
   }
   dropRewardChest(run, me.mapId, { x: enemy.x, y: enemy.y }, 'mythic')
 }
@@ -2110,11 +2222,12 @@ function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, counter
   }
   const cell = take(4)
   if (!cell) return null
-  const npc = { id: uid('altar'), name: 'Autel assiégé', role: 'defense_altar', portrait: '/assets/Icons/event_altar.svg', dialogue: 'Une flamme d’or vacille sur la pierre. Des griffes ont rayé le socle : ils reviendront l’éteindre.', x: cell.x, y: cell.y }
+  const npc = { id: uid('altar'), name: 'Autel assiégé', role: 'defense_altar', portrait: '/assets/Icons/event_altar.svg', dialogue: ALTAR_DIALOGUE, x: cell.x, y: cell.y }
   npcs.push(npc)
   return { kind, status: 'active', npcId: npc.id, wave: 0, waves: EVENT_RULES.altarWaves, templates: (map.enemies ?? []).map((spawn) => spawn.templateId) }
 }
 
+const ALTAR_DIALOGUE = 'Une flamme d’or vacille sur la pierre. Ils viendront l’éteindre par vagues, sans te laisser souffler — leur meneur en dernier.'
 const PRISONER_NAMES = ['Maëlle la Colporteuse', 'Odran le Boiteux', 'Sibyl des Chemins', 'Garen Poche-Percée', 'Ysolde la Muette']
 
 /**
@@ -2141,7 +2254,7 @@ export function floorEventOf(run, mapId) {
     const width = mapState.width ?? currentMapById(mapId)?.width ?? 0
     progress = event.status === 'done' ? 'Boss vaincu à temps' : event.status === 'failed' ? 'La brume a tout couvert' : `Brume ${Math.min(width, event.covered)}/${width}`
   } else if (event.kind === 'altar') {
-    progress = event.status === 'done' ? 'Autel sauvé' : `Vague ${Math.min(event.waves, event.wave + 1)}/${event.waves}`
+    progress = event.status === 'done' ? 'Autel sauvé' : event.wave >= event.waves ? 'Le meneur' : `Vague ${event.wave + 1}/${event.waves}`
   }
   return { id: def.id, name: def.name, text: def.text, status: event.status, progress }
 }
@@ -2231,15 +2344,15 @@ function noteEventKill(run, pid, enemyId, participants) {
     event.key = true
     tellFloor(run, me.mapId, 'Une clé de cage pendait à la ceinture du geôlier : le prisonnier peut être libéré.')
   }
-  if (event.kind === 'altar' && enemy.wave && event.status === 'active') {
-    event.wave += 1
-    if (event.wave >= event.waves) {
+  // (une vague n'est repoussée que quand son dernier monstre tombe ; la suivante surgit aussitôt, voir callNextWave)
+  if (event.kind === 'altar' && enemy.wave && event.status === 'active' && !mapState.enemies.some((entry) => entry.alive && entry.wave)) {
+    if (enemy.leader) {
       event.status = 'done'
       const altar = mapState.npcs.find((npc) => npc.id === event.npcId)
-      dropRewardChest(run, me.mapId, altar ?? me.position, 'epic')
-      tellFloor(run, me.mapId, 'La dernière vague est repoussée : l’autel est sauvé, et sa flamme révèle un trésor.')
+      dropRewardChest(run, me.mapId, altar ?? me.position, 'legendary')
+      tellFloor(run, me.mapId, 'Le meneur est tombé : l’autel est sauvé, et sa flamme révèle un trésor.')
     } else {
-      tellFloor(run, me.mapId, `Vague ${event.wave}/${event.waves} repoussée. L’autel attend la suivante.`)
+      event.wave += 1
     }
   }
   if (event.kind === 'mist' && event.status === 'active' && enemy.isBoss && mapState.bossDefeated) {
@@ -2288,7 +2401,56 @@ export function interruptRitual(run, pid, npcId) {
   return { ok: true, gold }
 }
 
-/** `pid` appelle la prochaine vague sur l'autel de son étage : un monstre surgit à côté de lui et l'attaque. */
+/** Combien de monstres dans la vague `wave` (1, 2, 3…) d'un autel, quand `fighters` joueurs tiennent debout au combat. */
+function altarWaveSize(wave, fighters) {
+  const sizes = EVENT_RULES.altarWaveSizes
+  const base = sizes[Math.min(sizes.length, Math.max(1, wave)) - 1] ?? 1
+  return Math.min(EVENT_RULES.altarWaveMax, base + Math.max(0, fighters - 1))
+}
+
+/** Vrai pour un ennemi qui se bat comme un boss : celui d'une carte, ou le meneur d'un siège (le boss de la carte, amoindri). */
+function fightsAsBoss(enemy) {
+  return Boolean(enemy?.isBoss) || enemy?.leader === 'boss'
+}
+
+/**
+ * La prochaine vague d'un autel assiégé surgit autour de `around` : ses monstres sont posés sur la
+ * carte (pas encore au combat) et rendus. Après la dernière vague, c'est le meneur : le boss de la
+ * carte — sans en être un pour elle (la sortie ne dépend pas de lui) — ou, faute de boss, un monstre d'élite.
+ */
+function spawnAltarWave(run, mapId, around, fighters) {
+  const mapState = run.world.maps[mapId]
+  const event = mapState.event
+  const map = mapOf(run, mapId)
+  const taken = new Set()
+  for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...mapState.enemies.filter((enemy) => enemy.alive), ...coopCells(mapState), ...playersOnMap(run, mapId).map((player) => player.position)]) {
+    if (entity) taken.add(toKey(entity.x, entity.y))
+  }
+  const place = () => {
+    const cell = findNearestWalkable(map, around.x, around.y, taken, mapState.tiles) ?? { x: around.x, y: around.y }
+    taken.add(toKey(cell.x, cell.y))
+    return cell
+  }
+  const wave = event.wave + 1
+  const spawned = []
+  if (event.wave >= event.waves) {
+    const bossId = map?.boss?.templateId && enemyById(map.boss.templateId) ? map.boss.templateId : null
+    const strongest = [...event.templates].sort((a, b) => (enemyById(b)?.maxHp ?? 0) - (enemyById(a)?.maxHp ?? 0))[0]
+    spawned.push({ ...createEnemyInstance({ id: uid('wave'), templateId: bossId ?? strongest }, place(), false), wave, leader: bossId ? 'boss' : 'elite' })
+  } else {
+    for (let n = altarWaveSize(wave, fighters); n > 0; n -= 1) {
+      spawned.push({ ...createEnemyInstance({ id: uid('wave'), templateId: randomChoice(event.templates) }, place(), false), wave })
+    }
+  }
+  mapState.enemies.push(...spawned)
+  return spawned
+}
+
+/**
+ * `pid` défend l'autel de son étage : la première vague surgit à côté de lui et l'attaque. Les
+ * suivantes, puis le meneur, entreront dans le même combat (voir callNextWave). Un allié qui parle à
+ * l'autel pendant le siège rejoint la mêlée.
+ */
 export function defendAltar(run, pid, npcId) {
   const me = playerOf(run, pid)
   const mapState = currentMapState(run, pid)
@@ -2297,23 +2459,61 @@ export function defendAltar(run, pid, npcId) {
   if (!npc || event?.kind !== 'altar' || event.status !== 'active') return { ok: false, reason: 'L’autel n’a plus besoin de toi.' }
   if (!withinReach(run, pid, npc)) return { ok: false, reason: 'Approche-toi de l’autel.' }
   if (combatOf(run, pid) || me.dead) return { ok: false, reason: 'Pas maintenant.' }
-  // une vague à la fois : celle qui court encore doit tomber d'abord
-  const pending = mapState.enemies.find((enemy) => enemy.alive && enemy.wave)
-  if (pending) {
-    if (!enemyInCombat(run, me.mapId, pending.id) && Math.abs(pending.x - me.position.x) + Math.abs(pending.y - me.position.y) <= 2) startCombat(run, pid, pending)
-    return combatOf(run, pid) ? { ok: true, wave: event.wave + 1, resumed: true } : { ok: false, reason: 'Une vague rôde encore : achève-la d’abord.' }
+  const besieged = mapState.enemies.find((enemy) => enemy.alive && enemy.wave && enemyInCombat(run, me.mapId, enemy.id))
+  if (besieged) {
+    startCombat(run, pid, besieged)
+    return combatOf(run, pid) ? { ok: true, wave: event.wave + 1, joined: true } : { ok: false, reason: 'Pas maintenant.' }
   }
-  const map = mapOf(run, me.mapId)
-  const taken = new Set()
-  for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...mapState.enemies.filter((enemy) => enemy.alive), ...coopCells(mapState), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
-    if (entity) taken.add(toKey(entity.x, entity.y))
+  // (un assaillant resté là d'une ancienne sauvegarde, où l'on appelait les vagues une à une)
+  liftSiege(run, me.mapId, true)
+  const spawned = spawnAltarWave(run, me.mapId, me.position, 1)
+  startCombat(run, pid, spawned[0])
+  const combat = combatOf(run, pid)
+  if (!combat) {
+    liftSiege(run, me.mapId, true)
+    return { ok: false, reason: 'Pas maintenant.' }
   }
-  const cell = findNearestWalkable(map, me.position.x, me.position.y, taken, mapState.tiles)
-  const enemy = { ...createEnemyInstance({ id: uid('wave'), templateId: randomChoice(event.templates) }, cell, false), wave: event.wave + 1 }
-  mapState.enemies.push(enemy)
-  appendLog(run, pid, `Vague ${event.wave + 1}/${event.waves} : quelque chose surgit de l’ombre !`)
-  startCombat(run, pid, enemy)
-  return { ok: true, wave: event.wave + 1 }
+  combat.siege = { npcId: npc.id, wave: 1, waves: event.waves, seq: 1 }
+  for (const extra of spawned.slice(1)) addFoe(run, pid, combat, extra)
+  appendLog(run, pid, `Vague 1/${event.waves} : quelque chose surgit de l’ombre !`)
+  return { ok: true, wave: 1 }
+}
+
+/**
+ * Un ennemi du combat `battle` vient de tomber. Si c'est le siège d'un autel et que sa vague est
+ * repoussée, la suivante — ou le meneur — entre aussitôt dans le même combat : pas de répit pour
+ * se soigner ni se préparer.
+ */
+function callNextWave(run, pid, battle) {
+  if (!battle.siege) return
+  const mapState = run.world.maps[battle.mapId]
+  const event = mapState?.event
+  if (event?.kind !== 'altar' || event.status !== 'active' || mapState.enemies.some((enemy) => enemy.alive && enemy.wave)) return
+  const anchor = mapState.npcs.find((npc) => npc.id === event.npcId) ?? playerOf(run, pid).position
+  const spawned = spawnAltarWave(run, battle.mapId, anchor, Math.max(1, standingMembers(battle).length))
+  const added = spawned.map((enemy) => addFoe(run, pid, battle, enemy)).filter(Boolean)
+  const leader = spawned.some((enemy) => enemy.leader)
+  battle.siege = { ...battle.siege, wave: event.wave + 1, seq: (battle.siege.seq ?? 0) + 1, ...(leader ? { leader: true } : {}) }
+  const line = leader ? `Le meneur des assaillants entre dans la mêlée : ${added[0]?.enemyName ?? 'un boss'} !` : `Vague ${event.wave + 1}/${event.waves} : ils reviennent${added.length > 1 ? ', plus nombreux' : ''} !`
+  for (const member of battle.participants) writeLog(run, member, line)
+}
+
+/**
+ * Le combat d'un autel assiégé vient de se fermer sans que l'autel soit sauvé (fuite, défaite) : les
+ * assaillants se retirent, et le siège repartira de sa première vague. On ne souffle pas entre deux vagues.
+ */
+function liftSiege(run, mapId, silent = false) {
+  const mapState = run.world.maps?.[mapId]
+  const event = mapState?.event
+  if (event?.kind !== 'altar' || event.status !== 'active') return
+  const before = mapState.enemies.length
+  for (let index = mapState.enemies.length - 1; index >= 0; index -= 1) {
+    const enemy = mapState.enemies[index]
+    if (enemy.alive && enemy.wave && !enemyInCombat(run, mapId, enemy.id)) mapState.enemies.splice(index, 1)
+  }
+  const started = event.wave > 0 || mapState.enemies.length < before
+  event.wave = 0
+  if (started && !silent) tellFloor(run, mapId, 'Les assaillants se retirent dans l’ombre : le siège reprendra de sa première vague.')
 }
 
 /** Tous les leviers d'une carte : ceux de son plan, celui de sa cache secrète (voir placeHiddenCache), ceux de son défi à plusieurs. */
@@ -6088,7 +6288,7 @@ function rollEquipmentBonuses(run, pid, rarity) {
       continue
     }
     const picked = pool.splice(index, 1)[0]
-    const rarityScale = rarity === 'mythic' ? 1.15 : rarity === 'legendary' ? 1.08 : 1
+    const rarityScale = rarity === UNIQUE_RARITY ? UNIQUE_RULES.bonusScale : rarity === 'mythic' ? 1.15 : rarity === 'legendary' ? 1.08 : 1
     const levelScale = 1 + me.level * 0.02
     const rolled = picked.min + Math.random() * (picked.max - picked.min)
     const value = picked.percent
@@ -6160,6 +6360,39 @@ function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = 
 
   item.sockets = rollSocketCount(rarity)
 
+  return applyRandomBonusesToItem(run, pid, item)
+}
+
+/**
+ * Une pièce « Unique » pour le personnage `pid` : arme d'un type qu'il manie, armure ou bijou de
+ * l'arsenal flamboyant des Enfers. Cinq bonus, trois châsses, jamais de piètre qualité.
+ */
+export function buildUniqueItem(run, pid, forcedSlot = null) {
+  const me = playerOf(run, pid)
+  const slot = forcedSlot ?? weightedChoice([
+    { value: 'weapon', weight: 44 },
+    { value: 'armor', weight: 33 },
+    { value: 'trinket', weight: 23 },
+  ])
+  const types = CLASS_WEAPON_TYPES[me.classId] ?? []
+  const weaponType = slot === 'weapon' ? randomChoice(types.length ? types : DROPPABLE_WEAPON_TYPES) : null
+  const model = slot === 'weapon' ? UNIQUE_GEAR.weapon[weaponType] : randomChoice(UNIQUE_GEAR[slot])
+  const quality = chance(UNIQUE_RULES.perfectChance) ? 'perfect' : 'good'
+  const primaryStats = rollEquipmentPrimaryStats(slot, UNIQUE_RARITY, quality)
+  const item = {
+    id: uid('unique'),
+    kind: 'equipment',
+    slot,
+    name: model.name,
+    rarity: UNIQUE_RARITY,
+    quality,
+    attack: primaryStats.attack,
+    defense: primaryStats.defense,
+    value: Math.max(1, Math.floor(UNIQUE_RULES.baseValue * RARITIES[UNIQUE_RARITY].valueMultiplier * (1 + me.level * 0.045) * difficultyFor(run).lootMultiplier)),
+    icon: model.icon,
+    ...(weaponType ? { weaponType } : {}),
+  }
+  item.sockets = rollSocketCount(UNIQUE_RARITY)
   return applyRandomBonusesToItem(run, pid, item)
 }
 
@@ -6534,9 +6767,10 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
     materials[drop.material] = (materials[drop.material] ?? 0) + drop.quantity
   }
   // un élite laisse toujours une pièce, tirée comme celle d'un boss
-  const shouldDropEquipment = enemy.isBoss || enemy.elite || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
+  const prized = enemy.isBoss || Boolean(enemy.elite) || Boolean(enemy.leader)
+  const shouldDropEquipment = prized || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
   const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
-  const items = Array.from({ length: lootCount }, () => buildLootItem({ run, pid, isBoss: enemy.isBoss || Boolean(enemy.elite), sourceName: name }))
+  const items = Array.from({ length: lootCount }, () => buildLootItem({ run, pid, isBoss: prized, sourceName: name }))
   if (enemy.isBoss) {
     const map = currentMap(run, pid)
     const isBonusLootMap = Boolean(map?.isSecret || map?.isSecretRoom)
@@ -6794,10 +7028,12 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
     addMaterial(run, pid, drop.material, drop.quantity)
   }
 
-  const shouldDropEquipment = enemy.isBoss || enemy.elite || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
+  // (un élite et le meneur d'un siège laissent toujours une pièce, tirée comme celle d'un boss)
+  const prized = enemy.isBoss || Boolean(enemy.elite) || Boolean(enemy.leader)
+  const shouldDropEquipment = prized || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
   const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
   const loots = Array.from({ length: lootCount }, () =>
-    buildLootItem({ run, pid, isBoss: enemy.isBoss || Boolean(enemy.elite), sourceName: template?.name ?? 'Boss' }),
+    buildLootItem({ run, pid, isBoss: prized, sourceName: template?.name ?? 'Boss' }),
   )
   if (enemy.isBoss) {
     const map = currentMap(run, pid)
@@ -6808,15 +7044,21 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   }
   loots.forEach((item) => addInventoryItem(run, pid, item))
 
+  // le bilan d'un siège s'additionne d'un assaillant à l'autre : il s'affiche à la fin du combat
+  const earlier = enemy.wave && me.pendingLootModal?.siege ? me.pendingLootModal : null
+  const materials = (earlier?.materials ?? []).map((entry) => ({ ...entry }))
+  for (const drop of materialDrops) {
+    const known = materials.find((entry) => entry.material === drop.material)
+    if (known) known.quantity += drop.quantity
+    else materials.push({ material: drop.material, quantity: drop.quantity })
+  }
   me.pendingLootModal = {
-    enemyName: template?.name ?? 'Ennemi',
-    xp,
-    gold,
-    materials: materialDrops.map((entry) => ({
-      material: entry.material,
-      quantity: entry.quantity,
-    })),
-    items: loots.map((item) => ({ ...item })),
+    enemyName: enemy.wave ? 'Les assaillants de l’autel' : (template?.name ?? 'Ennemi'),
+    xp: (earlier?.xp ?? 0) + xp,
+    gold: (earlier?.gold ?? 0) + gold,
+    materials,
+    items: [...(earlier?.items ?? []), ...loots.map((item) => ({ ...item }))],
+    ...(enemy.wave ? { siege: true } : {}),
   }
 
   const lootLine = loots.length
@@ -8172,13 +8414,9 @@ function finishCombatVictory(run, pid) {
     return
   }
   const fallen = { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss }
-  if (!isGroupCombat(battle)) {
-    resolveEnemyDeath(run, pid, fallen, battle.participants)
-    closeCombat(run, pid)
-    return
-  }
-  // en groupe : l'ennemi du premier plan tombe, le combat continue tant qu'il en reste
+  // l'ennemi du premier plan tombe ; le combat continue tant qu'il en reste — ou qu'un autel assiégé en appelle d'autres
   resolveEnemyDeath(run, pid, fallen, battle.participants)
+  callNextWave(run, pid, battle)
   const rest = battle.reinforcements ?? []
   if (!rest.length) {
     closeCombat(run, pid)
@@ -8227,29 +8465,87 @@ function resolvePlayerDeath(run, pid) {
   me.position = respawnCell(run, pid)
 }
 
+/** Ce que vaut un boss adaptatif (vie d'une barre, attaque) face aux joueurs `pids` : voir ADAPTIVE_BOSS. */
+function partyMeasure(run, pids, foeDefense) {
+  const difficulty = difficultyFor(run)
+  let damage = 0
+  let attack = 0
+  let fighters = 0
+  for (const pid of pids) {
+    if (!run.players[pid]) continue
+    const stats = derivedStats(run, pid)
+    const swings = Math.max(1, (stats.ap ?? 6) / Math.max(1, stats.normalAttackCost ?? COMBAT_NORMAL_ATTACK_COST))
+    const crit = 1 + clamp(stats.critChance ?? 0, 0, 1) * (stats.critDamage ?? 0.45)
+    const bonus = 1 + (stats.damagePercent ?? 0) + (stats.bossDamagePercent ?? 0)
+    damage += stats.attack * swings * crit * bonus * (100 / (100 + foeDefense * 5))
+    // ce qu'un tour du boss enlève à ce joueur, pour une attaque de 1 : les coups, amortis, et les maux, entiers
+    const avoided = clamp((stats.dodgeChance ?? 0) + (stats.parryChance ?? 0) * 0.5, 0, 0.6)
+    const reduced = clamp(stats.damageReductionPercent ?? 0, 0, 0.55)
+    const spared = 1 - (100 / (100 + stats.defense * 5)) * (1 - avoided)
+    const perTurn = (1 - reduced * ADAPTIVE_BOSS.armorCredit) * (ADAPTIVE_BOSS.directPower * (1 - spared * ADAPTIVE_BOSS.armorCredit) + ADAPTIVE_BOSS.dotPower)
+    attack += stats.maxHp / (ADAPTIVE_BOSS.turnsToKill * perTurn)
+    fighters += 1
+  }
+  if (!fighters) return null
+  return {
+    maxHp: Math.max(1, Math.round(damage * ADAPTIVE_BOSS.turnsPerBar * (difficulty.enemyHpMultiplier ?? 1))),
+    attack: Math.max(1, Math.round((attack / fighters) * (difficulty.enemyDamageMultiplier ?? 1))),
+  }
+}
+
+/**
+ * Les boss adaptatifs du combat reprennent la mesure de ceux qui s'y trouvent (un allié a rejoint,
+ * une phase s'ouvre). Leur attaque ne baisse jamais. `nextBar` : une phase s'achève — la barre de vie
+ * suivante se mesure à ce que le groupe vient réellement d'infliger (voir ADAPTIVE_BOSS) ; sinon la vie
+ * ne fait que grandir, en gardant sa proportion.
+ */
+function remeasureAdaptiveFoes(run, combat, nextBar = false) {
+  const fit = (foe) => {
+    if (!ENEMY_TEMPLATES[foe.enemyTemplateId]?.pattern?.adaptive) return
+    const measure = partyMeasure(run, combat.participants.filter((pid) => !run.players[pid]?.away), foe.enemyStats.defense)
+    if (!measure) return
+    const attack = Math.max(foe.enemyStats.attack, measure.attack)
+    let maxHp = Math.max(foe.enemyStats.maxHp, measure.maxHp)
+    if (nextBar) {
+      const mark = foe.phaseMark ?? { turn: 1, hp: foe.enemyStats.maxHp }
+      // (un tour des joueurs puis un tour des ennemis : deux pas du compteur de tours)
+      const rounds = Math.max(1, ((combat.turn ?? 1) - mark.turn + 1) / 2)
+      const dealt = Math.max(1, mark.hp - Math.max(0, foe.enemyHp))
+      const observed = (dealt / rounds) * ADAPTIVE_BOSS.turnsPerBar
+      maxHp = Math.max(1, Math.round(clamp(observed, measure.maxHp * ADAPTIVE_BOSS.observedMin, measure.maxHp * ADAPTIVE_BOSS.observedMax)))
+    }
+    if (maxHp === foe.enemyStats.maxHp && attack === foe.enemyStats.attack) return
+    foe.enemyHp = Math.max(1, Math.round((foe.enemyHp * maxHp) / Math.max(1, foe.enemyStats.maxHp)))
+    foe.enemyStats = { ...foe.enemyStats, maxHp, attack }
+  }
+  fit(combat)
+  for (const foe of combat.reinforcements ?? []) fit(foe)
+}
+
 /** Les statistiques d'un ennemi au combat, pour le joueur `pid` (difficulté, étage, réglage). */
 function scaledEnemyFor(run, pid, enemy, template) {
   const difficulty = difficultyFor(run)
   const map = currentMap(run, pid)
   const mapLevelScale = (map?.levelScale ?? 1) * mapProgressionEnemyScale(run, pid) * (map?.isSecret || map?.isSecretRoom ? SECRET_ZONE_ENEMY_SCALE : 1)
   const scaled = applyDifficultyToEnemy(template, difficulty, mapLevelScale)
-  const tuning = enemyTuning(run, pid, enemy.isBoss)
+  const tuning = enemyTuning(run, pid, fightsAsBoss(enemy))
   scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * tuning.hp))
   scaled.attack = Math.max(1, Math.floor(scaled.attack * tuning.attack))
   // étage aux monstres enragés : plus de vie et plus de mordant (les boss gardent leur réglage)
-  if (!enemy.isBoss && floorHas(currentMapState(run, pid), 'enraged')) {
+  if (!fightsAsBoss(enemy) && floorHas(currentMapState(run, pid), 'enraged')) {
     scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * FLOOR_RULES.enragedHp))
     scaled.attack = Math.max(1, Math.floor(scaled.attack * FLOOR_RULES.enragedAttack))
   }
-  // événements d'étage : un élite, une vague de l'autel, le boss qu'un rituel achevé a nourri
+  // événements d'étage : un élite, le meneur d'un siège, le boss qu'un rituel achevé a nourri
   const event = currentMapState(run, pid).event
   let hp = 1
   let attack = 1
-  if (enemy.elite) {
+  if (enemy.elite || enemy.leader === 'elite') {
     hp = EVENT_RULES.eliteHp
     attack = EVENT_RULES.eliteAttack
-  } else if (enemy.wave) {
-    hp = attack = 1 + EVENT_RULES.altarWaveBonus * (enemy.wave - 1)
+  } else if (enemy.leader === 'boss') {
+    hp = EVENT_RULES.altarLeaderHp
+    attack = EVENT_RULES.altarLeaderAttack
   } else if (enemy.isBoss && event?.kind === 'ritual' && event.status === 'failed') {
     hp = EVENT_RULES.ritualBossHp
     attack = EVENT_RULES.ritualBossAttack
@@ -8257,6 +8553,14 @@ function scaledEnemyFor(run, pid, enemy, template) {
   if (hp !== 1 || attack !== 1) {
     scaled.maxHp = Math.max(1, Math.floor(scaled.maxHp * hp))
     scaled.attack = Math.max(1, Math.floor(scaled.attack * attack))
+  }
+  // un boss adaptatif (Cerbère) : sa vie et son attaque viennent de celui qui l'engage, pas de la carte
+  if (template.pattern?.adaptive) {
+    const measure = partyMeasure(run, [pid], scaled.defense)
+    if (measure) {
+      scaled.maxHp = measure.maxHp
+      scaled.attack = measure.attack
+    }
   }
   return { scaled, tuning }
 }
@@ -8449,7 +8753,7 @@ export function startCombat(run, pid, enemy) {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
     enemyName: enemy.elite ? `${template.name} d’élite` : template.name,
-    enemyIsBoss: enemy.isBoss,
+    enemyIsBoss: fightsAsBoss(enemy),
     enemyStats: scaled,
     enemyHp: Math.max(1, Math.floor(scaled.maxHp * hpRatio)),
     enemyMana: Math.floor(scaled.maxMana * manaRatio),
@@ -8463,7 +8767,7 @@ export function startCombat(run, pid, enemy) {
     enemyAp: 0,
     bonusTurnUsed: false,
     // un boss aux points de vie relevés perd patience d'autant plus tard
-    enrageDelay: enemy.isBoss ? tuning.hp : 1,
+    enrageDelay: fightsAsBoss(enemy) ? tuning.hp : 1,
     // un boss à paliers reprend à la phase où on l'a laissé
     patternPhase: enemy.phase ?? 0,
     // un monstre furtif frappe le premier, sauf si une torche le trahit
@@ -8694,7 +8998,10 @@ function gateBossPhase(run, pid) {
   battle.patternStep = 0
   battle.enemyCharge = null
   battle.enemyCooldowns = {}
+  // (un boss adaptatif reprend la mesure de ceux qui sont là avant de retrouver toute sa vie)
+  remeasureAdaptiveFoes(run, battle, true)
   battle.enemyHp = battle.enemyStats.maxHp
+  battle.phaseMark = { turn: battle.turn ?? 1, hp: battle.enemyHp }
   battle.enemyMana = battle.enemyStats.maxMana ?? battle.enemyMana
   enterBossPhase(run, pid, pattern.phases[next])
   // ceux qui sont sur la carte sans être dans le combat le lisent aussi
@@ -8784,6 +9091,92 @@ function patternEnemyAction(run, pid, template) {
   return { skill: null }
 }
 
+/** Ce que dure une épreuve à l'écran, en millisecondes. */
+export function qteDuration(qte) {
+  if (qte?.kind === 'arrows') return QTE_RULES.arrowLeadMs + (qte.arrows?.length ?? 0) * (qte.beat ?? QTE_RULES.arrowBeatMs[0]) + 500
+  return QTE_RULES.timingMs
+}
+
+/**
+ * Les ennemis vont jouer et l'un d'eux tient une attaque annoncée qui se joue aux réflexes : ouvre
+ * l'épreuve (`combat.qte`) et la rend. Null s'il n'y en a pas — ou si elle a déjà été jouée ce tour-ci.
+ */
+export function openQte(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || combat.actor !== 'enemy') return null
+  // (une épreuve restée ouverte d'un tour passé — attaque interrompue — ne compte plus)
+  if (combat.qte && !combat.qte.done && combat.qte.turn !== combat.turn) combat.qte.done = true
+  if (combat.qte && !combat.qte.done) return combat.qte
+  const skillOf = (foe) => (foe.enemyCharge && foe.enemyAp > 0 ? ENEMY_TEMPLATES[foe.enemyTemplateId]?.skills.find((skill) => skill.id === foe.enemyCharge.skillId && skill.qte) : null)
+  const foe = combatFoes(combat).find((entry) => skillOf(entry))
+  if (!foe || (combat.qte?.turn === combat.turn && combat.qte.foe === foe.enemyRefId)) return null
+  const players = (isGroupCombat(combat) ? standingMembers(combat) : combat.participants).filter((id) => run.players[id] && !run.players[id].away && !run.players[id].dead)
+  if (!players.length) return null
+  const skill = skillOf(foe)
+  const qte = { seq: (combat.qte?.seq ?? 0) + 1, kind: skill.qte.kind, skillId: skill.id, name: skill.name, foe: foe.enemyRefId, turn: combat.turn, for: players, answers: {} }
+  if (qte.kind === 'arrows') {
+    const phase = foe.patternPhase ?? 0
+    const count = (skill.qte.count ?? 4) + (phase >= 2 ? (skill.qte.more ?? 0) : 0)
+    qte.arrows = Array.from({ length: count }, () => randomChoice(QTE_ARROWS))
+    qte.beat = QTE_RULES.arrowBeatMs[Math.min(phase, QTE_RULES.arrowBeatMs.length - 1)]
+  }
+  combat.qte = qte
+  return qte
+}
+
+/** La réponse de `pid` à l'épreuve `seq` de son combat : 'perfect' | 'good' | 'miss', ou le nombre de météores esquivés. */
+export function answerQte(run, pid, seq, answer) {
+  const qte = combatOf(run, pid)?.qte
+  if (!qte || qte.done || qte.seq !== seq || !qte.for.includes(pid) || qte.answers[pid] !== undefined) {
+    return { ok: false }
+  }
+  if (qte.kind === 'arrows') qte.answers[pid] = clamp(Math.floor(Number(answer) || 0), 0, qte.arrows.length)
+  else qte.answers[pid] = answer === 'perfect' || answer === 'good' ? answer : 'miss'
+  return { ok: true, answer: qte.answers[pid] }
+}
+
+/** L'ennemi paie une compétence (points d'action, mana, délai) sans qu'elle touche personne. */
+function payEnemySkill(battle, skill) {
+  battle.enemyAp = Math.max(0, battle.enemyAp - (skill.apCost ?? 0))
+  battle.enemyMana = clamp((battle.enemyMana ?? battle.enemyStats.maxMana) - skillManaCostFor('enemy', skill), 0, battle.enemyStats.maxMana)
+  battle.enemyCooldowns[skill.id] = skillCooldownFor('enemy', skill)
+}
+
+/**
+ * Une attaque annoncée qui se joue aux réflexes part enfin : chacun encaisse selon sa réponse à
+ * l'épreuve (voir QTE_RULES). Au bon moment : l'attaque perd de sa force sur sa victime. Pluie de
+ * météores : elle tombe sur tous ceux qui tiennent debout, un coup par météore qu'on n'a pas esquivé.
+ */
+function releaseWithReflexes(run, victim, battle, skill) {
+  const qte = battle.qte?.skillId === skill.id && battle.qte.turn === battle.turn ? battle.qte : null
+  const answers = qte?.answers ?? {}
+  // l'attaque part : l'épreuve est close, les réponses qui arriveraient encore ne comptent plus
+  if (qte) qte.done = true
+  if (skill.qte.kind !== 'arrows') {
+    const factor = QTE_RULES.timing[answers[victim] ?? 'miss'] ?? 1
+    if (factor < 1) appendLog(run, victim, answers[victim] === 'perfect' ? 'Au bon moment : tu pares presque tout.' : 'Tu amortis le coup.')
+    applySkill(run, victim, 'enemy', factor === 1 ? skill : { ...skill, power: (skill.power ?? 1) * factor, ...(skill.impactPower != null ? { impactPower: skill.impactPower * factor } : {}) })
+    return
+  }
+  const count = qte?.arrows?.length ?? skill.qte.count ?? 4
+  const group = isGroupCombat(battle)
+  payEnemySkill(battle, skill)
+  for (const pid of group ? standingMembers(battle) : [victim]) {
+    if (!run.combats.includes(battle) || battle.actor !== 'enemy') return
+    if (isDownInCombat(run, pid)) continue
+    const dodged = clamp(Math.floor(Number(answers[pid]) || 0), 0, count)
+    if (group) bringMemberForward(battle, pid)
+    if (dodged >= count) {
+      appendLog(run, pid, `${skill.name} : tu esquives les ${count} météores.`)
+      continue
+    }
+    appendLog(run, pid, `${skill.name} : ${count - dodged} météore${count - dodged > 1 ? 's' : ''} sur ${count} te touche${count - dodged > 1 ? 'nt' : ''}.`)
+    applySkill(run, pid, 'enemy', { ...skill, power: (skill.power ?? 1) * (count - dodged), apCost: 0, manaCost: 0 })
+  }
+  // la victime du boss reprend sa place au premier plan pour la suite de son tour
+  if (group && run.combats.includes(battle) && battle.participants.includes(victim) && !isDownInCombat(run, victim)) bringMemberForward(battle, victim)
+}
+
 export function runEnemyTurn(run, pid) {
   const battle = combatOf(run, pid)
   if (!battle || battle.actor !== 'enemy') {
@@ -8831,7 +9224,8 @@ function enemyActs(run, victim, battle) {
       break
     }
     if (skill) {
-      applySkill(run, pid, 'enemy', skill)
+      if (action.charged && skill.qte) releaseWithReflexes(run, pid, battle, skill)
+      else applySkill(run, pid, 'enemy', skill)
       if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'enemy') {
         break
       }
@@ -9878,7 +10272,12 @@ function tickCombat(run, combat, events) {
   if (combat.cinematic && !combat.cinematic.done) combat.cinematic.done = true
   if (combat.actor !== 'enemy') {
     timer.enemyActsAt = null
-    if (isGroupCombat(combat)) {
+    if (isGroupCombat(combat) && combat.participants.length < 2) {
+      // seul face à plusieurs ennemis (les vagues d'un autel) : personne n'attend, le tour n'a pas de durée
+      timer.phaseEndsAt = null
+      timer.turnOf = null
+      if (combat.phaseLeft !== undefined) delete combat.phaseLeft
+    } else if (isGroupCombat(combat)) {
       // à plusieurs, le tour de chaque joueur a une durée : un joueur absent ou distrait ne bloque pas les autres
       const current = currentTurn(run, combat)
       if (timer.turnOf !== current) {
@@ -9911,8 +10310,23 @@ function tickCombat(run, combat, events) {
   if (now < timer.enemyActsAt) {
     return
   }
-  timer.enemyActsAt = null
   const pid = combat.participants[0]
+  // une attaque annoncée qui se joue aux réflexes : le combat attend les réponses de ceux qui se battent, ou la fin du temps
+  if (!(combat.qte && !combat.qte.done) && openQte(run, pid)) {
+    timer.qteUntil = now + qteDuration(combat.qte) + QTE_RULES.grace
+    return
+  }
+  if (combat.qte && !combat.qte.done) {
+    timer.qteUntil ??= now + qteDuration(combat.qte) + QTE_RULES.grace
+    const qte = combat.qte
+    const waiting = qte.for.some((id) => qte.answers[id] === undefined && combat.participants.includes(id) && !combat.party?.[id]?.down && !run.players[id]?.away)
+    if (waiting && now < timer.qteUntil) {
+      return
+    }
+    qte.done = true
+  }
+  timer.qteUntil = null
+  timer.enemyActsAt = null
   runEnemyTurn(run, pid)
   events.push({ type: 'enemyTurn', mapId: combat.mapId, pid, combatId: combat.id, over: !run.combats.includes(combat) })
 }
@@ -9920,7 +10334,7 @@ function tickCombat(run, combat, events) {
 /** Le temps qui reste au joueur dont c'est le tour, en millisecondes (null hors tour des joueurs ou en duel). */
 export function teamPhaseRemaining(run, pid) {
   const combat = combatOf(run, pid)
-  if (!combat || !isGroupCombat(combat) || combat.actor !== 'player') return null
+  if (!combat || !isGroupCombat(combat) || combat.participants.length < 2 || combat.actor !== 'player') return null
   const timer = clockOf(run).combats[combat.id]
   return timer?.phaseEndsAt == null ? WORLD_TIMING.playerTurn : Math.max(0, timer.phaseEndsAt - clockOf(run).t)
 }
@@ -10479,11 +10893,22 @@ function upgradeCostsForItem(item) {
   return UPGRADE_COSTS_BY_RARITY[rarity] ?? UPGRADE_COSTS
 }
 
+/** Jusqu'où la forge peut pousser cette pièce : +5, et +10 pour une pièce « Unique ». */
+export function maxEnhancementLevel(item) {
+  return upgradeCostsForItem(item ?? {}).length
+}
+
 // L'ultime palier (légendaire +4 -> +5) est le plus risqué à sécuriser : il faut
 // 2 Éclats de stabilité au lieu d'un seul pour s'en protéger. Tous les autres cas
 // (y compris mythique, dont la marge de progression est ailleurs) n'en coûtent qu'1.
 function stabilityShardCostFor(item, currentLevel) {
+  if (item.rarity === UNIQUE_RARITY) return currentLevel >= UNIQUE_RULES.doubleShardFrom ? 2 : 1
   return item.rarity === 'legendary' && currentLevel === 4 ? 2 : 1
+}
+
+/** Combien d'éclats de stabilité protègent la prochaine tentative de forge sur cette pièce. */
+export function stabilityShardCost(item) {
+  return item ? stabilityShardCostFor(item, item.enhancementLevel ?? 0) : 1
 }
 
 /**
@@ -10497,7 +10922,8 @@ export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
   if (!item) return { ok: false, reason: 'Objet introuvable.' }
   if (item.kind !== 'equipment') return { ok: false, reason: 'Seuls les équipements peuvent être améliorés.' }
   const currentLevel = item.enhancementLevel ?? 0
-  if (currentLevel >= 5) return { ok: false, reason: 'Amélioration maximale (+5) atteinte.' }
+  const maxLevel = maxEnhancementLevel(item)
+  if (currentLevel >= maxLevel) return { ok: false, reason: `Amélioration maximale (+${maxLevel}) atteinte.` }
 
   const cost = upgradeCostsForItem(item)[currentLevel]
   // l'éclat protège d'un recul : là où l'amélioration ne peut pas échouer, il n'y a rien à protéger
@@ -10580,7 +11006,7 @@ export function upgradeItemRarity(run, pid, itemId) {
 
   const currentRarityIndex = RARITY_ORDER.indexOf(item.rarity)
   if (currentRarityIndex < 0 || currentRarityIndex >= RARITY_ORDER.length - 1) {
-    return { ok: false, reason: 'Rareté maximale atteinte (Mythique).' }
+    return { ok: false, reason: 'Rareté maximale atteinte.' }
   }
 
   const cost = rarityUpgradeCost(item)
@@ -10631,7 +11057,7 @@ export function upgradeCostInfo(run, pid, itemId) {
   const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return null
   const level = item.enhancementLevel ?? 0
-  if (level >= 5) return null
+  if (level >= maxEnhancementLevel(item)) return null
   const cost = upgradeCostsForItem(item)[level]
   const canAfford = me.gold >= cost.goldCost &&
     Object.entries(cost.materials).every(([mat, qty]) => (me.materials[mat] ?? 0) >= qty)
@@ -10644,7 +11070,8 @@ export function rarityUpgradeCostInfo(run, pid, itemId) {
   if (!item || item.kind !== 'equipment') return null
   if ((item.enhancementLevel ?? 0) < 5) return null
   const currentRarityIndex = RARITY_ORDER.indexOf(item.rarity)
-  if (currentRarityIndex >= RARITY_ORDER.length - 1) return null
+  // (une pièce « Unique » n'est pas dans l'ordre des raretés : rien au-dessus d'elle)
+  if (currentRarityIndex < 0 || currentRarityIndex >= RARITY_ORDER.length - 1) return null
   const nextRarityId = RARITY_ORDER[currentRarityIndex + 1]
   const cost = rarityUpgradeCost(item)
   const canAfford = me.gold >= cost.goldCost &&

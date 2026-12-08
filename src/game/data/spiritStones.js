@@ -38,6 +38,7 @@ export const SOCKET_RULES_BY_RARITY = {
   epic: { min: 1, max: 2, chance: 0.5 },
   legendary: { min: 1, max: 2, chance: 0.7 },
   mythic: { min: 2, max: 3, chance: 0.6 },
+  unique: { min: 3, max: 3, chance: 1 },
 }
 
 // Plafond d'emplacements atteignable via le Ciseau des esprits (forge),
@@ -49,6 +50,7 @@ export const SOCKET_CAP_BY_RARITY = {
   epic: 2,
   legendary: 3,
   mythic: 3,
+  unique: 3,
 }
 
 export const SPIRIT_STONE_ICON = '/assets/Icons/spirit_stone.svg'

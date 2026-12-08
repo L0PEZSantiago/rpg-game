@@ -67,6 +67,8 @@ const props = defineProps({
    * Rien n'y dit à l'avance qui les ennemis viseront.
    */
   group: { type: Object, default: null },
+  /** Un autel assiégé : { seq, text, leader }. Chaque nouvelle vague (`seq`) s'annonce en grand, un instant. */
+  siege: { type: Object, default: null },
   /**
    * L'animation de compétence à jouer : { id, name, from, to: [clés] } (voir fx/skillFx.js). Une clé
    * désigne un combattant de la scène par son attribut `data-fx` : 'player' / 'enemy' en duel,
@@ -100,6 +102,23 @@ watch(
   },
 )
 onBeforeUnmount(() => clearTimeout(heraldTimer))
+
+/* Un autel assiégé : la vague qui surgit s'annonce de la même façon (et passe devant le changement de main). */
+const waveCall = ref(null)
+let waveTimer = null
+watch(
+  () => (props.live ? (props.siege?.seq ?? 0) : 0),
+  (seq, previous) => {
+    if (!seq || seq === previous) return
+    waveCall.value = { id: seq, text: props.siege.text, leader: Boolean(props.siege.leader) }
+    clearTimeout(waveTimer)
+    waveTimer = setTimeout(() => {
+      waveCall.value = null
+    }, 1900)
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => clearTimeout(waveTimer))
 
 /*
  * Les animations de compétences se dessinent sur un canevas posé sur toute la scène : il ne prend
@@ -448,9 +467,14 @@ watch(itemCount, (count) => {
 
         <!-- le changement de main, annoncé en grand un instant -->
         <Transition name="cb-herald">
-          <p v-if="herald" :key="herald.id" class="cb__herald" :class="`is-${herald.tone}`" aria-hidden="true">{{ herald.text }}</p>
+          <p v-if="herald && !waveCall" :key="herald.id" class="cb__herald" :class="`is-${herald.tone}`" aria-hidden="true">{{ herald.text }}</p>
         </Transition>
       </div>
+
+      <!-- un autel assiégé : la vague qui surgit, annoncée en grand un instant -->
+      <Transition name="cb-herald">
+        <p v-if="waveCall" :key="waveCall.id" class="cb__herald cb__herald--wave is-enemies" :class="{ 'is-leader': waveCall.leader }" role="status">{{ waveCall.text }}</p>
+      </Transition>
 
       <!-- les animations de compétences, par-dessus toute la scène -->
       <canvas ref="fxCanvas" class="cb__fx" aria-hidden="true"></canvas>
@@ -1298,6 +1322,14 @@ watch(itemCount, (count) => {
 .cb.cb .cb__herald.is-enemies,
 .cb.cb .cb__herald.is-down {
   color: #ffb1a1;
+}
+
+.cb.cb .cb__herald--wave {
+  z-index: 5;
+}
+
+.cb.cb .cb__herald--wave.is-leader {
+  color: #ffd27a;
 }
 
 .cb-herald-enter-active {

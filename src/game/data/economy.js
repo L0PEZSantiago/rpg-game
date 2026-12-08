@@ -344,6 +344,7 @@ export const RARITY_BONUS_RULES = {
   epic: { min: 1, max: 1 },
   legendary: { min: 1, max: 2, secondChance: 0.36 },
   mythic: { min: 3, max: 3 },
+  unique: { min: 5, max: 5 },
 }
 
 export const EQUIPMENT_BONUS_POOL = [

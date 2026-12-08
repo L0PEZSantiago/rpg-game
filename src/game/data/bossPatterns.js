@@ -368,6 +368,8 @@ export const BOSS_PATTERNS = {
   // qu'un coup l'aurait tué — la phase suivante s'ouvre, il retrouve toute sa vie, change d'allure
   // (`phaseAssets`) et de répertoire (`rotation`). Chaque ouverture se voit : une courte cinématique.
   boss_cerberus: {
+    // sa vie et son attaque se mesurent à ceux qui l'affrontent (voir ADAPTIVE_BOSS dans le moteur)
+    adaptive: true,
     gates: [0.3, 0.2],
     phaseNames: ['Le Gardien', 'La Meute enragée', 'Le Brasier des Enfers'],
     phaseAssets: ['/assets/sprites/cerberus/cerberus-idle.png', '/assets/sprites/cerberus/cerberus-phase2.png', '/assets/sprites/cerberus/cerberus-phase3.png'],
@@ -400,8 +402,21 @@ export const BOSS_PATTERNS = {
       fall: { src: '/assets/sprites/cerberus/cerberus-cine-fall.png', w: 64, h: 64, ground: 60 },
       panels: 3,
     },
+    // `qte` : une attaque annoncée qui se joue aussi aux réflexes, à l'instant où elle part (voir QTE_RULES) —
+    // 'timing' : un bouton à presser au bon moment ; 'arrows' : une flèche à suivre par météore (`count`, et `more` en dernière phase).
     extraSkills: [
+      // première phase
+      {
+        id: 'cerberus_rush', name: 'Ruée du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.5, cooldown: 4,
+        telegraph: { text: 'Cerbère gratte la pierre, ses têtes baissées : il va charger…', chargeMult: 1.5 },
+        qte: { kind: 'timing' },
+      },
       // deuxième phase
+      {
+        id: 'cerberus_meteors', name: 'Pluie de météores', apCost: 5, manaCost: 0, effect: 'damage', power: 0.55, cooldown: 4,
+        telegraph: { text: 'Cerbère hurle vers la voûte : le ciel des Enfers se fend, des roches en feu s’en détachent…', chargeMult: 1 },
+        qte: { kind: 'arrows', count: 5, more: 2 },
+      },
       {
         id: 'cerberus_pounce', name: 'Bond du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.4, cooldown: 3,
         statusEffect: { kind: 'topple', chance: 0.35, turns: 1, value: 1 },
@@ -412,13 +427,15 @@ export const BOSS_PATTERNS = {
       },
       {
         id: 'cerberus_inferno', name: 'Brasier des trois gueules', apCost: 5, manaCost: 0, effect: 'dot', power: 0.8, cooldown: 4,
-        dotKind: 'burn', dotTurns: 3, impactPower: 1.4,
+        dotKind: 'burn', dotTurns: 3, impactPower: 1.8,
         telegraph: { text: 'Les trois gueules de Cerbère s’ouvrent ensemble : la salle entière rougeoie…', chargeMult: 1.5 },
+        qte: { kind: 'timing' },
       },
       // troisième phase
       {
-        id: 'cerberus_maw', name: 'Trois gueules, une proie', apCost: 5, manaCost: 0, effect: 'damage', power: 1.9, cooldown: 4,
+        id: 'cerberus_maw', name: 'Trois gueules, une proie', apCost: 5, manaCost: 0, effect: 'damage', power: 2.3, cooldown: 4,
         telegraph: { text: 'Les trois têtes de Cerbère se tournent vers la même proie, gueules béantes…', chargeMult: 1.5 },
+        qte: { kind: 'timing' },
       },
       {
         id: 'cerberus_ashfall', name: 'Pluie de cendres', apCost: 4, manaCost: 0, effect: 'dot', power: 0.6, cooldown: 3,
@@ -430,16 +447,16 @@ export const BOSS_PATTERNS = {
       },
     ],
     phases: [
-      { hpBelow: 1, rotation: ['cerberus_bite', 'cerberus_howl', 'cerberus_bite', 'cerberus_breath'] },
+      { hpBelow: 1, rotation: ['cerberus_bite', 'cerberus_rush', 'cerberus_howl', 'cerberus_bite', 'cerberus_breath'] },
       {
         hpBelow: 0.3,
         onEnter: { text: 'La deuxième tête de Cerbère s’éveille : ses plaies se referment, ses chaînes rougeoient.', cleanse: true, buff: { stat: 'attackPercent', value: 0.15 } },
-        rotation: ['cerberus_pounce', 'cerberus_chains', 'cerberus_breath', 'cerberus_inferno', 'cerberus_bite'],
+        rotation: ['cerberus_meteors', 'cerberus_pounce', 'cerberus_inferno', 'cerberus_chains', 'cerberus_bite'],
       },
       {
         hpBelow: 0.2,
         onEnter: { text: 'La troisième tête se dresse : Cerbère s’embrase tout entier, plus rien ne le retient.', cleanse: true, buff: { stat: 'attackPercent', value: 0.15 } },
-        rotation: ['cerberus_maw', 'cerberus_ashfall', 'cerberus_frenzy', 'cerberus_inferno', 'cerberus_pounce'],
+        rotation: ['cerberus_maw', 'cerberus_meteors', 'cerberus_frenzy', 'cerberus_ashfall', 'cerberus_pounce'],
       },
     ],
     enrage: { turn: 36, text: 'Cerbère n’a plus de patience : les trois gueules mordent à l’unisson !', buff: { stat: 'attackPercent', value: 0.35 } },

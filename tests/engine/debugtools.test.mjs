@@ -89,9 +89,26 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           const cerberus = state.enemies[0]
           assert.equal(cerberus.templateId, 'boss_cerberus')
           // 'hell' : intact ; les autres : au bord de la phase suivante (ou de la fin)
-          const step = { hell: null, 'hell:2': 0, 'hell:3': 1, 'hell:end': 2 }[tool.id]
+          const step = { hell: null, 'hell:2': 0, 'hell:3': 1, 'hell:end': 2, 'hell:rain': 1 }[tool.id]
           assert.notEqual(step, undefined, label)
-          if (step === null) {
+          if (tool.id === 'hell:rain') {
+            // deuxième phase, en pleine forme : il annonce la pluie à son premier tour, elle tombe au suivant
+            assert.deepEqual([cerberus.phase, cerberus.currentHp], [1, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
+            me.position = { x: cerberus.x, y: cerberus.y + 1 }
+            engine.syncVitals(run, 'p1', true)
+            engine.startCombat(run, 'p1', cerberus)
+            const battle = engine.combatOf(run, 'p1')
+            assert.deepEqual([battle.patternPhase, battle.enemyHp], [1, battle.enemyStats.maxHp], label)
+            for (let guard = 0; guard < 6 && !battle.enemyCharge; guard += 1) {
+              engine.syncVitals(run, 'p1', true)
+              if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
+              else engine.endPlayerTurn(run, 'p1')
+            }
+            assert.equal(battle.enemyCharge?.skillId, 'cerberus_meteors', `${label} : la pluie est annoncée`)
+            for (let guard = 0; guard < 4 && battle.actor !== 'enemy'; guard += 1) engine.endPlayerTurn(run, 'p1')
+            const qte = engine.openQte(run, 'p1')
+            assert.deepEqual([qte?.kind, qte?.arrows.length], ['arrows', 5], `${label} : cinq météores à esquiver`)
+          } else if (step === null) {
             assert.deepEqual([cerberus.phase ?? 0, cerberus.currentHp], [0, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
           } else {
             assert.equal(cerberus.phase, step, label)
@@ -160,6 +177,11 @@ test('les outils du héros, et ce qu’ils refusent', async () => {
     tools.runTestTool(ctx, 'supplies')
     assert.equal(me.materials.boss_shard, shards + 5)
     assert.ok(me.inventory.some((item) => item.effect === 'vision_boost' && item.quantity >= 3))
+    const relicTool = tools.runTestTool(ctx, 'unique')
+    const relic = me.inventory.find((item) => item.rarity === 'unique')
+    assert.ok(relicTool.ok && relic && data.canWield(me.classId, relic), 'une pièce unique pour sa classe')
+    assert.match(relicTool.message, /flamboyante? des Enfers/)
+    assert.ok(engine.upgradeCostInfo(run, 'p1', relic.id).canAfford, 'et de quoi la forger')
     // en solo, les outils « à plusieurs » se refusent poliment
     for (const id of ['coop:plate', 'snare', 'twin']) {
       const refused = tools.runTestTool(ctx, id)

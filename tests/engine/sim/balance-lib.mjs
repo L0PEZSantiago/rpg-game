@@ -249,6 +249,85 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       return { rested, potions }
     }
 
+    /*
+     * Les attaques à réflexes (Cerbère) : le joueur automatique y répond avec l'adresse `reflexes`
+     * (0 : il rate tout, 1 : il réussit tout). Au bon moment : parfait avec la chance adresse², amorti
+     * sinon avec la chance adresse ; pluie de météores : chaque flèche réussie avec la chance adresse.
+     */
+    const answerReflexes = () => {
+      const qte = engine.openQte?.(run, PID)
+      if (!qte || qte.done || qte.answers[PID] !== undefined) return false
+      const skill = options.reflexes ?? 0
+      if (qte.kind === 'arrows') {
+        call('answerQte', qte.seq, qte.arrows.filter(() => Math.random() < skill).length)
+      } else {
+        const roll = Math.random()
+        call('answerQte', qte.seq, roll < skill * skill ? 'perfect' : roll < skill ? 'good' : 'miss')
+      }
+      return true
+    }
+
+    /**
+     * Le siège d'un autel sur la carte `zoneId` : trois vagues enchaînées puis le meneur, dans le même
+     * combat. Le héros s'y présente comme devant un boss (soigné s'il est trop entamé).
+     */
+    const siege = (zoneId, mapIndex) => {
+      const state = run.world.maps[zoneId]
+      const before = recover({ isBoss: true })
+      me.pendingLootModal = null
+      me.levelUpModal = null
+      me.position = { ...state.start }
+      const npc = { id: `sim_altar_${mapIndex}`, name: 'Autel assiégé', role: 'defense_altar', x: me.position.x, y: me.position.y }
+      state.npcs.push(npc)
+      state.event = { kind: 'altar', status: 'active', npcId: npc.id, wave: 0, waves: engine.EVENT_RULES.altarWaves, templates: (data.MAPS[zoneId].enemies ?? []).map((spawn) => spawn.templateId) }
+      const stats = call('derivedStats')
+      const deathsBefore = me.deaths
+      const hpStart = me.hp
+      const potionsStart = me.inventory.filter((item) => item.kind === 'consumable').reduce((sum, item) => sum + (item.quantity ?? 1), 0)
+      const record = { mapIndex, siege: true, boss: false, secret: false, templateId: 'siege', level: me.level, playerMaxHp: stats.maxHp, turns: 0, enemyTurns: 0, won: false, wave: 0, hpLost: 0, lowestHp: 1, rested: before.rested, potions: 0, cumulative: [], modifiers: [], phase: 0 }
+      if (!call('defendAltar', npc.id).ok) return null
+      let turnOpen = false
+      let lowest = me.hp
+      for (let guard = 0; guard < 6000; guard += 1) {
+        const battle = engine.combatOf(run, PID)
+        if (!battle) break
+        record.wave = Math.max(record.wave, battle.siege?.wave ?? 0)
+        if (battle.actor === 'enemy') {
+          turnOpen = false
+          record.enemyTurns += 1
+          call('runEnemyTurn')
+          lowest = Math.min(lowest, me.hp)
+          continue
+        }
+        if (!turnOpen) {
+          turnOpen = true
+          record.turns += 1
+        }
+        if (!player.act()) call('endPlayerTurn')
+        lowest = Math.min(lowest, me.hp)
+      }
+      record.won = state.event.status === 'done'
+      const died = me.deaths > deathsBefore
+      record.hpLost = died ? 1 : Math.max(0, (hpStart - me.hp) / stats.maxHp)
+      record.lowestHp = died ? 0 : Math.max(0, lowest / stats.maxHp)
+      record.potions = potionsStart - me.inventory.filter((item) => item.kind === 'consumable').reduce((sum, item) => sum + (item.quantity ?? 1), 0)
+      fights.push(record)
+      if (options.immortel && run.gameOver && !run.victory) {
+        run.gameOver = false
+        run.hardcoreDeath = false
+      }
+      // l'autel s'efface : la campagne continue comme s'il n'avait pas été là
+      state.event = null
+      state.npcs = state.npcs.filter((entry) => entry !== npc)
+      state.enemies = state.enemies.filter((enemy) => !enemy.wave)
+      if (me.mapId !== zoneId) call('navigateToMap', zoneId)
+      me.position = { ...state.start }
+      me.pendingLootModal = null
+      call('syncVitals', true)
+      player.prepare()
+      return record
+    }
+
     const fight = (enemy, mapIndex, secret = false, recorded = true) => {
       const before = recover(enemy)
       me.pendingLootModal = null
@@ -313,6 +392,7 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         if (battle.actor === 'enemy') {
           turnOpen = false
           record.enemyTurns += 1
+          if (answerReflexes()) record.reflexes = (record.reflexes ?? 0) + 1
           call('runEnemyTurn')
           lowest = Math.min(lowest, me.hp)
           continue
@@ -333,6 +413,8 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         lowest = Math.min(lowest, me.hp)
       }
       record.won = !enemy.alive
+      // (pour comprendre un combat : `journal: 'gabarit'` garde ce qu'en dit le journal du héros)
+      if (options.journal === enemy.templateId) record.journal = me.eventLog.slice(0, 110).reverse()
       const died = me.deaths > deathsBefore
       record.hpLost = died ? 1 : Math.max(0, (hpStart - me.hp) / stats.maxHp)
       record.lowestHp = died ? 0 : Math.max(0, lowest / stats.maxHp)
@@ -401,6 +483,8 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       me.position = { ...state.start }
       player.prepare()
       for (const enemy of state.enemies.filter((entry) => entry.alive && !entry.isBoss)) fight(enemy, mapIndex, secret)
+      // un autel assiégé, si on le demande (`autels: [cartes]`) : après les monstres, avant le boss
+      if (!secret && options.autels?.includes(mapIndex)) siege(zoneId, mapIndex)
       for (const enemy of state.enemies.filter((entry) => entry.alive && entry.isBoss)) fight(enemy, mapIndex, secret)
     }
 

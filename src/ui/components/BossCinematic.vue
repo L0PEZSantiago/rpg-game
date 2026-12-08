@@ -12,7 +12,6 @@
  *     closeUp                { src, w, h, eyes } : le gros plan (une tête dont l'œil s'ouvre — ou se ferme)
  *     panels                 combien de têtes dans le gros plan (1, ou 3 côte à côte)
  *     backdrop               'volcano' ou '' : le décor du plan large
- *     group                  vrai si l'on se bat à plusieurs (le combat attend alors tout le monde)
  *   }
  *
  * Événements : `skip` (le joueur la passe : bouton ou Échap), `done` (elle est finie).
@@ -41,7 +40,6 @@ const setPhase = computed(() => {
   if (death.value) return shot.value === 'blow' || shot.value === 'dusk' ? props.scene.phase : 0
   return shot.value === 'fall' || shot.value === 'wake' ? Math.max(0, props.scene.phase - 1) : props.scene.phase
 })
-const shortName = computed(() => String(props.scene.name ?? '').split(',')[0])
 /** (pas de retour à la ligne juste avant un deux-points ou un point d'exclamation) */
 const sentence = computed(() => String(props.scene.text ?? '').replace(/ ([:;!?])/g, ' $1'))
 
@@ -165,7 +163,6 @@ onBeforeUnmount(() => {
         <i class="bc__rule" aria-hidden="true"></i>
         <p class="bc__name">{{ scene.name }}</p>
         <div class="bc__life" aria-hidden="true"><i></i></div>
-        <p v-if="!death" class="bc__regen">{{ shortName }} retrouve toute sa vie.</p>
         <p v-if="sentence" class="bc__text">{{ sentence }}</p>
       </div>
 
@@ -176,7 +173,6 @@ onBeforeUnmount(() => {
 
     <div class="bc__bar bc__bar--top" aria-hidden="true"></div>
     <div class="bc__bar bc__bar--bottom">
-      <p v-if="scene.group" class="bc__note">Le combat reprend quand chacun a regardé ou passé la scène.</p>
       <button ref="skipButton" type="button" class="bc__skip" data-sfx="tick" @click.stop="emit('skip')">
         Passer<kbd class="bc__key">Échap</kbd>
       </button>
@@ -492,13 +488,6 @@ onBeforeUnmount(() => {
   animation: bc-fill 1.2s cubic-bezier(0.3, 0.6, 0.2, 1) 1.3s both;
 }
 
-.bc__regen {
-  margin: 0;
-  color: #a6e3a1;
-  font: 700 0.92rem/1.3 var(--font-ui);
-  animation: bc-rise 0.6s ease-out 1.7s both;
-}
-
 .bc__text {
   max-width: 34rem;
   margin: 0;
@@ -532,14 +521,6 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   padding: 0 1.2rem;
   animation: bc-bar-bottom 0.7s cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.bc__note {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  color: #b9a58c;
-  font: 500 0.85rem/1.3 var(--font-ui);
 }
 
 .bc .bc__skip {
@@ -802,10 +783,6 @@ onBeforeUnmount(() => {
     justify-content: center;
     gap: 0.5rem;
     text-align: center;
-  }
-
-  .bc__note {
-    flex: none;
   }
 
   .bc__key {

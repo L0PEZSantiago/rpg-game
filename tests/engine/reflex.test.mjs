@@ -1,0 +1,591 @@
+/**
+ * Cerbère, un vrai défi : sa force se mesure à ceux qui l'affrontent (niveau et équipement), ses
+ * attaques annoncées se jouent aux réflexes — un bouton à presser au bon moment, une flèche à suivre
+ * par météore — et il laisse à chaque joueur présent un cœur brumeux et une pièce « Unique ».
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { PROFILES, mean, playCampaign } from './sim/balance-lib.mjs'
+
+const game = useGame()
+
+/** Une campagne (à `players`) arrivée sur la carte `index`, puis dans une Salle des Enfers ouverte depuis là. */
+function inHell({ index = 4, players = 1, classId = 'warrior', difficulty = 'normal', levels = 0 } = {}) {
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId, difficulty })
+  for (let n = 1; n < players; n += 1) engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+  const origin = data.MAP_ORDER[index]
+  for (const pid of run.playerOrder) engine.navigateToMap(run, pid, origin)
+  for (const pid of run.playerOrder) {
+    for (let n = 0; n < levels; n += 1) engine.claimChallengeReward(run, pid, 0, run.players[pid].nextXp - run.players[pid].xp)
+    run.players[pid].levelUpModal = null
+  }
+  const hellId = engine.generateHellHall(run, 'p1')
+  for (const pid of run.playerOrder) assert.equal(engine.navigateToMap(run, pid, hellId).ok, true)
+  const hall = run.world.maps[hellId]
+  return { run, hellId, hall, cerberus: hall.enemies[0], me: run.players.p1, bo: run.players.p2 }
+}
+
+/** `pid` engage Cerbère (ou rejoint le combat). */
+function engage(run, cerberus, pid = 'p1') {
+  const { engine } = game
+  engine.syncVitals(run, pid, true)
+  run.players[pid].position = { x: cerberus.x, y: cerberus.y + 1 }
+  engine.startCombat(run, pid, cerberus)
+  return engine.combatOf(run, pid)
+}
+
+/** Ce que le moteur dit mesurer (voir ADAPTIVE_BOSS), recalculé ici à partir de la fiche des joueurs. */
+function expectedMeasure(run, pids, foeDefense) {
+  const { engine } = game
+  const rules = engine.ADAPTIVE_BOSS
+  let damage = 0
+  let attack = 0
+  for (const pid of pids) {
+    const stats = engine.derivedStats(run, pid)
+    const swings = Math.max(1, stats.ap / stats.normalAttackCost)
+    const crit = 1 + stats.critChance * stats.critDamage
+    damage += stats.attack * swings * crit * (1 + stats.damagePercent + stats.bossDamagePercent) * (100 / (100 + foeDefense * 5))
+    // ce qu'un tour de Cerbère enlève pour une attaque de 1 : il ne compte que la moitié de ce que l'armure épargne
+    const avoided = Math.min(0.6, stats.dodgeChance + stats.parryChance * 0.5)
+    const spared = 1 - (100 / (100 + stats.defense * 5)) * (1 - avoided)
+    const perTurn = (1 - Math.min(0.55, stats.damageReductionPercent) * rules.armorCredit) * (rules.directPower * (1 - spared * rules.armorCredit) + rules.dotPower)
+    attack += stats.maxHp / (rules.turnsToKill * perTurn)
+  }
+  return { maxHp: Math.round(damage * rules.turnsPerBar), attack: Math.round(attack / pids.length) }
+}
+
+/** Cerbère tient l'attaque annoncée `skillId` et c'est à lui de jouer (comme au tour qui suit son annonce). */
+function charged(run, skillId, { phase = null } = {}) {
+  const { engine, data } = game
+  const battle = engine.combatOf(run, 'p1')
+  const skill = data.ENEMY_TEMPLATES.boss_cerberus.skills.find((entry) => entry.id === skillId)
+  if (phase != null) battle.patternPhase = phase
+  battle.actor = 'enemy'
+  battle.turn += 1
+  battle.enemyAp = battle.enemyStats.ap
+  battle.enemyEffects = []
+  battle.enemyCooldowns = {}
+  battle.enemyCharge = { skillId, mult: skill.telegraph.chargeMult ?? 1.5, text: skill.telegraph.text }
+  // (il ne lui reste rien pour enchaîner : on ne mesure que l'attaque annoncée)
+  battle.enemyAp = skill.apCost
+  for (const pid of battle.participants) {
+    engine.syncVitals(run, pid, true)
+  }
+  battle.playerEffects = []
+  for (const ally of Object.values(battle.allies ?? {})) ally.playerEffects = []
+  return battle
+}
+
+/** Lance `body` sans hasard : ni critique, ni esquive, dégâts au milieu de leur fourchette. */
+function steady(body) {
+  const random = Math.random
+  Math.random = () => 0.5
+  try {
+    return body()
+  } finally {
+    Math.random = random
+  }
+}
+
+/** Ce que l'attaque annoncée `skillId` enlève à chacun, selon les réponses données à l'épreuve. */
+function hitWith(skillId, answers, options = {}) {
+  const { engine } = game
+  const { run, cerberus } = inHell({ players: options.players ?? 1, levels: 8 })
+  for (const pid of run.playerOrder) engage(run, cerberus, pid)
+  const battle = charged(run, skillId, options)
+  // (une attaque à sens unique : on ne compare que ce qu'elle enlève)
+  battle.enemyStats = { ...battle.enemyStats, attack: 40 }
+  const qte = engine.openQte(run, 'p1')
+  for (const [pid, answer] of Object.entries(answers)) assert.equal(engine.answerQte(run, pid, qte.seq, answer).ok, true)
+  const before = Object.fromEntries(run.playerOrder.map((pid) => [pid, run.players[pid].hp]))
+  steady(() => engine.runEnemyTurn(run, 'p1'))
+  return { run, battle, qte, lost: Object.fromEntries(run.playerOrder.map((pid) => [pid, before[pid] - run.players[pid].hp])) }
+}
+
+test('Cerbère se mesure à celui qui l’affronte : niveau et équipement font sa vie et son attaque, pas la carte', () => {
+  const { engine, data } = game
+  assert.equal(data.ENEMY_TEMPLATES.boss_cerberus.pattern.adaptive, true)
+  for (const boss of Object.values(data.ENEMY_TEMPLATES).filter((entry) => entry.isBoss && entry.id !== 'boss_cerberus')) {
+    assert.ok(!boss.pattern?.adaptive, `${boss.id} garde la force de sa carte`)
+  }
+  seeded(4, () => {
+    // un héros modeste
+    const weak = inHell({ index: 4 })
+    const modest = engage(weak.run, weak.cerberus).enemyStats
+    assert.deepEqual([modest.maxHp, modest.attack], Object.values(expectedMeasure(weak.run, ['p1'], modest.defense)), 'la mesure annoncée')
+    // le même, dix niveaux plus haut et armé d'une pièce unique : Cerbère suit
+    const strong = inHell({ index: 4, levels: 10 })
+    for (const slot of ['weapon', 'armor']) {
+      const relic = engine.buildUniqueItem(strong.run, 'p1', slot)
+      strong.me.inventory.push(relic)
+      assert.equal(engine.equipItem(strong.run, 'p1', relic.id).ok, true)
+    }
+    const mighty = engage(strong.run, strong.cerberus).enemyStats
+    assert.deepEqual([mighty.maxHp, mighty.attack], Object.values(expectedMeasure(strong.run, ['p1'], mighty.defense)))
+    assert.ok(mighty.maxHp > modest.maxHp * 2, `sa vie suit l’attaque du héros : ${modest.maxHp} → ${mighty.maxHp}`)
+    assert.ok(mighty.attack > modest.attack * 1.5, `son attaque suit la vie et l’armure du héros : ${modest.attack} → ${mighty.attack}`)
+
+    // la carte d'où l'on vient ne décide plus de sa force : même héros, même morsure
+    const late = inHell({ index: 9 })
+    const elsewhere = engage(late.run, late.cerberus).enemyStats
+    assert.equal(elsewhere.attack, modest.attack, 'la même attaque, où que soit la porte')
+    assert.deepEqual(elsewhere.maxHp, expectedMeasure(late.run, ['p1'], elsewhere.defense).maxHp)
+
+    // plus la difficulté de la campagne
+    const hard = inHell({ index: 4, difficulty: 'hard' })
+    const harder = engage(hard.run, hard.cerberus).enemyStats
+    const base = expectedMeasure(hard.run, ['p1'], harder.defense)
+    assert.ok(Math.abs(harder.maxHp - base.maxHp * 1.28) <= 1, `plus de vie en difficile : ${harder.maxHp} pour ${base.maxHp}`)
+    assert.ok(Math.abs(harder.attack - base.attack * 1.25) <= 1, `plus mordant en difficile : ${harder.attack} pour ${base.attack}`)
+  })
+})
+
+test('Cerbère reprend la mesure quand un allié rejoint le combat et à chaque phase, sans jamais faiblir', () => {
+  const { engine } = game
+  seeded(6, () => {
+    const { run, cerberus, me } = inHell({ players: 2, levels: 4 })
+    const battle = engage(run, cerberus)
+    const alone = { ...battle.enemyStats }
+    battle.enemyHp = Math.round(alone.maxHp * 0.5)
+    // Bo rejoint : la vie de Cerbère grandit (elle garde sa proportion), son attaque ne baisse pas
+    engage(run, cerberus, 'p2')
+    assert.deepEqual([...battle.participants].sort(), ['p1', 'p2'])
+    const both = expectedMeasure(run, ['p1', 'p2'], battle.enemyStats.defense)
+    assert.equal(battle.enemyStats.maxHp, both.maxHp, 'la vie se mesure aux deux joueurs')
+    assert.ok(battle.enemyStats.maxHp > alone.maxHp * 1.4)
+    assert.ok(Math.abs(battle.enemyHp / battle.enemyStats.maxHp - 0.5) < 0.01, 'à moitié mort avant, à moitié mort après')
+    assert.equal(battle.enemyStats.attack, Math.max(alone.attack, both.attack))
+    assert.ok(battle.enemyStats.attack >= alone.attack, 'il ne faiblit pas')
+
+    /** Ana porte le coup qui ouvre la phase suivante. */
+    const openNext = () => {
+      const phase = battle.patternPhase
+      if (battle.cinematic) battle.cinematic.done = true
+      for (let guard = 0; guard < 40 && battle.patternPhase === phase; guard += 1) {
+        for (const pid of battle.participants) engine.syncVitals(run, pid, true)
+        if (battle.actor === 'enemy') {
+          const kept = battle.enemyStats.attack
+          battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+          battle.enemyCharge = null
+          engine.runEnemyTurn(run, battle.participants[0])
+          battle.enemyStats = { ...battle.enemyStats, attack: kept }
+          continue
+        }
+        const hand = battle.turnOf ?? battle.participants[0]
+        battle.enemyHp = 1
+        battle.enemyEffects = []
+        if (battle.participants[0] === hand) battle.playerAp = 4
+        if (!engine.playerNormalAttack(run, hand)?.ok) engine.endPlayerTurn(run, hand)
+      }
+      assert.equal(battle.patternPhase, phase + 1, 'la phase suivante s’ouvre')
+    }
+    const rules = engine.ADAPTIVE_BOSS
+
+    // la barre suivante se mesure à ce qu'il vient réellement d'encaisser : ici six tours environ pour vider la sienne
+    const full = battle.enemyStats.maxHp
+    const since = battle.turn - 10
+    battle.phaseMark = { turn: since, hp: full }
+    const attackBefore = battle.enemyStats.attack
+    openNext()
+    const estimate = expectedMeasure(run, ['p1', 'p2'], battle.enemyStats.defense)
+    // (un tour des joueurs puis un tour des ennemis : deux pas du compteur)
+    const rounds = (battle.phaseMark.turn - since + 1) / 2
+    assert.ok(rounds >= 5.5 && rounds <= 7, `${rounds} tours`)
+    const observed = Math.round((full / rounds) * rules.turnsPerBar)
+    assert.ok(observed > estimate.maxHp * rules.observedMin && observed < estimate.maxHp * rules.observedMax, `dans les bornes : ${observed} pour une estimation de ${estimate.maxHp}`)
+    assert.equal(battle.enemyStats.maxHp, observed, `${rounds} tours pour une barre : la suivante vaut cinq de ces tours`)
+    assert.equal(battle.enemyHp, battle.enemyStats.maxHp, 'et il la retrouve tout entière')
+    assert.deepEqual(battle.phaseMark, { turn: battle.turn, hp: battle.enemyHp }, 'la nouvelle phase a son repère')
+    assert.ok(battle.enemyStats.attack >= attackBefore, 'il ne mord pas moins fort')
+
+    // un groupe qui traîne ne fait pas fondre la barre, un groupe qui foudroie ne la fait pas exploser
+    const relic = engine.buildUniqueItem(run, 'p1', 'weapon')
+    me.inventory.push(relic)
+    assert.equal(engine.equipItem(run, 'p1', relic.id).ok, true)
+    battle.phaseMark = { turn: battle.turn - 400, hp: battle.enemyStats.maxHp }
+    openNext()
+    const armed = expectedMeasure(run, ['p1', 'p2'], battle.enemyStats.defense)
+    assert.ok(armed.maxHp > estimate.maxHp, 'l’estimation suit la nouvelle arme')
+    assert.equal(battle.enemyStats.maxHp, Math.round(armed.maxHp * rules.observedMin), 'au plus bas : 70 % de l’estimation')
+    assert.ok(battle.enemyStats.attack >= attackBefore)
+    assert.equal(battle.patternPhase, 2)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+
+  // … et un coup qui vide la barre en un tour : la suivante est plafonnée
+  seeded(7, () => {
+    const { run, cerberus } = inHell({ levels: 4 })
+    const battle = engage(run, cerberus)
+    const rules = engine.ADAPTIVE_BOSS
+    for (let guard = 0; guard < 20 && battle.patternPhase === 0; guard += 1) {
+      engine.syncVitals(run, 'p1', true)
+      if (battle.actor === 'enemy') {
+        battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+        engine.runEnemyTurn(run, 'p1')
+        continue
+      }
+      battle.enemyHp = 1
+      battle.enemyEffects = []
+      battle.playerAp = 4
+      battle.phaseMark = { turn: battle.turn, hp: battle.enemyStats.maxHp }
+      if (!engine.playerNormalAttack(run, 'p1')?.ok) engine.endPlayerTurn(run, 'p1')
+    }
+    assert.equal(battle.patternPhase, 1)
+    const estimate = expectedMeasure(run, ['p1'], battle.enemyStats.defense)
+    assert.equal(battle.enemyStats.maxHp, Math.round(estimate.maxHp * rules.observedMax), 'au plus haut : 160 % de l’estimation')
+  })
+})
+
+test('les attaques à réflexes de Cerbère : une par phase au bon moment, la pluie de météores dès la deuxième', () => {
+  const { data, engine } = game
+  const cerberus = data.ENEMY_TEMPLATES.boss_cerberus
+  const skill = (id) => cerberus.skills.find((entry) => entry.id === id)
+  for (const id of ['cerberus_rush', 'cerberus_inferno', 'cerberus_maw']) {
+    assert.deepEqual(skill(id).qte, { kind: 'timing' }, id)
+    assert.ok(skill(id).telegraph?.text, `${id} s’annonce un tour avant`)
+  }
+  assert.deepEqual(skill('cerberus_meteors').qte, { kind: 'arrows', count: 5, more: 2 })
+  assert.equal(skill('cerberus_meteors').name, 'Pluie de météores')
+  assert.ok(skill('cerberus_meteors').telegraph?.text)
+  const rotations = cerberus.pattern.phases.map((phase) => phase.rotation)
+  const reflexes = rotations.map((rotation) => rotation.filter((id) => skill(id).qte).map((id) => skill(id).qte.kind))
+  assert.deepEqual(reflexes, [['timing'], ['arrows', 'timing'], ['timing', 'arrows']])
+  for (const rotation of rotations) for (const id of rotation) assert.ok(skill(id), `${id} existe`)
+  // seul Cerbère a de telles attaques
+  for (const template of Object.values(data.ENEMY_TEMPLATES).filter((entry) => entry.id !== 'boss_cerberus')) {
+    assert.ok(!template.skills.some((entry) => entry.qte), template.id)
+  }
+  assert.deepEqual(engine.QTE_RULES.timing, { perfect: 0.2, good: 0.6, miss: 1 })
+  assert.deepEqual([...engine.QTE_ARROWS].sort(), ['down', 'left', 'right', 'up'])
+})
+
+test('au bon moment : le combat attend la réponse, et elle décide de ce qu’on encaisse', async () => {
+  const { engine } = game
+  const net = await game.load('/src/net/coop.js')
+  assert.ok(net.GUEST_ACTIONS.has('answerQte'), 'l’action est ouverte aux invités')
+
+  // ce que l'attaque enlève selon la réponse
+  const miss = hitWith('cerberus_rush', { p1: 'miss' }).lost.p1
+  const good = hitWith('cerberus_rush', { p1: 'good' }).lost.p1
+  const perfect = hitWith('cerberus_rush', { p1: 'perfect' }).lost.p1
+  const none = hitWith('cerberus_rush', {}).lost.p1
+  assert.ok(miss > 20, `sans parade le coup porte (${miss})`)
+  assert.equal(none, miss, 'ne pas répondre, c’est tout prendre')
+  assert.ok(Math.abs(good / miss - 0.6) < 0.06, `amorti : ${good} sur ${miss}`)
+  assert.ok(Math.abs(perfect / miss - 0.2) < 0.06, `paré : ${perfect} sur ${miss}`)
+  // une attaque à poison : l'impact et le mal s'allègent tous les deux
+  const burn = (answer) => {
+    const { run, lost } = hitWith('cerberus_inferno', { p1: answer }, { phase: 1 })
+    const dot = engine.combatOf(run, 'p1').playerEffects.find((effect) => effect.type === 'dot' && effect.kind === 'burn')
+    return { lost: lost.p1, dot: dot?.value ?? 0 }
+  }
+  const [burnMiss, burnPerfect] = [burn('miss'), burn('perfect')]
+  assert.ok(burnPerfect.lost < burnMiss.lost * 0.35, `impact : ${burnPerfect.lost} contre ${burnMiss.lost}`)
+  assert.ok(burnPerfect.dot < burnMiss.dot * 0.35, `brûlure : ${burnPerfect.dot} contre ${burnMiss.dot} par tour`)
+
+  // le déroulé, à l'horloge du monde
+  seeded(8, () => {
+    const { run, cerberus, me } = inHell({ levels: 8 })
+    engage(run, cerberus)
+    for (let n = 0; n < 16; n += 1) engine.tickWorld(run, 250)
+    const battle = charged(run, 'cerberus_rush')
+    battle.enemyStats = { ...battle.enemyStats, attack: 40 }
+    const hp = me.hp
+    for (let n = 0; n < 6 && !battle.qte; n += 1) engine.tickWorld(run, 250)
+    const qte = battle.qte
+    assert.ok(qte, 'l’épreuve s’ouvre quand l’attaque va partir')
+    assert.deepEqual([qte.seq, qte.kind, qte.skillId, qte.name, qte.for, qte.answers, qte.turn, qte.done ?? false], [1, 'timing', 'cerberus_rush', 'Ruée du gardien', ['p1'], {}, battle.turn, false])
+    assert.equal(engine.qteDuration(qte), engine.QTE_RULES.timingMs)
+    assert.deepEqual(saved(run).combats[0].qte, saved(qte), 'les invités la reçoivent avec le combat')
+    // tant qu'on n'a pas répondu, Cerbère attend
+    for (let n = 0; n < 8; n += 1) engine.tickWorld(run, 250)
+    assert.deepEqual([me.hp, battle.actor, Boolean(battle.enemyCharge)], [hp, 'enemy', true])
+    // une réponse, une seule
+    assert.equal(engine.answerQte(run, 'p1', qte.seq + 1, 'perfect').ok, false, 'pas pour une autre épreuve')
+    assert.equal(engine.answerQte(run, 'px', qte.seq, 'perfect').ok, false, 'pas pour un inconnu')
+    assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 'n’importe quoi'), { ok: true, answer: 'miss' }, 'une réponse illisible vaut un raté')
+    assert.equal(engine.answerQte(run, 'p1', qte.seq, 'perfect').ok, false, 'on ne répond pas deux fois')
+    steady(() => engine.tickWorld(run, 250))
+    assert.equal(qte.done, true)
+    assert.ok(me.hp < hp, 'l’attaque est partie aussitôt la réponse reçue')
+    assert.equal(battle.enemyCharge, null)
+    assert.equal(engine.openQte(run, 'p1'), null, 'pas deux fois pour la même attaque')
+    assert.deepEqual(campaignProblems(engine, run), [])
+
+    // la suivante porte un autre numéro ; sans réponse, le moteur tranche à la fin du temps
+    const next = charged(run, 'cerberus_rush')
+    const full = me.hp
+    for (let n = 0; n < 6 && next.qte.done; n += 1) engine.tickWorld(run, 250)
+    assert.deepEqual([next.qte.seq, next.qte.done ?? false], [2, false])
+    const budget = engine.qteDuration(next.qte) + engine.QTE_RULES.grace
+    for (let spent = 0; spent < budget - 500; spent += 250) engine.tickWorld(run, 250)
+    assert.equal(me.hp, full, 'il attend encore')
+    steady(() => { for (let n = 0; n < 6; n += 1) engine.tickWorld(run, 250) })
+    assert.equal(next.qte.done, true)
+    assert.ok(me.hp < full, 'temps écoulé : l’attaque part, et porte en plein')
+
+    // une attaque interrompue (Cerbère étourdi n'a plus de point d'action) : pas d'épreuve
+    const stunned = charged(run, 'cerberus_rush')
+    stunned.enemyAp = 0
+    assert.equal(engine.openQte(run, 'p1'), null)
+    // … et pas d'épreuve pendant le tour du joueur
+    const mine = charged(run, 'cerberus_rush')
+    mine.actor = 'player'
+    assert.equal(engine.openQte(run, 'p1'), null)
+  })
+})
+
+test('pluie de météores : une flèche par météore, un coup par flèche manquée — et elle tombe sur tout le groupe', () => {
+  const { engine } = game
+  // seul, deuxième phase : cinq météores
+  const none = hitWith('cerberus_meteors', { p1: 0 }, { phase: 1 })
+  assert.equal(none.qte.kind, 'arrows')
+  assert.equal(none.qte.arrows.length, 5)
+  for (const arrow of none.qte.arrows) assert.ok(engine.QTE_ARROWS.includes(arrow), arrow)
+  assert.equal(none.qte.beat, engine.QTE_RULES.arrowBeatMs[1])
+  assert.equal(engine.qteDuration(none.qte), engine.QTE_RULES.arrowLeadMs + 5 * none.qte.beat + 500)
+  const three = hitWith('cerberus_meteors', { p1: 3 }, { phase: 1 })
+  const all = hitWith('cerberus_meteors', { p1: 5 }, { phase: 1 })
+  const silent = hitWith('cerberus_meteors', {}, { phase: 1 })
+  assert.ok(none.lost.p1 > 30, `cinq météores : ${none.lost.p1}`)
+  assert.equal(silent.lost.p1, none.lost.p1, 'ne pas répondre, c’est tout prendre')
+  assert.ok(Math.abs(three.lost.p1 / none.lost.p1 - 2 / 5) < 0.08, `deux météores sur cinq : ${three.lost.p1} contre ${none.lost.p1}`)
+  assert.equal(all.lost.p1, 0, 'tous esquivés : rien')
+  assert.match(all.run.players.p1.eventLog.join(' '), /tu esquives les 5 météores/)
+  assert.match(three.run.players.p1.eventLog.join(' '), /2 météores sur 5 te touchent/)
+  // même esquivée, l'attaque est dépensée : il ne la relance pas dans la foulée
+  assert.equal(all.battle.enemyCharge, null)
+  assert.ok((all.battle.enemyCooldowns.cerberus_meteors ?? 0) > 0, 'elle a son délai')
+  assert.equal(all.battle.enemyAp, 0, 'et ses points d’action sont dépensés')
+  // une réponse hors bornes est ramenée au possible
+  const { run } = inHell({ levels: 8 })
+  engage(run, run.world.maps[run.players.p1.mapId].enemies[0])
+  charged(run, 'cerberus_meteors', { phase: 1 })
+  const qte = engine.openQte(run, 'p1')
+  assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 99), { ok: true, answer: 5 })
+
+  // dernière phase : sept météores, plus rapprochés
+  const last = hitWith('cerberus_meteors', { p1: 0 }, { phase: 2 })
+  assert.equal(last.qte.arrows.length, 7)
+  assert.ok(last.qte.beat < none.qte.beat, 'plus vite')
+
+  // à deux : chacun ses flèches, chacun ses météores
+  const duo = hitWith('cerberus_meteors', { p1: 5, p2: 1 }, { phase: 1, players: 2 })
+  assert.deepEqual([...duo.qte.for].sort(), ['p1', 'p2'])
+  assert.equal(duo.lost.p1, 0, 'Ana a tout esquivé')
+  assert.ok(duo.lost.p2 > 0, 'Bo en a pris quatre')
+  assert.ok(run.players.p1, 'la campagne tient')
+  assert.deepEqual(campaignProblems(engine, duo.run), [])
+})
+
+test('à plusieurs : le combat attend la réponse de chacun de ceux qui tiennent debout, pas des autres', () => {
+  const { engine } = game
+  seeded(9, () => {
+    const { run, cerberus, me, bo } = inHell({ players: 2, levels: 8 })
+    engage(run, cerberus)
+    engage(run, cerberus, 'p2')
+    for (let n = 0; n < 16; n += 1) engine.tickWorld(run, 250)
+    const battle = charged(run, 'cerberus_meteors', { phase: 1 })
+    battle.enemyStats = { ...battle.enemyStats, attack: 30 }
+    for (let n = 0; n < 6 && !battle.qte; n += 1) engine.tickWorld(run, 250)
+    const qte = battle.qte
+    assert.deepEqual([...qte.for].sort(), ['p1', 'p2'])
+    const hp = [me.hp, bo.hp]
+    assert.equal(engine.answerQte(run, 'p1', qte.seq, 5).ok, true)
+    for (let n = 0; n < 6; n += 1) engine.tickWorld(run, 250)
+    assert.deepEqual([me.hp, bo.hp, qte.done ?? false], [...hp, false], 'Bo n’a pas répondu : on attend')
+    assert.equal(engine.answerQte(run, 'p2', qte.seq, 2).ok, true)
+    steady(() => engine.tickWorld(run, 250))
+    assert.equal(qte.done, true)
+    assert.equal(me.hp, hp[0], 'Ana a tout esquivé')
+    assert.ok(bo.hp < hp[1], 'Bo a pris trois météores')
+
+    // un joueur à terre n'est ni interrogé ni écouté : seuls ceux qui tiennent debout jouent l'épreuve
+    const again = charged(run, 'cerberus_rush', { phase: 1 })
+    again.party.p2.down = true
+    const second = engine.openQte(run, 'p1')
+    assert.deepEqual([second.seq, second.for], [2, ['p1']], 'Bo est à terre')
+    assert.equal(engine.answerQte(run, 'p2', second.seq, 'perfect').ok, false, 'sa réponse ne compte pas')
+    assert.deepEqual(second.answers, {})
+    assert.equal(engine.answerQte(run, 'p1', second.seq, 'good').ok, true)
+    // l'épreuve close (l'horloge le fait juste avant que l'attaque parte), la même attaque n'en rouvre pas une
+    second.done = true
+    assert.equal(engine.openQte(run, 'p1'), null, 'une épreuve par attaque')
+    assert.equal(again.qte, second)
+    // … ni un joueur absent (son appareil ne répond plus), même encore compté dans le combat
+    again.party.p2.down = false
+    const third = charged(run, 'cerberus_rush', { phase: 1 })
+    bo.away = true
+    assert.deepEqual(engine.openQte(run, 'p1').for, ['p1'], 'Bo est absent')
+    assert.equal(third.qte.seq, 3)
+    bo.away = false
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('enregistré en pleine épreuve, le combat la retrouve et finit par trancher', () => {
+  const { engine } = game
+  seeded(10, () => {
+    const { run, cerberus } = inHell({ levels: 8 })
+    engage(run, cerberus)
+    for (let n = 0; n < 16; n += 1) engine.tickWorld(run, 250)
+    charged(run, 'cerberus_meteors', { phase: 1 })
+    for (let n = 0; n < 6 && !engine.combatOf(run, 'p1').qte; n += 1) engine.tickWorld(run, 250)
+    const loaded = engine.hydrateRun(saved(run))
+    const battle = engine.combatOf(loaded, 'p1')
+    assert.deepEqual(battle.qte, engine.combatOf(run, 'p1').qte)
+    assert.deepEqual(campaignProblems(engine, loaded), [])
+    const hp = loaded.players.p1.hp
+    for (let n = 0; n < 60 && !battle.qte.done; n += 1) engine.tickWorld(loaded, 500)
+    assert.equal(battle.qte.done, true, 'sans réponse, le temps tranche')
+    assert.ok(loaded.players.p1.hp < hp)
+  })
+})
+
+test('Cerbère vaincu : un cœur brumeux et une pièce unique pour chaque joueur présent, de sa classe', () => {
+  const { engine, data } = game
+  const fell = (run, cerberus) => {
+    for (let guard = 0; guard < 200 && cerberus.alive; guard += 1) {
+      const battle = engine.combatOf(run, 'p1') ?? engage(run, cerberus)
+      for (const pid of battle.participants) engine.syncVitals(run, pid, true)
+      battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+      if (battle.cinematic) battle.cinematic.done = true
+      if (battle.actor === 'enemy') {
+        battle.enemyCharge = null
+        engine.runEnemyTurn(run, battle.participants[0])
+        continue
+      }
+      const hand = battle.turnOf ?? battle.participants[0]
+      battle.enemyHp = 1
+      battle.enemyEffects = []
+      if (battle.participants[0] === hand) battle.playerAp = 4
+      if (!engine.playerNormalAttack(run, hand)?.ok) engine.endPlayerTurn(run, hand)
+    }
+    assert.equal(cerberus.alive, false)
+  }
+  seeded(12, () => {
+    // seul
+    const solo = inHell({ classId: 'bard', levels: 6 })
+    const hearts = solo.me.materials.misty_heart ?? 0
+    const shards = solo.me.materials.boss_shard ?? 0
+    solo.me.pendingLootModal = null
+    fell(solo.run, solo.cerberus)
+    const relics = solo.me.inventory.filter((item) => item.rarity === 'unique')
+    assert.equal(relics.length, 1, 'une pièce unique')
+    assert.ok(data.canWield('bard', relics[0]), `pour un barde : ${relics[0].name}`)
+    assert.match(relics[0].name, /flamboyante? des Enfers$/)
+    assert.equal(solo.me.materials.misty_heart, hearts + 1, 'un cœur brumeux')
+    assert.ok(solo.me.materials.boss_shard >= shards + 3)
+    const modal = solo.me.pendingLootModal
+    assert.ok(modal.items.some((item) => item.id === relics[0].id), 'le bilan du combat la montre')
+    assert.ok(modal.materials.some((entry) => entry.material === 'misty_heart' && entry.quantity >= 1), 'et le cœur brumeux')
+    assert.match(solo.me.eventLog.join(' '), /flamboyante? des Enfers, \+1 cœur brumeux/)
+    assert.equal(solo.hall.chests.at(-1).rarityBias, 'mythic', 'le coffre mythique est toujours là')
+    assert.deepEqual(campaignProblems(engine, solo.run), [])
+
+    // à deux : Ana se bat, Bo regarde — chacun reçoit le sien, pour sa classe
+    const duo = inHell({ players: 2, levels: 6 })
+    const before = ['p1', 'p2'].map((pid) => duo.run.players[pid].materials.misty_heart ?? 0)
+    fell(duo.run, duo.cerberus)
+    for (const [index, pid] of ['p1', 'p2'].entries()) {
+      const player = duo.run.players[pid]
+      const mine = player.inventory.filter((item) => item.rarity === 'unique')
+      assert.equal(mine.length, 1, `${pid} : une pièce unique`)
+      assert.ok(data.canWield(player.classId, mine[0]), `${player.classId} : ${mine[0].name}`)
+      assert.equal(player.materials.misty_heart, before[index] + 1, `${pid} : un cœur brumeux`)
+    }
+    assert.notEqual(duo.me.inventory.find((item) => item.rarity === 'unique').id, duo.bo.inventory.find((item) => item.rarity === 'unique').id, 'deux pièces distinctes')
+    assert.deepEqual(campaignProblems(engine, duo.run), [])
+  })
+})
+
+test('l’épreuve à l’écran : le bon moment se juge à la milliseconde près, une flèche ne reçoit qu’un appui', async () => {
+  const { engine } = game
+  const trial = await game.load('/src/ui/fx/reflexTrial.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+  for (const sound of ['fx-charge', 'rumble', 'fx-aegis', 'fx-clang', 'deny', 'whoosh', 'crash']) assert.ok(sfx.SFX_NAMES.includes(sound), `le bruitage « ${sound} » existe`)
+
+  // au bon moment : le cercle touche la cible dans la durée que le moteur accorde, jamais au même instant
+  const duration = engine.QTE_RULES.timingMs
+  const early = trial.timingPlan(duration, () => 0)
+  const late = trial.timingPlan(duration, () => 0.999999)
+  assert.equal(early.hitAt, trial.TIMING_TRIAL.earliestMs)
+  assert.ok(late.hitAt > early.hitAt + 500, `de ${early.hitAt} à ${late.hitAt} ms`)
+  assert.ok(late.endAt <= duration, `la fin (${late.endAt} ms) tient dans l’épreuve (${duration} ms)`)
+  assert.equal(late.endAt, late.hitAt + trial.TIMING_TRIAL.tailMs)
+  const at = 2000
+  assert.equal(trial.judgeTiming(at, at), 'perfect')
+  assert.equal(trial.judgeTiming(at - trial.TIMING_TRIAL.perfectMs, at), 'perfect')
+  assert.equal(trial.judgeTiming(at + trial.TIMING_TRIAL.perfectMs + 1, at), 'good')
+  assert.equal(trial.judgeTiming(at - trial.TIMING_TRIAL.goodMs, at), 'good')
+  assert.equal(trial.judgeTiming(at + trial.TIMING_TRIAL.goodMs + 1, at), 'miss')
+  assert.equal(trial.judgeTiming(200, at), 'miss', 'appuyer d’emblée ne sert à rien')
+  assert.ok(trial.TIMING_TRIAL.perfectMs < trial.TIMING_TRIAL.goodMs && trial.TIMING_TRIAL.goodMs <= trial.TIMING_TRIAL.tailMs)
+
+  // pluie de météores : chaque flèche passe le repère à son instant, dans la durée que le moteur accorde
+  for (const [phase, count] of [[1, 5], [2, 7]]) {
+    const beat = engine.QTE_RULES.arrowBeatMs[phase]
+    const arrows = Array.from({ length: count }, (_, index) => engine.QTE_ARROWS[index % 4])
+    const plan = trial.arrowPlan({ arrows, beat, lead: engine.QTE_RULES.arrowLeadMs })
+    assert.deepEqual(plan.arrows.map((arrow) => arrow.at), arrows.map((_, index) => engine.QTE_RULES.arrowLeadMs + index * beat))
+    assert.deepEqual(plan.arrows.map((arrow) => arrow.dir), arrows)
+    assert.ok(plan.window * 2 < beat, `deux marges ne se chevauchent pas (${plan.window} ms pour ${beat} ms)`)
+    assert.ok(plan.window >= 200, 'une marge jouable')
+    assert.ok(plan.total <= engine.qteDuration({ kind: 'arrows', arrows, beat }), `la pluie (${plan.total} ms) tient dans l’épreuve`)
+    assert.ok(plan.arrows[0].at >= plan.travel, 'la première flèche traverse toute la piste')
+  }
+  const plan = trial.arrowPlan({ arrows: ['left', 'up', 'left'], beat: 800, lead: 1500 })
+  const played = []
+  assert.equal(trial.judgeArrow(plan, played, 'left', 600), null, 'trop tôt : l’appui ne compte pas, la flèche reste à jouer')
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1500 - plan.window), { index: 0, ok: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'right', 1500), { index: 0, ok: false }, 'mauvaise direction')
+  played[0] = 'ok'
+  // la flèche jouée ne reçoit plus rien : l'appui suivant, encore trop tôt pour la deuxième, ne compte pas
+  assert.equal(trial.judgeArrow(plan, played, 'up', 1560), null)
+  assert.deepEqual(trial.judgeArrow(plan, played, 'up', 2300 + plan.window), { index: 1, ok: true })
+  // on la laisse filer : passée sa marge, elle est manquée, et l'appui va à la suivante
+  assert.deepEqual(trial.missedArrows(plan, played, 2300 + plan.window), [])
+  assert.deepEqual(trial.missedArrows(plan, played, 2300 + plan.window + 1), [1])
+  played[1] = 'hit'
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 3100), { index: 2, ok: true })
+  played[2] = 'ok'
+  assert.equal(trial.judgeArrow(plan, played, 'left', 3150), null, 'plus de flèche')
+  assert.deepEqual(trial.missedArrows(plan, played, 99999), [])
+  // le clavier : flèches, ZQSD et WASD
+  assert.deepEqual([trial.ARROW_KEYS.ArrowLeft, trial.ARROW_KEYS.q, trial.ARROW_KEYS.a], ['left', 'left', 'left'])
+  assert.deepEqual([trial.ARROW_KEYS.ArrowUp, trial.ARROW_KEYS.z, trial.ARROW_KEYS.w], ['up', 'up', 'up'])
+  assert.deepEqual([trial.ARROW_KEYS.ArrowRight, trial.ARROW_KEYS.d, trial.ARROW_KEYS.ArrowDown, trial.ARROW_KEYS.s], ['right', 'right', 'down', 'down'])
+  for (const dir of Object.values(trial.ARROW_KEYS)) assert.ok(engine.QTE_ARROWS.includes(dir))
+})
+
+test('Cerbère est un vrai défi : plus dur qu’un boss de carte pour tous, et les réflexes font la différence', () => {
+  const { engine, data } = game
+  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
+  const campaign = (profile, reflexes) => {
+    const fights = []
+    const bosses = []
+    for (const classId of classes) {
+      for (const seed of [11, 22]) {
+        const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile, options: { enfers: [4], reflexes, immortel: true } })
+        fights.push(...result.fights.filter((fight) => fight.templateId === 'boss_cerberus'))
+        bosses.push(...result.fights.filter((fight) => fight.boss && fight.templateId !== 'boss_cerberus' && !fight.secret && fight.mapIndex <= 4))
+      }
+    }
+    const rate = (list) => list.filter((fight) => fight.won).length / Math.max(1, list.length)
+    return { fights, wins: rate(fights), bossWins: rate(bosses), turns: mean(fights.filter((fight) => fight.won).map((fight) => fight.turns)), bossTurns: mean(bosses.filter((fight) => fight.won).map((fight) => fight.turns)), trials: mean(fights.map((fight) => fight.reflexes ?? 0)) }
+  }
+  const clumsy = campaign(PROFILES.optimise, 0)
+  const sharp = campaign(PROFILES.optimise, 0.9)
+  const ordinary = campaign(PROFILES.normal, 0.6)
+  for (const [label, result] of [['optimisé, maladroit', clumsy], ['optimisé, adroit', sharp], ['normal', ordinary]]) {
+    assert.equal(result.fights.length, classes.length * 2, label)
+    assert.ok(result.wins < result.bossWins, `${label} : plus dur qu’un boss de carte (${Math.round(result.wins * 100)} % contre ${Math.round(result.bossWins * 100)} %)`)
+    assert.ok(result.wins > 0.1, `${label} : pas impossible (${Math.round(result.wins * 100)} %)`)
+    assert.ok(result.wins < 0.95, `${label} : pas donné (${Math.round(result.wins * 100)} %)`)
+    assert.ok(result.turns > result.bossTurns * 1.3, `${label} : un combat bien plus long (${result.turns.toFixed(1)} tours contre ${result.bossTurns.toFixed(1)})`)
+    assert.ok(result.trials >= 1.5, `${label} : des épreuves de réflexes dans le combat (${result.trials.toFixed(1)} en moyenne)`)
+  }
+  assert.ok(sharp.wins >= clumsy.wins, `les réflexes aident : ${Math.round(clumsy.wins * 100)} % sans, ${Math.round(sharp.wins * 100)} % avec`)
+})

@@ -6,10 +6,10 @@ import RpgCheckbox from './RpgCheckbox.vue'
 import { GLYPHS } from '../icons/glyphs'
 
 /**
- * Enclume : choisir une pièce d'équipement, l'améliorer (+1 à +5), puis la
- * transcender (rareté supérieure) une fois au maximum.
+ * Enclume : choisir une pièce d'équipement, l'améliorer (+1 à +5 — jusqu'à +10 pour une pièce
+ * « Unique », voir maxLevel), puis la transcender (rareté supérieure) une fois au maximum.
  *
- *   items   : Cases + { equipped, level }
+ *   items   : Cases + { equipped, level, maxLevel }
  *   detail  : fiche de la pièce choisie (voir ItemSheet) ou null
  *   upgrade : null | { next, costs, rate, affordable, shard: null | { cost, stock, style, enabled } }
  *   ascend  : null | { label, color, costs, rate, affordable }
@@ -52,7 +52,7 @@ function rateLabel(rate) {
         @click="emit('select', item.id)"
       >
         <span v-if="item.equipped" class="anvil__worn" aria-hidden="true">E</span>
-        <span v-if="item.level" class="anvil__plus" :class="{ 'is-max': item.level >= maxLevel }" aria-hidden="true">+{{ item.level }}</span>
+        <span v-if="item.level" class="anvil__plus" :class="{ 'is-max': item.level >= (item.maxLevel ?? 5) }" aria-hidden="true">+{{ item.level }}</span>
       </ItemSlot>
       <p v-if="!items.length" class="anvil__empty">Aucun équipement.</p>
     </section>
@@ -60,7 +60,7 @@ function rateLabel(rate) {
     <div v-if="detail" class="anvil__work">
       <ItemSheet :detail="detail" compact />
 
-      <div class="anvil__levels" role="img" :aria-label="`Amélioration : +${level} sur +${maxLevel}`" v-tip="`Amélioration : +${level} / +${maxLevel}`">
+      <div class="anvil__levels" :class="{ 'is-long': maxLevel > 5 }" role="img" :aria-label="`Amélioration : +${level} sur +${maxLevel}`" v-tip="`Amélioration : +${level} / +${maxLevel}`">
         <i v-for="n in maxLevel" :key="n" class="anvil__pip" :class="{ 'is-on': n <= level, 'is-next': upgrade && n === level + 1 }">
           <b>+{{ n }}</b>
         </i>
@@ -202,6 +202,12 @@ function rateLabel(rate) {
   justify-content: center;
   gap: calc(var(--px-ui) * 5);
   padding: calc(var(--px-ui) * 2) 0;
+}
+
+/* une pièce « Unique » monte à +10 : deux rangs de cinq */
+.anvil__levels.is-long {
+  display: grid;
+  grid-template-columns: repeat(5, max-content);
 }
 
 .anvil__pip {

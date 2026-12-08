@@ -34,6 +34,7 @@ export const WEAPON_ATTACK_RANGES = {
   epic: { poor: [17, 18], good: [19, 20], perfect: [21, 22] },
   legendary: { poor: [22, 23], good: [24, 25], perfect: [26, 27] },
   mythic: { poor: [27, 28], good: [29, 30], perfect: [31, 32] },
+  unique: { poor: [33, 34], good: [35, 36], perfect: [37, 38] },
 }
 
 // Armures : défense principale, avec un bonus d'attaque supplémentaire réservé à la
@@ -45,6 +46,7 @@ export const ARMOR_DEFENSE_RANGES = {
   epic: { poor: [17, 18], good: [19, 20], perfect: [21, 22] },
   legendary: { poor: [22, 23], good: [24, 25], perfect: [26, 27] },
   mythic: { poor: [27, 28], good: [29, 30], perfect: [31, 32] },
+  unique: { poor: [33, 34], good: [35, 36], perfect: [37, 38] },
 }
 
 export const ARMOR_PERFECT_ATTACK_BONUS = {
@@ -54,6 +56,7 @@ export const ARMOR_PERFECT_ATTACK_BONUS = {
   epic: 2,
   legendary: 3,
   mythic: 4,
+  unique: 5,
 }
 
 // Bijoux : même plage appliquée indépendamment à l'attaque et à la défense.
@@ -66,6 +69,7 @@ export const TRINKET_STAT_RANGES = {
   epic: { poor: [9, 9], good: [10, 10], perfect: [11, 11] },
   legendary: { poor: [11, 12], good: [12, 13], perfect: [13, 14] },
   mythic: { poor: [14, 14], good: [15, 15], perfect: [16, 16] },
+  unique: { poor: [17, 17], good: [18, 18], perfect: [19, 19] },
 }
 
 // Distribution de rareté du loot d'équipement (somme = 100).

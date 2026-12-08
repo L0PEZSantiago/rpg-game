@@ -257,13 +257,17 @@ test('la Salle des Enfers : Cerbère seul, calibré au-dessus de la carte d’o�
   assert.equal(map.levelRange, `${Math.max(1, Math.round(mid - 1))}-${Math.round(mid + 1)}`)
   engine.syncVitals(run, 'p1', true)
   engine.startCombat(run, 'p1', cerberus)
-  const early = engine.combatOf(run, 'p1').enemyStats.maxHp
+  const early = { ...engine.combatOf(run, 'p1').enemyStats }
   assert.equal(engine.combatOf(run, 'p1').enemyName, 'Cerbère, gardien des Enfers')
   run.combats.length = 0
+  // sa force, elle, ne vient pas de la carte mais de celui qui l'affronte (voir reflex.test.mjs) :
+  // le même héros, entré plus tard dans le parcours, trouve la même morsure
   const late = enter(9)
   late.run.players.p1.position = { ...late.hall.start }
   engine.startCombat(late.run, 'p1', late.hall.enemies[0])
-  assert.ok(engine.combatOf(late.run, 'p1').enemyStats.maxHp > early * 1.3, 'plus tard dans le parcours, un Cerbère plus coriace')
+  const later = engine.combatOf(late.run, 'p1').enemyStats
+  assert.equal(later.attack, early.attack, 'même héros, même attaque')
+  assert.ok(later.defense > early.defense, 'seule son armure suit la carte')
 
   // la sortie est gardée ; le portail de retour, près du départ, ramène d'où l'on vient
   me.position = { x: hall.exit.x, y: hall.exit.y }
@@ -329,7 +333,7 @@ test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune
     const battle = engine.combatOf(run, 'p1')
     // (l'horloge du monde prend ce combat en compte : elle tient son minuteur)
     engine.tickWorld(run, 50)
-    const max = battle.enemyStats.maxHp
+    let max = battle.enemyStats.maxHp
     const said = () => me.eventLog.join(' ')
     /** Les héros des essais sont de niveau 1 : on les soigne et on désarme Cerbère, c'est sa vie qu'on regarde. */
     const safe = () => {
@@ -375,6 +379,8 @@ test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune
     hit()
     assert.equal(battle.patternPhase, 1, 'sous 30 % : deuxième phase')
     assert.equal(battle.patternStep, 0, 'son répertoire repart du début')
+    // (sa nouvelle barre se mesure à ce qu'il vient d'encaisser : voir reflex.test.mjs)
+    max = battle.enemyStats.maxHp
     assert.equal(battle.enemyHp, max, 'il retrouve toute sa vie')
     assert.ok(!battle.enemyEffects.some((effect) => effect.type === 'dot' || effect.type === 'debuff'), 'ses maux sont effacés')
     assert.ok(battle.enemyEffects.some((effect) => effect.type === 'buff' && effect.stat === 'attackPercent'), 'et il frappe plus fort')
@@ -407,6 +413,7 @@ test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune
     battle.enemyHp = 1
     hit()
     assert.ok(engine.combatOf(run, 'p1'), 'le combat continue')
+    max = battle.enemyStats.maxHp
     assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, 2, max], 'coup mortel : il ne meurt pas, troisième phase, toute sa vie')
     assert.deepEqual([battle.cinematic.seq, battle.cinematic.phase, battle.cinematic.title], [2, 2, 'Le Brasier des Enfers'])
     assert.match(said(), /La troisième tête se dresse/)
@@ -492,12 +499,14 @@ test('Cerbère : un seul coup ne le tue jamais, même à pleine puissance ; fuir
     // un coup colossal : la deuxième phase s'ouvre au lieu de la mort
     overkill(battle)
     assert.ok(engine.combatOf(run, 'p1') && cerberus.alive, 'il est toujours debout')
-    assert.deepEqual([battle.patternPhase, battle.enemyHp, battle.cinematic.seq], [1, max, 1])
+    // (il s'est mesuré de nouveau au héros en ouvrant sa phase : jamais plus faible qu'avant)
+    assert.ok(battle.enemyStats.maxHp >= max)
+    assert.deepEqual([battle.patternPhase, battle.enemyHp, battle.cinematic.seq], [1, battle.enemyStats.maxHp, 1])
 
     // on quitte le combat (fuite) : à la reprise il est dans sa deuxième phase, avec toute sa vie
     run.combats.length = 0
     battle = fight()
-    assert.deepEqual([battle.patternPhase, battle.enemyHp], [1, max], 'il reprend dans sa deuxième phase')
+    assert.deepEqual([battle.patternPhase, battle.enemyHp], [1, battle.enemyStats.maxHp], 'il reprend dans sa deuxième phase')
     assert.equal(battle.cinematic ?? null, null, 'la cinématique ne se rejoue pas')
     // un poison qui l'achèverait pendant son propre tour : la troisième phase s'ouvre, là encore
     for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1') && battle.patternPhase === 1; guard += 1) {
@@ -508,7 +517,7 @@ test('Cerbère : un seul coup ne le tue jamais, même à pleine puissance ; fuir
       if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
       else engine.endPlayerTurn(run, 'p1')
     }
-    assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, 2, max])
+    assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, 2, battle.enemyStats.maxHp])
     assert.equal(battle.cinematic.seq, 1, 'une cinématique pour cette phase')
     // la sauvegarde garde sa phase
     const loaded = engine.hydrateRun(saved(run))

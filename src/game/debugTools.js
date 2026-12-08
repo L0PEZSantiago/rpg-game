@@ -166,6 +166,7 @@ export function testTools(engine) {
         { id: 'hell:2', label: 'Cerbère : vers la phase 2', hint: 'Cerbère à bout de souffle : ton premier coup ouvre sa deuxième phase (cinématique).' },
         { id: 'hell:3', label: 'Cerbère : vers la phase 3', hint: 'Cerbère dans sa deuxième phase, à bout de souffle : ton premier coup ouvre la troisième.' },
         { id: 'hell:end', label: 'Cerbère : la fin', hint: 'Cerbère dans sa dernière phase, à bout de souffle : un coup et il tombe.' },
+        { id: 'hell:rain', label: 'Cerbère : pluie de météores', hint: 'Cerbère dans sa deuxième phase, en pleine forme : il annonce sa pluie de météores dès son premier tour.' },
         { id: 'next', label: 'Carte suivante', hint: 'Passe à la carte suivante du parcours.' },
       ],
     },
@@ -176,6 +177,7 @@ export function testTools(engine) {
         { id: 'level', label: '+3 niveaux', hint: 'Assez d’expérience pour trois niveaux.' },
         { id: 'gold', label: '+1000 or', hint: 'Mille pièces d’or.' },
         { id: 'supplies', label: 'Torches et éclats', hint: 'Trois torches, cinq éclats de boss, cinq éclats de stabilité.' },
+        { id: 'unique', label: 'Pièce unique', hint: 'Une pièce de l’arsenal flamboyant des Enfers, pour ta classe — et de quoi la forger.' },
         { id: 'reveal', label: 'Dévoiler l’étage', hint: 'Toute la carte devient connue.' },
         { id: 'clear', label: 'Vider l’étage', hint: 'Plus aucun monstre de base : il ne reste que le boss.' },
         { id: 'boss', label: 'Vaincre le boss', hint: 'Le boss de l’étage tombe, la sortie s’ouvre.' },
@@ -310,7 +312,7 @@ export function runTestTool(ctx, id) {
 
   if (family === 'hell') {
     // 'hell' tout court : Cerbère intact ; 'hell:2', 'hell:3', 'hell:end' : au bord de sa phase suivante
-    const step = name === undefined ? null : { 2: 0, 3: 1, end: 2 }[name]
+    const step = name === undefined ? null : { 2: 0, 3: 1, end: 2, rain: 1 }[name]
     if (step === undefined) return fail('Outil inconnu.')
     if (MAPS[me.mapId]?.isSecret || MAPS[me.mapId]?.isSecretRoom) engine.navigateToMap(run, pid, 'return')
     const group = movers(engine, run, pid)
@@ -322,6 +324,9 @@ export function runTestTool(ctx, id) {
       return ok('Salle des Enfers : Cerbère garde la sortie. Le portail derrière toi permet de rebrousser chemin.')
     }
     cerberus.phase = step
+    if (name === 'rain') {
+      return ok('Salle des Enfers : Cerbère est dans sa deuxième phase, en pleine forme. Il annonce sa pluie de météores dès son premier tour.')
+    }
     cerberus.currentHp = 1
     return ok(step === 2
       ? 'Salle des Enfers : Cerbère est dans sa dernière phase, à bout de souffle. Un coup et il tombe.'
@@ -354,6 +359,13 @@ export function runTestTool(ctx, id) {
     me.materials.boss_shard = (me.materials.boss_shard ?? 0) + 5
     me.materials.stability_shard = (me.materials.stability_shard ?? 0) + 5
     return ok('Trois torches, cinq éclats de boss et cinq éclats de stabilité.')
+  }
+  if (id === 'unique') {
+    const relic = engine.buildUniqueItem(run, pid)
+    me.inventory.push(relic)
+    me.gold += 5000
+    for (const material of ['ore', 'boss_shard', 'obsidian_fragment', 'stability_shard']) me.materials[material] = (me.materials[material] ?? 0) + 20
+    return ok(`${relic.name} dans ton sac, avec 5000 or et vingt de chaque matériau de forge.`)
   }
   const state = run.world.maps[me.mapId]
   if (id === 'reveal') {

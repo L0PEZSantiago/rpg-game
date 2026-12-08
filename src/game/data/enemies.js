@@ -589,11 +589,12 @@ const RAW_ENEMY_TEMPLATES = {
         apCost: 4,
         manaCost: 0,
         effect: 'dot',
-        power: 0.6,
+        // (la morsure d'abord, le saignement ensuite : l'armure doit compter face à lui)
+        power: 0.45,
         cooldown: 1,
         dotKind: 'bleed',
         dotTurns: 2,
-        impactPower: 1.1,
+        impactPower: 1.25,
       },
       {
         id: 'cerberus_breath',
@@ -601,11 +602,11 @@ const RAW_ENEMY_TEMPLATES = {
         apCost: 4,
         manaCost: 16,
         effect: 'dot',
-        power: 0.5,
+        power: 0.4,
         cooldown: 2,
         dotKind: 'burn',
         dotTurns: 3,
-        impactPower: 0.8,
+        impactPower: 0.95,
       },
       {
         id: 'cerberus_howl',
@@ -1799,6 +1800,7 @@ export const ENEMY_TEMPLATES = Object.fromEntries(
               enrage: BOSS_PATTERNS[templateId].enrage ?? null,
               // boss à paliers (Cerbère) : seuils de vie, noms et allures de ses phases
               gates: BOSS_PATTERNS[templateId].gates ?? null,
+              adaptive: Boolean(BOSS_PATTERNS[templateId].adaptive),
               phaseNames: BOSS_PATTERNS[templateId].phaseNames ?? null,
               phaseAssets: BOSS_PATTERNS[templateId].phaseAssets ?? null,
               cinematics: BOSS_PATTERNS[templateId].cinematics ?? null,

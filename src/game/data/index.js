@@ -12,4 +12,5 @@ export * from './quests'
 export * from './spiritStones'
 export * from './equipmentQuality'
 export * from './traps'
+export * from './uniques'
 
