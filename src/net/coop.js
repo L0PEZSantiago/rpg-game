@@ -55,7 +55,7 @@ export const GUEST_ACTIONS = new Set([
   'craftItem',
   'skipCombatIntro',
   'skipBossCinematic',
-  'answerQte',
+  'answerQte', 'useFieldSkill',
   'enterHub',
   'navigateToMap',
   'startNextLevel',

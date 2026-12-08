@@ -4,6 +4,7 @@ import ItemSlot from '../components/ItemSlot.vue'
 import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
 import StatusAuras from '../components/StatusAuras.vue'
+import SummonBadge from '../components/SummonBadge.vue'
 import { playSfx } from '../audio/sfx'
 import { createFxPlayer } from '../fx/skillFx'
 import { GLYPHS } from '../icons/glyphs'
@@ -405,6 +406,7 @@ watch(itemCount, (count) => {
                 <img :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
               </span>
               <StatusAuras :kinds="fighter.auras ?? []" facing="right" />
+              <SummonBadge v-if="fighter.summon && fighter.state !== 'down'" class="ps__pet" :summon="fighter.summon" />
             </span>
             <span class="ps__plate">
               <span class="ps__name"><b>{{ fighter.name }}</b></span>
@@ -3729,5 +3731,11 @@ watch(itemCount, (count) => {
   .cb__caret {
     animation: none;
   }
+}
+/* le compagnon invoqué d'un combattant : derrière lui, au pied de la scène */
+.ps__sprite-box .ps__pet {
+  bottom: 0;
+  left: -34%;
+  width: 48%;
 }
 </style>

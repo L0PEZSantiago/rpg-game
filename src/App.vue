@@ -38,6 +38,7 @@ import CombatScreen from './ui/screens/CombatScreen.vue'
 import StatusAuras from './ui/components/StatusAuras.vue'
 import BossCinematic from './ui/components/BossCinematic.vue'
 import ReflexTrial from './ui/components/ReflexTrial.vue'
+import SummonBadge from './ui/components/SummonBadge.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
 import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
@@ -97,6 +98,7 @@ import {
   stabilityShardCost,
   QTE_RULES,
   qteDuration,
+  fieldSkillState,
 } from './game/engine'
 import {
   MAX_CAMPAIGNS,
@@ -117,7 +119,7 @@ import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId
 import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
-import { MAP_ORDER, RARITY_RANKING, UNIQUE_RARITY } from './game/data'
+import { MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
 import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -596,6 +598,24 @@ function mapSpritesOf(pid) {
   const sprites = heroSprites(run.value?.players?.[pid]?.classId)
   return sprites ? { idleSrc: sprites.mapIdle, walkSrc: sprites.mapWalk } : { idleSrc: MAP_PLAYER_SPRITES.idle, walkSrc: MAP_PLAYER_SPRITES.walk }
 }
+/**
+ * Ce qu'un joueur porte sur la carte, de son sort de terrain ou de celui d'un allié : furtif, effets
+ * préparés pour le prochain combat (bouclier, hymne, seconde vie), compagnon à ses côtés.
+ */
+function fieldLookOf(player) {
+  const buffs = player?.fieldBuffs ?? {}
+  const kind = player?.summon ? SUMMONS[player.summon.kind] : null
+  return {
+    stealth: Boolean(player?.stealth),
+    auras: ['shield', 'anthem', 'ward'].filter((key) => buffs[key]),
+    summon: kind ? { src: kind.sprite, frames: kind.frames } : null,
+  }
+}
+/** Le compagnon d'un joueur, pour la scène de combat : son image et sa vie. */
+function summonViewOf(player) {
+  const kind = player?.summon ? SUMMONS[player.summon.kind] : null
+  return kind ? { name: player.summon.name, src: kind.sprite, frames: kind.frames, hp: player.summon.hp, maxHp: player.summon.maxHp } : null
+}
 /** Position affichée de chaque allié : elle glisse d'une case à l'autre comme celle du héros. */
 const allyVisuals = reactive({})
 
@@ -662,6 +682,7 @@ const caveAllies = computed(() => {
       fighting: Boolean(combatOf(run.value, pid)),
       dead: Boolean(player.dead),
       burning: Boolean(player.burning),
+      ...fieldLookOf(player),
       ...mapSpritesOf(pid),
       filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(pid),
     }))
@@ -2687,6 +2708,7 @@ const combatGroupView = computed(() => {
       turn: teamPhase && turnOf === pid,
       // ses états, dessinés autour de lui (les effets de chacun se lisent dans sa propre vue du combat)
       auras: auraKindsOf(pid === me ? view.playerEffects : combatViewOf(run.value, pid)?.playerEffects),
+      summon: summonViewOf(player),
       ...markView(`member:${pid}`),
     }
   })
@@ -3086,6 +3108,9 @@ const EFFECT_LABEL_MAP = {
     critDamage: { label: 'CRIT DMG↑', cls: 'eff-buff' },
     dodge: { label: 'ESQ↑', cls: 'eff-buff' },
     dodgeChance: { label: 'ESQ↑', cls: 'eff-buff' },
+    speed: { label: 'VIT↑', cls: 'eff-buff' },
+    manaRegen: { label: 'MANA↑', cls: 'eff-buff' },
+    surprise: { label: 'Surprise', cls: 'eff-buff' },
   },
   debuff: {
     attackPercent: { label: 'ATK↓', cls: 'eff-debuff' },
@@ -3121,7 +3146,7 @@ function effectPills(effects) {
         meta = EFFECT_LABEL_MAP[e.type]
       }
       if (!meta) return null
-      return { id: e.id, label: meta.label, cls: meta.cls, turns: e.turns }
+      return { id: e.id, label: meta.label, cls: meta.cls, turns: e.turns >= 90 ? 0 : e.turns }
     })
     .filter(Boolean)
 }
@@ -4431,8 +4456,27 @@ const cavePlayer = computed(() => ({
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
   burning: Boolean(hero.value?.burning),
+  ...fieldLookOf(hero.value),
   ...mapSpritesOf(heroId.value),
 }))
+
+/** Le sort de terrain du héros (un par classe, lancé hors combat) : son icône, s'il est prêt — sinon pourquoi. */
+const fieldSkillView = computed(() => (run.value && hero.value ? fieldSkillState(run.value, heroId.value) : null))
+const heroSummonView = computed(() => summonViewOf(hero.value))
+const FIELD_SFX = { portal: 'fx-charge', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', sleep: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
+
+async function handleFieldSkill() {
+  if (!run.value || !fieldSkillView.value || heroCombat.value || hero.value?.phase === 'hub') return
+  const result = await act('useFieldSkill')
+  if (!result?.ok) {
+    // (pas prêt : on dit pourquoi)
+    setInfo(result?.reason ?? '')
+    playSfx('deny')
+    return
+  }
+  playSfx(FIELD_SFX[result.kind] ?? 'fx-charge')
+  persistRun()
+}
 
 /**
  * Les modificateurs de l'étage où se trouve le héros (brume épaisse, monstres enragés… voir
@@ -8355,6 +8399,10 @@ function keyHandler(event) {
       event.preventDefault()
       harvestAction()
     }
+    if (key === 'r') {
+      event.preventDefault()
+      handleFieldSkill()
+    }
     if (key === 'c') {
       event.preventDefault()
       openChestAction()
@@ -8666,7 +8714,7 @@ onBeforeUnmount(() => {
             <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
               Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
             </span>
-            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared || hero.burning" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared || hero.burning || hero.stealth" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
               <button
                 v-for="modifier in floorModifiersView"
                 :key="modifier.id"
@@ -8684,6 +8732,8 @@ onBeforeUnmount(() => {
               <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège : un allié doit te libérer</span>
               <!-- le héros a pris feu dans un jet de flammes : la brûlure le suit encore quelques pas -->
               <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure : {{ hero.burning.steps }} pas</span>
+              <!-- l'assassin s'est fondu dans l'ombre : il lui reste tant de pas -->
+              <span v-if="hero.stealth" class="gs-mod gs-mod--stealth rpg-chip" role="status">Furtif : {{ hero.stealth.steps }} pas</span>
               <!-- l'événement facultatif de l'étage, et où l'on en est -->
               <button
                 v-if="floorEventView"
@@ -8790,6 +8840,20 @@ onBeforeUnmount(() => {
           <div v-if="!heroCombat" class="gs-controls">
             <VirtualPad class="gs-controls__pad" @press="gameInput.pressDirection" @release="gameInput.releaseDirection" />
             <div class="gs-controls__actions">
+              <!-- le sort de terrain de sa classe : hors de la carte, à côté des autres actions -->
+              <button
+                v-if="fieldSkillView"
+                v-tip="`${fieldSkillView.skill.name} (R)`"
+                type="button"
+                class="rpg-ibtn gs-skill"
+                :class="{ 'is-ready': fieldSkillView.ready, 'is-spent': fieldSkillView.spent }"
+                :aria-label="fieldSkillView.skill.name"
+                :aria-disabled="!fieldSkillView.ready"
+                @click="handleFieldSkill"
+              >
+                <img class="rpg-ibtn__icon" :src="fieldSkillView.skill.icon" alt="" />
+                <img v-if="fieldSkillView.spent" class="gs-skill__wait" :src="GLYPHS.hourglass" alt="" />
+              </button>
               <button
                 v-tip="'Allumer une torche'"
                 type="button"
@@ -9232,6 +9296,7 @@ onBeforeUnmount(() => {
               <div class="battle-popups">
                 <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
               </div>
+              <SummonBadge v-if="heroSummonView" class="battle-pet" :summon="heroSummonView" />
             </div>
           </template>
           <template #enemy>
@@ -10608,6 +10673,8 @@ img[data-rarity="unique"] {
   translate: -50% 0;
 }
 
+/* le compagnon invoqué se tient derrière le héros, au pied de la scène */
+.battle-actor.player .battle-pet { bottom: 4%; left: -14%; width: 34%; }
 .battle-popups {
   position: absolute;
   inset: 0;

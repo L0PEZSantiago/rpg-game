@@ -427,6 +427,40 @@
   height: var(--size);
 }
 
+/* le sort de terrain : prêt, il luit ; lancé, il s'éteint sous un sablier (il attend un combat, le campement, un niveau) */
+.gs .gs-skill.rpg-ibtn {
+  --size: calc(var(--px-ui) * 26);
+  position: relative;
+  width: var(--size);
+  height: var(--size);
+}
+
+.gs .gs-skill .rpg-ibtn__icon {
+  image-rendering: pixelated;
+}
+
+.gs .gs-skill.is-ready {
+  filter: drop-shadow(0 0 calc(var(--px-ui) * 3) rgba(140, 222, 255, 0.9));
+}
+
+.gs .gs-skill:not(.is-ready) .rpg-ibtn__icon {
+  filter: grayscale(1) brightness(0.5);
+}
+
+.gs-skill__wait {
+  position: absolute;
+  right: 12%;
+  bottom: 12%;
+  width: 38%;
+  height: 38%;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 2px #000);
+}
+
+.gs-mod--stealth {
+  color: #d9c8ff;
+}
+
 .gs .gs-action.is-ready {
   background-image: var(--img-medallion-gold);
   animation: gs-action-pulse 1.4s steps(6) infinite;
@@ -894,10 +928,24 @@
     flex-direction: row-reverse;
   }
 
-  /* l'interaction au-dessus, la torche en dessous */
+  /* l'interaction au-dessus ; dessous, le sort de terrain et la torche côte à côte */
   .gs-controls__actions {
-    flex-direction: column-reverse;
+    display: grid;
+    grid-template-areas: 'action action' 'skill torch';
     align-items: center;
+    justify-items: center;
+  }
+
+  .gs-controls__actions .gs-action {
+    grid-area: action;
+  }
+
+  .gs-controls__actions .gs-skill {
+    grid-area: skill;
+  }
+
+  .gs-controls__actions .gs-torch {
+    grid-area: torch;
   }
 
   .gs .rpg-hud__dock {

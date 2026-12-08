@@ -327,7 +327,17 @@ export function createCaveRenderer(canvas) {
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
         const filter = actor.ally ? actor.filter : heroFilter
-        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, filter ? { filter } : {})
+        // ce qu'il porte de son sort de terrain (ou de celui d'un allié) : furtif, effets pour le prochain combat, compagnon
+        const look = actor.ally ? actor : scene.player
+        if (look.summon) {
+          // son compagnon (squelette, tréant) se tient contre lui, un peu en retrait
+          const pet = image(look.summon.src)
+          const petSize = tile * 1.05
+          if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / 220), { x: cx - tile * 1.02, y: top + tile - petSize, w: petSize, h: petSize }, {})
+        }
+        // furtif : on le voit à peine
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, { ...(filter ? { filter } : {}), ...(look.stealth ? { alpha: 0.42 } : {}) })
+        if (look.auras?.length) list.push({ aura: look.auras, x: cx, y: top, phase: actor.x * 3 + actor.y })
         // il a pris feu dans un jet de flammes : des flammes dansent sur lui tant que la brûlure le suit
         if (actor.ally ? actor.burning : scene.player.burning) list.push({ burn: true, x: cx, y: top + tile * 0.98, phase: actor.x * 3 + actor.y })
       } else {
@@ -370,6 +380,40 @@ export function createCaveRenderer(canvas) {
             ctx.fillRect(fx - Math.round(wide / 2), base - (k + 1) * unit, wide, unit)
           }
         }
+        continue
+      }
+      if (item.aura) {
+        // ce qu'un héros a préparé pour son prochain combat : un rempart (bulle), un hymne (notes), une seconde vie (auréole)
+        const unit = Math.max(1, Math.round(tile / ART))
+        const t = performance.now() / 1000 + item.phase
+        ctx.globalAlpha = alphaScale
+        if (item.aura.includes('shield')) {
+          ctx.strokeStyle = `rgba(150, 212, 255, ${0.6 + 0.25 * Math.sin(t * 3)})`
+          ctx.lineWidth = unit * 1.5
+          ctx.beginPath()
+          ctx.ellipse(item.x, item.y + tile * 0.42, tile * 0.44, tile * 0.6, 0, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+        if (item.aura.includes('ward')) {
+          ctx.strokeStyle = 'rgba(255, 228, 130, 0.95)'
+          ctx.lineWidth = unit
+          ctx.beginPath()
+          ctx.ellipse(item.x, item.y - tile * 0.2, tile * 0.2, tile * 0.07, 0, 0, Math.PI * 2)
+          ctx.stroke()
+        }
+        if (item.aura.includes('anthem')) {
+          for (let n = 0; n < 2; n += 1) {
+            const rise = (t * 0.6 + n * 0.5) % 1
+            const nx = Math.round(item.x + (n ? 1 : -1) * tile * 0.36)
+            const ny = Math.round(item.y + tile * 0.35 - rise * tile * 0.7)
+            ctx.globalAlpha = alphaScale * (1 - rise)
+            ctx.fillStyle = '#ffd86e'
+            ctx.fillRect(nx, ny, unit * 2, unit * 2)
+            ctx.fillRect(nx + unit, ny - unit * 4, unit, unit * 4)
+            ctx.fillRect(nx + unit, ny - unit * 4, unit * 2, unit)
+          }
+        }
+        ctx.globalAlpha = 1
         continue
       }
       if (item.mark) {

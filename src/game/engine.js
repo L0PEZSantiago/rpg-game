@@ -19,6 +19,9 @@ import {
   RARITY_ORDER,
   UNIQUE_GEAR,
   UNIQUE_RARITY,
+  FIELD_SKILLS,
+  FIELD_RULES,
+  SUMMONS,
   RECIPES,
   RESOURCE_TABLE,
   ROGUE_ASSET,
@@ -576,6 +579,7 @@ function closeCombat(run, pid) {
     const [combat] = run.combats.splice(index, 1)
     delete clockOf(run).combats[combat.id]
     if (combat.siege) liftSiege(run, combat.mapId)
+    for (const member of combat.participants) afterCombat(run, member)
   }
 }
 
@@ -989,7 +993,7 @@ function joinCombat(run, pid, combat) {
   if (combat.participants.includes(pid) || combat.participants.length >= MAX_PLAYERS || combat.mapId !== me.mapId) {
     return null
   }
-  const preparedBuffs = (me.preparedBuffs ?? []).map((effect) => ({ ...effect, id: uid('prep') }))
+  const preparedBuffs = [...(me.preparedBuffs ?? []).map((effect) => ({ ...effect, id: uid('prep') })), ...takeFieldEffects(run, pid)]
   me.preparedBuffs = []
   const party = partyOf(combat)
   combat.participants.push(pid)
@@ -1032,6 +1036,7 @@ function leaveCombat(run, pid, combat) {
     bringMemberForward(combat, others.find((other) => !party[other]?.down) ?? others[0])
   }
   combat.participants = combat.participants.filter((other) => other !== pid)
+  afterCombat(run, pid)
   delete combat.allies?.[pid]
   delete party[pid]
   if (combat.order) combat.order = combat.order.filter((other) => other !== pid)
@@ -6599,6 +6604,7 @@ function grantXp(run, pid, xp) {
   while (me.xp >= me.nextXp) {
     me.xp -= me.nextXp
     me.level += 1
+    delete me.fieldSpent
     me.passivePoints += 1
     me.nextXp = xpForLevel(me.level)
     gained += 1
@@ -7167,7 +7173,14 @@ function resolvePortal(run, pid, portal, mapState) {
     return { ok: true, exitChoice: true, portalType: 'secret', targetMapId: portal.targetMapId, ...(portal.hell ? { hell: true } : {}) }
   }
   if (portal.type === 'camp') {
-    return enterHub(run, pid, me.mapId)
+    const gate = mapState.campPortal
+    const result = enterHub(run, pid, me.mapId)
+    // le portail d'un mage : on en reviendra là où il s'ouvre
+    if (result.ok && gate?.mage) {
+      me.hubReturnAt = { x: gate.x, y: gate.y }
+      if (!gate.away.includes(pid)) gate.away.push(pid)
+    }
+    return result
   }
   return transitionToMap(run, pid, portal.targetMapId)
 }
@@ -7227,6 +7240,15 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
 
   me.position = { x: nx, y: ny }
+  // furtif : ce pas-ci, personne ne le remarque ; il lui en reste un de moins
+  const sneaking = Boolean(me.stealth)
+  if (sneaking) {
+    me.stealth.steps -= 1
+    if (me.stealth.steps <= 0) {
+      delete me.stealth
+      appendLog(run, pid, 'Tu n’es plus furtif.')
+    }
+  }
   const visionBoost = me.visionBoostSteps ?? 0
   revealAround(run, map.id, nx, ny, visionBoost > 0 ? 3 : 2)
   if (visionBoost > 0) {
@@ -7263,13 +7285,14 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
     startCombat(run, pid, enemy)
     return { ok: true, combat: true, trapEvent, burnEvent }
   }
-  const adjacentEnemy = enemyAdjacentToPosition(run, nx, ny, map.id)
+  // (furtif, on passe à côté sans être vu ; un ennemi endormi par une flèche ne remarque personne)
+  const adjacentEnemy = sneaking ? null : noticingEnemyNextTo(run, nx, ny, map.id)
   if (adjacentEnemy) {
     startCombat(run, pid, adjacentEnemy)
     return { ok: true, combat: true, trapEvent, burnEvent }
   }
-  // à côté d'un combat d'allié : on le rejoint
-  const besideFight = ensureMapState(run, map.id).enemies.find(
+  // à côté d'un combat d'allié : on le rejoint (furtif, on choisit : il faut marcher sur l'ennemi)
+  const besideFight = !sneaking && ensureMapState(run, map.id).enemies.find(
     (entry) => entry.alive && Math.abs(entry.x - nx) + Math.abs(entry.y - ny) === 1 && enemyInCombat(run, map.id, entry.id),
   )
   if (besideFight && joinCombat(run, pid, combatHoldingEnemy(run, map.id, besideFight.id))) {
@@ -7740,7 +7763,7 @@ function closePlayerTurn(run, pid, battle) {
 
   if (!battle.bonusTurnUsed) {
     const playerStats = derivedStats(run, pid)
-    const speedAdvantage = playerStats.speed - (battle.enemyStats.speed ?? 5)
+    const speedAdvantage = playerStats.speed + effectAmount(battle.playerEffects, 'buff', 'speed') - (battle.enemyStats.speed ?? 5)
     if (speedAdvantage >= 4) {
       const bonusChance = Math.min(0.65, speedAdvantage * 0.05)
       if (chance(bonusChance)) {
@@ -7753,7 +7776,7 @@ function closePlayerTurn(run, pid, battle) {
   }
 
   const endStats = derivedStats(run, pid)
-  me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat, 0, endStats.maxMana)
+  me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat + effectAmount(battle.playerEffects, 'buff', 'manaRegen'), 0, endStats.maxMana)
   return false
 }
 
@@ -7780,7 +7803,7 @@ function endTurn(run, pid) {
   startTurn(run, pid)
 }
 function applySkill(run, pid, side, skill) {
-  return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', () => applySkillNow(run, pid, side, skill))
+  return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', () => withSummon(run, pid, side, skill, () => applySkillNow(run, pid, side, skill)))
 }
 
 function applySkillNow(run, pid, side, skill) {
@@ -7879,6 +7902,7 @@ function applySkillNow(run, pid, side, skill) {
   let text = `${actorName} lance ${skill.name}.`
   let restoredAp = 0
   const isAttackSkill = ['damage', 'control', 'execute', 'dot', 'lifesteal', 'debuff'].includes(skill.effect)
+  if (side === 'player' && isAttackSkill && takeSurprise(battle)) attacker.critChance = 1
   if (isAttackSkill) {
     const attackerEffects = side === 'player' ? battle.playerEffects : battle.enemyEffects
     const disorientMissChance = consumeNextAttackMissChance(attackerEffects)
@@ -8257,7 +8281,7 @@ function applySkillNow(run, pid, side, skill) {
 }
 
 function normalAttackResult(run, pid, side) {
-  return observeCombatAction(run, pid, side, 'attack', 'Attaque', () => normalAttackNow(run, pid, side))
+  return observeCombatAction(run, pid, side, 'attack', 'Attaque', () => withSummon(run, pid, side, null, () => normalAttackNow(run, pid, side)))
 }
 
 function normalAttackNow(run, pid, side) {
@@ -8327,6 +8351,7 @@ function normalAttackNow(run, pid, side) {
   }
 
   const bonusPercent = side === 'player' ? playerBonusDamage : 0
+  if (side === 'player' && takeSurprise(battle)) attacker.critChance = 1
   const damage = computeDamage(attacker, defender, 1, bonusPercent)
   const currentHp = side === 'player' ? battle.enemyHp : me.hp
   const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
@@ -8443,6 +8468,7 @@ function resolvePlayerDeath(run, pid) {
     return
   }
   const me = playerOf(run, pid)
+  if (wardSaves(run, pid)) return
   persistBattleEnemy(run, pid)
   const difficulty = difficultyFor(run)
   closeCombat(run, pid)
@@ -8456,6 +8482,7 @@ function resolvePlayerDeath(run, pid) {
     return
   }
 
+  me.summon = null
   if (difficulty.permadeath) {
     run.gameOver = true
     run.hardcoreDeath = true
@@ -8581,6 +8608,7 @@ function resolveGroupDeath(run, pid) {
   const me = playerOf(run, pid)
   const combat = combatOf(run, pid)
   const group = isGroupCombat(combat)
+  if (wardSaves(run, pid)) return
   me.deaths += 1
 
   if ((me.materials.revive_charm ?? 0) > 0) {
@@ -8597,6 +8625,8 @@ function resolveGroupDeath(run, pid) {
 
   me.hp = 0
   me.dead = true
+  me.summon = null
+  delete me.stealth
   delete me.burning
   if (me.snared) releaseSnare(run, me)
   writeLog(run, pid, 'Tu es tombé. Un allié peut te relever avec une pierre de résurrection.')
@@ -8753,8 +8783,11 @@ export function startCombat(run, pid, enemy) {
     id: uid('prep'),
   }))
   me.preparedBuffs = []
+  // furtif (assassin) : il frappe par surprise — l'initiative est à lui, son premier coup sera critique
+  const sneak = Boolean(me.stealth)
+  preparedBuffs.push(...takeFieldEffects(run, pid))
 
-  const ambush = Boolean(enemy.stealth) && !enemy.asleep && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
+  const ambush = !sneak && Boolean(enemy.stealth) && !enemy.asleep && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
   openCombat(run, pid, {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
@@ -8778,17 +8811,21 @@ export function startCombat(run, pid, enemy) {
     patternPhase: enemy.phase ?? 0,
     ...(enemy.step ? { patternStep: enemy.step } : {}),
     // un monstre furtif frappe le premier, sauf si une torche le trahit
-    actor: enemy.asleep ? 'player' : ambush ? 'enemy' : playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
+    actor: enemy.asleep || sneak ? 'player' : ambush ? 'enemy' : playerStats.speed + effectAmount(preparedBuffs, 'buff', 'speed') + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
   })
   if (enemy.stealth) {
     // une fois le combat engagé, on sait où il est : il ne se cache plus
     enemy.stealth = false
-    appendLog(run, pid, ambush ? `Embuscade ! ${template.name} surgit de l’ombre et frappe le premier.` : `Ta torche trahit ${template.name} : pas d’embuscade.`)
+    if (!sneak) appendLog(run, pid, ambush ? `Embuscade ! ${template.name} surgit de l’ombre et frappe le premier.` : `Ta torche trahit ${template.name} : pas d’embuscade.`)
   }
   if (enemy.asleep) {
     enemy.asleep = false
+    delete enemy.lulled
     appendLog(run, pid, `${template.name} dormait : tu le prends par surprise.`)
+  }
+  if (sneak) {
+    appendLog(run, pid, `Tu surgis de l’ombre : ${template.name} ne t’a pas vu venir.`)
   }
 
   if (preparedBuffs.length) {
@@ -10163,6 +10200,7 @@ function tickMap(run, mapId, events) {
         (player) =>
           !combatOf(run, player.id) &&
           !player.dead &&
+          !player.stealth &&
           Math.abs(player.position.x - enemy.x) + Math.abs(player.position.y - enemy.y) === 1,
       )
       if (!target) {
@@ -10200,6 +10238,9 @@ function tickMap(run, mapId, events) {
   tickCoop(run, mapId, mapState, mapClock, now, events)
   tickSnares(run, mapId, mapClock, now, events)
 
+  // 4b. Les ennemis endormis par une flèche se réveillent à leur heure.
+  wakeLulled(run, mapId, mapState, mapClock, now)
+
   // 5. Un ennemi libre se déplace, s'il y a quelqu'un en train d'explorer la carte.
   if (now >= mapClock.enemyMoveAt) {
     mapClock.enemyMoveAt = now + WORLD_TIMING.enemyMoveEvery
@@ -10214,7 +10255,7 @@ function tickMap(run, mapId, events) {
       if (options.length) {
         const prey = enemy.elite
           ? playersOnMap(run, mapId)
-            .filter((player) => !combatOf(run, player.id) && !player.dead && player.phase !== 'hub')
+            .filter((player) => !combatOf(run, player.id) && !player.dead && !player.stealth && player.phase !== 'hub')
             .map((player) => ({ player, far: Math.abs(player.position.x - enemy.x) + Math.abs(player.position.y - enemy.y) }))
             .filter((entry) => entry.far <= EVENT_RULES.eliteScent)
             .sort((a, b) => a.far - b.far)[0]?.player
@@ -10810,6 +10851,319 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
   return { ok: true, item: itemCopy }
 }
 
+// ─── Sorts de terrain ─────────────────────────────────────────────────────────
+
+/*
+ * Un sort par classe, qui se lance hors combat, sur la carte (voir data/fieldSkills.js). Lancé, il
+ * attend : il se recharge après un combat, à l'arrivée au campement ou en gagnant un niveau.
+ *
+ *   player.fieldSpent    vrai : le sort est lancé, il se recharge
+ *   player.fieldBuffs    { shield?: valeur, anthem?: { speed, mana }, ward?: true } — pour le prochain
+ *                        combat ; une clé par effet : rien ne se cumule
+ *   player.stealth       { steps } — furtif encore tant de pas (assassin)
+ *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois
+ *   enemy.lulled         endormi par une flèche : il ne remarque personne et se réveille à son heure
+ *   mapState.campPortal  { x, y, mage: pid, away: [pid…] } — le portail d'un mage (se referme au dernier retour)
+ */
+
+/** Le sort de terrain de `pid` (selon sa classe), ou null. */
+export function fieldSkillOf(run, pid) {
+  return FIELD_SKILLS[playerOf(run, pid)?.classId] ?? null
+}
+
+const manhattan = (a, b) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y)
+
+/** Les alliés « proches » de `pid` : debout, sur sa carte, hors combat, à `range` cases au plus. */
+function nearbyAllies(run, pid, range) {
+  const me = playerOf(run, pid)
+  return playersOnMap(run, me.mapId).filter((other) => other.id !== pid && !combatOf(run, other.id) && manhattan(other.position, me.position) <= range)
+}
+
+/** Les alliés tombés que `pid` peut relever : sur sa carte, hors combat — le plus proche d'abord. */
+function fallenAllies(run, pid) {
+  const me = playerOf(run, pid)
+  return playerList(run)
+    .filter((other) => other.id !== pid && other.dead && !other.away && other.phase !== 'hub' && other.mapId === me.mapId && !combatOf(run, other.id))
+    .sort((a, b) => manhattan(a.position, me.position) - manhattan(b.position, me.position))
+}
+
+/** Les ennemis que la flèche soporifique de `pid` peut atteindre, le plus proche d'abord. Un boss ne s'endort pas. */
+function sleepTargets(run, pid) {
+  const me = playerOf(run, pid)
+  return currentMapState(run, pid)
+    .enemies.filter((enemy) => enemy.alive && !enemy.isBoss && !enemy.leader && !enemy.wave && !enemy.asleep && !enemy.stealth && !enemyInCombat(run, me.mapId, enemy.id))
+    .map((enemy) => ({ enemy, far: manhattan(enemy, me.position) }))
+    .filter((entry) => entry.far <= FIELD_RULES.sleepRange)
+    .sort((a, b) => a.far - b.far)
+}
+
+/** La case libre, contre `pid`, où son portail peut s'ouvrir — ou null. */
+function portalCell(run, pid) {
+  const me = playerOf(run, pid)
+  const map = currentMap(run, pid)
+  const state = currentMapState(run, pid)
+  for (const [dx, dy] of [[0, 1], [1, 0], [-1, 0], [0, -1]]) {
+    const x = me.position.x + dx
+    const y = me.position.y + dy
+    if (!isCellFreeForEnemy(run, map.id, x, y)) continue
+    if (portalAtPosition(run, state, x, y) || chestAtPosition(run, x, y, map.id) || trapAtPosition(run, x, y, map.id)) continue
+    return { x, y }
+  }
+  return null
+}
+
+/** Pourquoi `pid` ne peut pas lancer son sort de terrain maintenant — null s'il le peut. */
+function fieldSkillBlock(run, pid) {
+  const me = playerOf(run, pid)
+  const skill = FIELD_SKILLS[me?.classId]
+  if (!skill) return 'Ta classe n’a pas de sort de terrain.'
+  if (run.gameOver) return 'Partie terminée.'
+  if (me.dead) return 'Tu es à terre.'
+  if (me.phase === 'hub') return 'Pas au campement.'
+  if (combatOf(run, pid)) return 'Pas en plein combat.'
+  if (me.snared) return 'Tu es pris au piège.'
+  if (me.fieldSpent) return 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
+  if (skill.kind === 'portal') {
+    const map = currentMap(run, pid)
+    if (!MAP_ORDER.includes(map.id) || map.id === TUTORIAL_MAP_ID) return 'Le portail ne s’ouvre pas ici.'
+    if (currentMapState(run, pid).campPortal) return 'Un portail vers le campement est déjà ouvert sur cette carte.'
+    if (!portalCell(run, pid)) return 'Pas de place à côté de toi pour ouvrir le portail.'
+  }
+  if (skill.kind === 'summon' && me.summon) return `${me.summon.name} est encore à tes côtés.`
+  if (skill.kind === 'stealth' && me.stealth) return 'Tu es déjà furtif.'
+  if (skill.kind === 'sleep' && !sleepTargets(run, pid).length) return 'Aucun ennemi à portée de flèche.'
+  if (skill.kind === 'revive' && !fallenAllies(run, pid).length && me.fieldBuffs?.ward) return 'Ta seconde vie est déjà prête.'
+  return null
+}
+
+/** L'état du sort de terrain de `pid`, pour l'écran : { skill, ready, spent, reason }. */
+export function fieldSkillState(run, pid) {
+  const me = playerOf(run, pid)
+  const skill = FIELD_SKILLS[me?.classId] ?? null
+  if (!skill) return null
+  const reason = fieldSkillBlock(run, pid)
+  return { skill, ready: !reason, spent: Boolean(me.fieldSpent), reason }
+}
+
+/** Un effet de terrain posé sur `player` pour son prochain combat. Rien ne se cumule : le bouclier garde le plus fort, le reste se remplace. */
+function giveFieldBuff(player, key, value) {
+  const buffs = player.fieldBuffs ?? {}
+  player.fieldBuffs = { ...buffs, [key]: key === 'shield' ? Math.max(buffs.shield ?? 0, value) : value }
+}
+
+/**
+ * `pid` lance le sort de terrain de sa classe. Rend { ok, kind, … } — ou { ok: false, reason }.
+ * Le sort attend ensuite un combat, le campement ou un niveau.
+ */
+export function useFieldSkill(run, pid) {
+  const reason = fieldSkillBlock(run, pid)
+  if (reason) {
+    return { ok: false, reason }
+  }
+  const me = playerOf(run, pid)
+  const skill = FIELD_SKILLS[me.classId]
+  const stats = derivedStats(run, pid)
+  const result = { ok: true, kind: skill.kind, skillId: skill.id }
+  if (skill.kind === 'portal') {
+    const cell = portalCell(run, pid)
+    currentMapState(run, pid).campPortal = { x: cell.x, y: cell.y, mage: pid, away: [] }
+    result.at = cell
+    appendLog(run, pid, 'Un portail vers le campement s’ouvre à côté de toi.')
+    for (const ally of nearbyAllies(run, pid, 99)) writeLog(run, ally.id, `${me.name} ouvre un portail vers le campement.`)
+  } else if (skill.kind === 'summon') {
+    const kind = SUMMONS[skill.summon]
+    const maxHp = Math.max(1, Math.round(stats.maxHp * kind.hp))
+    me.summon = { kind: kind.id, name: kind.name, hp: maxHp, maxHp, attack: Math.max(1, Math.round(stats.attack * kind.attack)), defense: stats.defense, guard: kind.guard }
+    appendLog(run, pid, `${kind.name} se lève à tes côtés.`)
+  } else if (skill.kind === 'revive') {
+    const fallen = fallenAllies(run, pid)[0]
+    if (fallen) {
+      fallen.dead = false
+      syncVitals(run, fallen.id, true)
+      result.target = fallen.id
+      appendLog(run, pid, `Tu relèves ${fallen.name}.`)
+      writeLog(run, fallen.id, `${me.name} te relève !`)
+    } else {
+      // personne à relever : la résurrection se pose sur lui, pour le prochain combat
+      giveFieldBuff(me, 'ward', true)
+      result.ward = true
+      appendLog(run, pid, 'Seconde vie : si tu tombes au prochain combat, tu te relèves.')
+    }
+  } else if (skill.kind === 'stealth') {
+    me.stealth = { steps: FIELD_RULES.stealthSteps }
+    appendLog(run, pid, `Tu te fonds dans l’ombre pour ${FIELD_RULES.stealthSteps} pas.`)
+  } else if (skill.kind === 'sleep') {
+    const { enemy } = sleepTargets(run, pid)[0]
+    enemy.asleep = true
+    enemy.lulled = true
+    const mapClock = mapClockOf(run, me.mapId)
+    mapClock.lulled ??= {}
+    mapClock.lulled[enemy.id] = clockOf(run).t + FIELD_RULES.sleepMs
+    Object.assign(result, { target: enemy.id, from: { ...me.position }, to: { x: enemy.x, y: enemy.y } })
+    appendLog(run, pid, `Ta flèche endort ${enemyById(enemy.templateId)?.name ?? 'l’ennemi'}.`)
+  } else if (skill.kind === 'shield' || skill.kind === 'anthem') {
+    const allies = nearbyAllies(run, pid, FIELD_RULES.allyRange)
+    const shield = skill.kind === 'shield'
+    giveFieldBuff(me, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldSelf) : { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana })
+    for (const ally of allies) {
+      giveFieldBuff(ally, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldAlly) : { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana })
+      writeLog(run, ally.id, shield ? `${me.name} te couvre d’un rempart pour le prochain combat.` : `L’hymne de ${me.name} te porte pour le prochain combat.`)
+    }
+    result.allies = allies.map((ally) => ally.id)
+    appendLog(run, pid, shield ? 'Rempart : un bouclier te couvre pour le prochain combat.' : 'Hymne de marche : rapidité et mana pour le prochain combat.')
+  }
+  me.fieldSpent = true
+  return result
+}
+
+/** Ce que `pid` a préparé sur le terrain entre dans son combat : bouclier, hymne, coup de la surprise. */
+function takeFieldEffects(run, pid) {
+  const me = playerOf(run, pid)
+  const buffs = me.fieldBuffs ?? {}
+  const effects = []
+  if (buffs.shield > 0) {
+    effects.push({ id: uid('field'), type: 'shield', value: buffs.shield, turns: 99 })
+  }
+  if (buffs.anthem) {
+    effects.push({ id: uid('field'), type: 'buff', stat: 'speed', value: buffs.anthem.speed, turns: 99 })
+    effects.push({ id: uid('field'), type: 'buff', stat: 'manaRegen', value: buffs.anthem.mana, turns: 99 })
+  }
+  // (la seconde vie du guérisseur reste sur lui : elle joue s'il tombe pendant ce combat)
+  me.fieldBuffs = buffs.ward ? { ward: true } : {}
+  if (me.stealth) {
+    delete me.stealth
+    effects.push({ id: uid('field'), type: 'buff', stat: 'surprise', value: 1, turns: 2 })
+  }
+  return effects
+}
+
+/** Le premier coup porté par surprise est critique : vrai s'il l'était (l'effet est alors consommé). */
+function takeSurprise(battle) {
+  const index = battle.playerEffects.findIndex((effect) => effect.type === 'buff' && effect.stat === 'surprise')
+  if (index < 0) return false
+  battle.playerEffects.splice(index, 1)
+  return true
+}
+
+/** Le combat de `pid` est fini pour lui : son sort de terrain se recharge, ce qui valait « pour le prochain combat » s'éteint. */
+function afterCombat(run, pid) {
+  const me = run.players[pid]
+  if (!me) return
+  delete me.fieldSpent
+  if (me.fieldBuffs?.ward) delete me.fieldBuffs.ward
+  if (me.summon) delete me.summon.struck
+}
+
+/** La seconde vie du guérisseur : tombé en combat, il se relève sur place. Vrai si elle a joué. */
+function wardSaves(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me.fieldBuffs?.ward || !combatOf(run, pid)) return false
+  delete me.fieldBuffs.ward
+  me.hp = Math.max(1, Math.floor(derivedStats(run, pid).maxHp * FIELD_RULES.wardHp))
+  appendLog(run, pid, 'Seconde vie : tu te relèves.')
+  return true
+}
+
+/** L'ennemi éveillé contre la case (x, y), qui engagerait celui qui s'y tient — pas un ennemi endormi par une flèche. */
+function noticingEnemyNextTo(run, x, y, mapId) {
+  return ensureMapState(run, mapId).enemies.find((enemy) => enemy.alive && !enemy.lulled && !enemyInCombat(run, mapId, enemy.id) && Math.abs(enemy.x - x) + Math.abs(enemy.y - y) === 1) ?? null
+}
+
+/** Les ennemis endormis par une flèche se réveillent à leur heure. */
+function wakeLulled(run, mapId, mapState, mapClock, now) {
+  const sleepers = mapState.enemies.filter((enemy) => enemy.lulled)
+  if (!sleepers.length) return
+  mapClock.lulled ??= {}
+  for (const enemy of sleepers) {
+    if (!enemy.alive) {
+      delete enemy.lulled
+      delete mapClock.lulled[enemy.id]
+      continue
+    }
+    // (l'horloge ne survit pas à un chargement : le sommeil repart alors pour sa durée entière)
+    mapClock.lulled[enemy.id] ??= now + FIELD_RULES.sleepMs
+    if (now < mapClock.lulled[enemy.id] || enemyInCombat(run, mapId, enemy.id)) continue
+    delete mapClock.lulled[enemy.id]
+    delete enemy.lulled
+    enemy.asleep = false
+  }
+}
+
+/** Revenu du campement par le portail d'un mage : la case où il se rouvre (le portail se referme au dernier retour). */
+function magePortalLanding(run, pid, mapState) {
+  const me = playerOf(run, pid)
+  const at = me.hubReturnAt
+  delete me.hubReturnAt
+  if (!at) return null
+  const gate = mapState.campPortal
+  if (gate?.mage) {
+    gate.away = gate.away.filter((id) => id !== pid)
+    if (!gate.away.length) mapState.campPortal = null
+  }
+  return at
+}
+
+const SUMMON_STRIKES_WITH = new Set(['damage', 'control', 'execute', 'dot', 'lifesteal', 'debuff'])
+const SUMMON_GUARDS_FROM = new Set(['damage', 'control', 'execute', 'lifesteal'])
+
+/**
+ * L'invocation de `pid` dans son combat. Elle frappe avec son maître, une fois par tour, quand il porte
+ * une attaque ; et quand l'ennemi le vise, elle peut s'interposer et encaisser à sa place (jamais une
+ * attaque annoncée). `skill` : la compétence jouée, null pour une attaque normale.
+ */
+function withSummon(run, pid, side, skill, action) {
+  if (!playerOf(run, pid)?.summon) {
+    return action()
+  }
+  if (side === 'enemy') {
+    return (!skill || SUMMON_GUARDS_FROM.has(skill.effect) ? summonGuards(run, pid, skill) : null) ?? action()
+  }
+  const result = action()
+  if (!result?.ok || result.finished || (skill && !SUMMON_STRIKES_WITH.has(skill.effect))) {
+    return result
+  }
+  const battle = combatOf(run, pid)
+  if (!battle || !summonStrikes(run, pid, battle)) {
+    return result
+  }
+  if (enemyDown(run, pid)) {
+    finishCombatVictory(run, pid)
+    return { ...result, finished: true }
+  }
+  return result
+}
+
+function summonStrikes(run, pid, battle) {
+  const summon = playerOf(run, pid).summon
+  const mark = `${battle.id}:${battle.turn}`
+  if (!summon || summon.struck === mark || battle.enemyHp <= 0) return false
+  summon.struck = mark
+  const mitigation = 100 / (100 + (battle.enemyStats.defense ?? 0) * 5)
+  const raw = Math.max(1, Math.round(summon.attack * mitigation * (0.9 + Math.random() * 0.2)))
+  const hit = takeDamage(battle.enemyHp, battle.enemyEffects, raw, battle.enemyStats, { ignoreAvoidance: true })
+  battle.enemyHp = hit.hp
+  appendLog(run, pid, `${summon.name} frappe ${battle.enemyName} (${hit.damage}).`)
+  return true
+}
+
+function summonGuards(run, pid, skill) {
+  const me = playerOf(run, pid)
+  const battle = combatOf(run, pid)
+  const summon = me.summon
+  if (!summon || !battle || skill?.telegraph || skill?.qte || !chance(summon.guard)) return null
+  const mitigation = 100 / (100 + (summon.defense ?? 0) * 5)
+  const raw = Math.max(1, Math.round(battle.enemyStats.attack * (skill?.power ?? 1) * mitigation))
+  summon.hp = Math.max(0, summon.hp - raw)
+  if (skill) payEnemySkill(battle, skill)
+  else battle.enemyAp = Math.max(0, battle.enemyAp - COMBAT_NORMAL_ATTACK_COST)
+  appendLog(run, pid, `${summon.name} s’interpose et encaisse ${raw} à ta place.`)
+  if (summon.hp <= 0) {
+    me.summon = null
+    appendLog(run, pid, `${summon.name} tombe.`)
+  }
+  return { ok: true, finished: false, guarded: true }
+}
+
 // ─── Hub inter-niveaux ────────────────────────────────────────────────────────
 
 export function enterHub(run, pid, returnToMapId = null) {
@@ -10819,7 +11173,11 @@ export function enterHub(run, pid, returnToMapId = null) {
   }
   me.phase = 'hub'
   me.hubReturnMapId = returnToMapId ?? null
+  delete me.hubReturnAt
   delete me.burning
+  delete me.stealth
+  // au campement, le sort de terrain se recharge — sauf le portail du mage, qui l'y a mené
+  if (me.classId !== 'mage') delete me.fieldSpent
   const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'
   if (returnToMapId) {
     appendLog(run, pid, `Campement. Prépare-toi avant de continuer.`)
@@ -10844,9 +11202,10 @@ export function startNextLevel(run, pid) {
     }
     const targetState = ensureMapState(run, targetMapId)
     me.mapId = targetMapId
-    me.position = { ...targetState.start }
+    const landing = magePortalLanding(run, pid, targetState) ?? targetState.start
+    me.position = { x: landing.x, y: landing.y }
     noteArrival(run, targetMapId)
-    revealAround(run, targetMapId, targetState.start.x, targetState.start.y, 2)
+    revealAround(run, targetMapId, landing.x, landing.y, 2)
     appendLog(run, pid, `Arrivée dans ${targetMap?.name ?? targetMapId}.`)
     // entré dans la zone secrète après un détour par le campement : elle compte comme découverte
     noteHiddenArrival(run, me, targetMap)

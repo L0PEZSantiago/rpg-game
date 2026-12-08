@@ -13,4 +13,5 @@ export * from './spiritStones'
 export * from './equipmentQuality'
 export * from './traps'
 export * from './uniques'
+export * from './fieldSkills'
 
