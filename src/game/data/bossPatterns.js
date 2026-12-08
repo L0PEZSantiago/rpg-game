@@ -410,20 +410,23 @@ export const BOSS_PATTERNS = {
         id: 'cerberus_rush', name: 'Ruée du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.5, cooldown: 4,
         telegraph: { text: 'Cerbère gratte la pierre, ses têtes baissées : il va charger…', chargeMult: 1.5 },
         qte: { kind: 'timing' },
+        // (sa charge sonne celui qu'elle renverse)
+        statusEffect: stun(0.45),
       },
       // deuxième phase
       {
-        id: 'cerberus_meteors', name: 'Pluie de météores', apCost: 5, manaCost: 0, effect: 'damage', power: 0.34, cooldown: 4,
+        id: 'cerberus_meteors', name: 'Pluie de météores', apCost: 5, manaCost: 0, effect: 'damage', power: 0.3, cooldown: 4,
         telegraph: { text: 'Cerbère hurle vers la voûte : le ciel des Enfers se fend, des roches en feu s’en détachent…', chargeMult: 1 },
-        qte: { kind: 'arrows', count: 8, more: 4 },
+        qte: { kind: 'arrows', count: 10, more: 4 },
       },
       {
         id: 'cerberus_pounce', name: 'Bond du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.4, cooldown: 3,
-        statusEffect: { kind: 'topple', chance: 0.35, turns: 1, value: 1 },
+        // (il cloue sa proie au sol)
+        statusEffect: stun(0.45),
       },
       {
         id: 'cerberus_chains', name: 'Chaînes ardentes', apCost: 4, manaCost: 0, effect: 'debuff', power: 0.9, cooldown: 3,
-        debuffType: 'enemyApPenalty', debuffValue: 2, debuffTurns: 2,
+        debuffType: 'enemyApPenalty', debuffValue: 3, debuffTurns: 2,
       },
       {
         id: 'cerberus_inferno', name: 'Brasier des trois gueules', apCost: 5, manaCost: 0, effect: 'dot', power: 0.8, cooldown: 4,
@@ -436,11 +439,12 @@ export const BOSS_PATTERNS = {
         id: 'cerberus_maw', name: 'Trois gueules, une proie', apCost: 5, manaCost: 0, effect: 'damage', power: 2.3, cooldown: 4,
         telegraph: { text: 'Les trois têtes de Cerbère se tournent vers la même proie, gueules béantes…', chargeMult: 1.5 },
         qte: { kind: 'timing' },
+        statusEffect: stun(0.5),
       },
       {
         id: 'cerberus_ashfall', name: 'Pluie de cendres', apCost: 4, manaCost: 0, effect: 'dot', power: 0.6, cooldown: 3,
         dotKind: 'burn', dotTurns: 3, impactPower: 0.8,
-        statusEffect: { kind: 'disorient', chance: 0.5, bossChance: 0.5, turns: 2, missChance: 0.35 },
+        statusEffect: { kind: 'disorient', chance: 0.7, bossChance: 0.7, turns: 2, missChance: 0.45 },
       },
       {
         id: 'cerberus_frenzy', name: 'Curée', apCost: 3, manaCost: 0, effect: 'buff', buffType: 'attackPercent', buffValue: 0.2, buffTurns: 2, cooldown: 4,

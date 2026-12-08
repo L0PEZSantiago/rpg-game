@@ -246,7 +246,7 @@ test('les attaques à réflexes de Cerbère : une par phase au bon moment, la pl
     assert.deepEqual(skill(id).qte, { kind: 'timing' }, id)
     assert.ok(skill(id).telegraph?.text, `${id} s’annonce un tour avant`)
   }
-  assert.deepEqual(skill('cerberus_meteors').qte, { kind: 'arrows', count: 8, more: 4 })
+  assert.deepEqual(skill('cerberus_meteors').qte, { kind: 'arrows', count: 10, more: 4 })
   assert.equal(skill('cerberus_meteors').name, 'Pluie de météores')
   assert.ok(skill('cerberus_meteors').telegraph?.text)
   const rotations = cerberus.pattern.phases.map((phase) => phase.rotation)
@@ -340,24 +340,24 @@ test('au bon moment : le combat attend la réponse, et elle décide de ce qu’o
 test('pluie de météores : une flèche par météore, un coup par flèche manquée — et elle tombe sur tout le groupe', () => {
   const { engine } = game
   const rules = engine.QTE_RULES
-  // seul, deuxième phase : huit météores
+  // seul, deuxième phase : dix météores
   const none = hitWith('cerberus_meteors', { p1: 0 }, { phase: 1 })
   assert.equal(none.qte.kind, 'arrows')
-  assert.equal(none.qte.arrows.length, 8)
+  assert.equal(none.qte.arrows.length, 10)
   assert.equal(none.qte.phase, 1)
   for (const arrow of none.qte.arrows) assert.ok(engine.QTE_ARROWS.includes(arrow), arrow)
   assert.equal(none.qte.beat, rules.arrowBeatMs[1])
-  assert.equal(none.qte.times.length, 8)
+  assert.equal(none.qte.times.length, 10)
   assert.equal(engine.qteDuration(none.qte), none.qte.times.at(-1) + rules.arrowTailMs)
   const three = hitWith('cerberus_meteors', { p1: 5 }, { phase: 1 })
-  const all = hitWith('cerberus_meteors', { p1: 8 }, { phase: 1 })
+  const all = hitWith('cerberus_meteors', { p1: 10 }, { phase: 1 })
   const silent = hitWith('cerberus_meteors', {}, { phase: 1 })
-  assert.ok(none.lost.p1 > 30, `huit météores : ${none.lost.p1}`)
+  assert.ok(none.lost.p1 > 30, `dix météores : ${none.lost.p1}`)
   assert.equal(silent.lost.p1, none.lost.p1, 'ne pas répondre, c’est tout prendre')
-  assert.ok(Math.abs(three.lost.p1 / none.lost.p1 - 3 / 8) < 0.08, `trois météores sur huit : ${three.lost.p1} contre ${none.lost.p1}`)
+  assert.ok(Math.abs(three.lost.p1 / none.lost.p1 - 5 / 10) < 0.08, `cinq météores sur dix : ${three.lost.p1} contre ${none.lost.p1}`)
   assert.equal(all.lost.p1, 0, 'tous esquivés : rien')
-  assert.match(all.run.players.p1.eventLog.join(' '), /tu esquives les 8 météores/)
-  assert.match(three.run.players.p1.eventLog.join(' '), /3 météores sur 8 te touchent/)
+  assert.match(all.run.players.p1.eventLog.join(' '), /tu esquives les 10 météores/)
+  assert.match(three.run.players.p1.eventLog.join(' '), /5 météores sur 10 te touchent/)
   // même esquivée, l'attaque est dépensée : il ne la relance pas dans la foulée
   assert.equal(all.battle.enemyCharge, null)
   assert.ok((all.battle.enemyCooldowns.cerberus_meteors ?? 0) > 0, 'elle a son délai')
@@ -367,22 +367,22 @@ test('pluie de météores : une flèche par météore, un coup par flèche manqu
   engage(run, run.world.maps[run.players.p1.mapId].enemies[0])
   charged(run, 'cerberus_meteors', { phase: 1 })
   const qte = engine.openQte(run, 'p1')
-  assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 99), { ok: true, answer: 8 })
+  assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 99), { ok: true, answer: 10 })
 
-  // dernière phase : douze météores, plus rapprochés
+  // dernière phase : quatorze météores, plus rapprochés
   const last = hitWith('cerberus_meteors', { p1: 0 }, { phase: 2 })
-  assert.equal(last.qte.arrows.length, 12)
+  assert.equal(last.qte.arrows.length, 14)
   assert.ok(last.qte.beat < none.qte.beat, 'plus vite')
   // tout rater coûte à peu près autant qu'avant par pluie, mais chaque météore pèse moins : il y en a plus à suivre
   const meteors = game.data.ENEMY_TEMPLATES.boss_cerberus.skills.find((skill) => skill.id === 'cerberus_meteors')
-  assert.ok(meteors.power * 8 > 2.5 && meteors.power * 8 < 3, `la pluie entière, deuxième phase : ${meteors.power * 8}`)
-  assert.ok(meteors.power * 12 > 3.8 && meteors.power * 12 < 4.4, `la pluie entière, dernière phase : ${meteors.power * 12}`)
+  assert.ok(meteors.power * 10 > 2.8 && meteors.power * 10 < 3.4, `la pluie entière, deuxième phase : ${meteors.power * 10}`)
+  assert.ok(meteors.power * 14 > 4 && meteors.power * 14 < 4.6, `la pluie entière, dernière phase : ${meteors.power * 14}`)
 
   // à deux : chacun ses flèches, chacun ses météores
-  const duo = hitWith('cerberus_meteors', { p1: 8, p2: 1 }, { phase: 1, players: 2 })
+  const duo = hitWith('cerberus_meteors', { p1: 10, p2: 1 }, { phase: 1, players: 2 })
   assert.deepEqual([...duo.qte.for].sort(), ['p1', 'p2'])
   assert.equal(duo.lost.p1, 0, 'Ana a tout esquivé')
-  assert.ok(duo.lost.p2 > 0, 'Bo en a pris sept')
+  assert.ok(duo.lost.p2 > 0, 'Bo en a pris neuf')
   assert.ok(run.players.p1, 'la campagne tient')
   assert.deepEqual(campaignProblems(engine, duo.run), [])
 })
@@ -393,8 +393,8 @@ test('le rythme de la pluie : irrégulier, des météores coup sur coup — jama
   assert.deepEqual([...rules.arrowBeatMs], [...rules.arrowBeatMs].sort((a, b) => b - a), 'de plus en plus vite')
   assert.ok(rules.arrowBeatMs[1] <= 660 && rules.arrowBeatMs[2] <= 560, 'plus vite qu’avant')
   assert.ok(rules.arrowQuick > 0.4 && rules.arrowQuick < 0.7)
-  assert.deepEqual([8, 8, 12].map((count, tier) => Math.round((count - 1) * rules.arrowQuickShare[tier])), [1, 2, 4], 'de plus en plus de météores coup sur coup')
-  for (const [phase, count] of [[0, 8], [1, 8], [2, 12], [9, 12]]) {
+  assert.deepEqual([10, 10, 14].map((count, tier) => Math.round((count - 1) * rules.arrowQuickShare[tier])), [1, 3, 4], 'de plus en plus de météores coup sur coup')
+  for (const [phase, count] of [[0, 10], [1, 10], [2, 14], [9, 14]]) {
     const tier = Math.min(phase, rules.arrowBeatMs.length - 1)
     const beat = rules.arrowBeatMs[tier]
     const tight = Math.round(beat * rules.arrowQuick)
@@ -564,7 +564,7 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
     const plan = trial.timingPlan(duration, () => 0, phase)
     assert.deepEqual([plan.close, plan.showAt], [close, plan.hitAt - close], `phase ${phase + 1}`)
     assert.ok(plan.showAt >= 250, `la cible charge d’abord (${plan.showAt} ms)`)
-    assert.ok(close >= 600, 'le temps de le voir venir')
+    assert.ok(close >= 480, 'le temps de le voir venir')
   }
   assert.equal(trial.timingPlan(duration, () => 0, 9).close, trial.TIMING_TRIAL.closeMs.at(-1))
   assert.equal(trial.timingPlan(duration, () => 0).close, trial.TIMING_TRIAL.closeMs[0])
@@ -576,11 +576,11 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   assert.equal(trial.judgeTiming(at + trial.TIMING_TRIAL.goodMs + 1, at), 'miss')
   assert.equal(trial.judgeTiming(200, at), 'miss', 'appuyer d’emblée ne sert à rien')
   assert.ok(trial.TIMING_TRIAL.perfectMs < trial.TIMING_TRIAL.goodMs && trial.TIMING_TRIAL.goodMs <= trial.TIMING_TRIAL.tailMs)
-  assert.ok(trial.TIMING_TRIAL.perfectMs <= 80 && trial.TIMING_TRIAL.goodMs <= 200, 'des marges serrées')
+  assert.ok(trial.TIMING_TRIAL.perfectMs <= 60 && trial.TIMING_TRIAL.goodMs <= 140, 'des marges très serrées')
 
   // pluie de météores : chaque météore est sur la ligne à son instant, dans la durée que le moteur accorde
   assert.deepEqual([...trial.ARROW_LANES].sort(), [...engine.QTE_ARROWS].sort(), 'un couloir par flèche')
-  for (const [phase, count] of [[1, 8], [2, 12]]) {
+  for (const [phase, count] of [[1, 10], [2, 14]]) {
     for (let n = 0; n < 20; n += 1) {
       const rain = engine.meteorRain(count, phase)
       const plan = trial.arrowPlan({ ...rain, lead: engine.QTE_RULES.arrowLeadMs })
@@ -588,20 +588,20 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
       assert.deepEqual(plan.arrows.map((arrow) => arrow.dir), rain.arrows)
       const tightest = Math.min(...rain.times.slice(1).map((time, index) => time - rain.times[index]))
       assert.ok(plan.window * 2 < tightest, `deux marges ne se chevauchent pas (${plan.window} ms pour ${tightest} ms)`)
-      assert.ok(plan.window >= 110 && plan.window <= trial.ARROW_TRIAL.windowMaxMs, `une marge serrée mais jouable : ${plan.window} ms`)
+      assert.ok(plan.window >= 95 && plan.window <= trial.ARROW_TRIAL.windowMaxMs, `une marge serrée mais jouable : ${plan.window} ms`)
       assert.ok(plan.early > plan.window && plan.early < tightest, `la zone du trop tôt (${plan.early} ms) ne mord pas sur le météore d’avant`)
       assert.ok(plan.total <= engine.qteDuration({ kind: 'arrows', ...rain }), `la pluie (${plan.total} ms) tient dans l’épreuve`)
       assert.ok(plan.arrows[0].at >= plan.travel, 'le premier météore tombe de tout en haut')
       assert.ok(plan.travel >= trial.ARROW_TRIAL.travelMinMs && plan.travel <= trial.ARROW_TRIAL.travelMaxMs)
     }
   }
-  assert.ok(trial.arrowPlan({ ...engine.meteorRain(12, 2) }).travel < trial.arrowPlan({ ...engine.meteorRain(8, 1) }).travel, 'ils tombent plus vite en dernière phase')
+  assert.ok(trial.arrowPlan({ ...engine.meteorRain(14, 2) }).travel < trial.arrowPlan({ ...engine.meteorRain(10, 1) }).travel, 'ils tombent plus vite en dernière phase')
   // (une épreuve sans `times`, d'une partie enregistrée avant : rythme régulier)
   assert.deepEqual(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).arrows.map((arrow) => arrow.at), [1500, 2300])
   assert.equal(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).window, trial.ARROW_TRIAL.windowMaxMs, 'même lente, une pluie garde une marge serrée')
 
   const plan = trial.arrowPlan({ arrows: ['left', 'up', 'left', 'down'], times: [1800, 2440, 2792, 3432] })
-  assert.deepEqual([plan.window, plan.early], [148, 326])
+  assert.deepEqual([plan.window, plan.early], [130, 286])
   const played = []
   assert.equal(trial.judgeArrow(plan, played, 'left', 600), null, 'rien d’assez proche : l’appui ne compte pas')
   assert.equal(trial.judgeArrow(plan, played, 'left', 1800 - plan.early - 1), null)
@@ -674,4 +674,24 @@ test('Cerbère est un vrai défi : plus dur qu’un boss de carte pour tous, et 
     assert.ok(result.trials >= 1.5, `${label} : des épreuves de réflexes dans le combat (${result.trials.toFixed(1)} en moyenne)`)
   }
   assert.ok(sharp.wins >= clumsy.wins, `les réflexes aident : ${Math.round(clumsy.wins * 100)} % sans, ${Math.round(sharp.wins * 100)} % avec`)
+})
+
+test('Cerbère tient plus longtemps et contrôle davantage : il étourdit, effraie, entrave', () => {
+  const { data, engine } = game
+  const cerberus = data.ENEMY_TEMPLATES.boss_cerberus
+  const skill = (id) => cerberus.skills.find((entry) => entry.id === id)
+  // sa vie : chaque barre vaut plus de six tours des dégâts du groupe
+  assert.ok(engine.ADAPTIVE_BOSS.turnsPerBar >= 6, `une barre de ${engine.ADAPTIVE_BOSS.turnsPerBar} tours`)
+  // il étourdit à chaque phase : la ruée (première), le bond (deuxième et troisième), les trois gueules (troisième)
+  for (const [id, least] of [['cerberus_rush', 0.4], ['cerberus_pounce', 0.4], ['cerberus_maw', 0.45]]) {
+    const status = skill(id).statusEffect
+    assert.deepEqual([status.kind, status.turns], ['stun', 1], id)
+    assert.ok(status.chance >= least && status.chance <= 0.6 && status.bossChance === status.chance, `${id} : ${status.chance}`)
+  }
+  const rotations = cerberus.pattern.phases.map((phase) => phase.rotation)
+  rotations.forEach((rotation, index) => assert.ok(rotation.some((id) => skill(id).statusEffect?.kind === 'stun'), `un étourdissement en phase ${index + 1}`))
+  // son hurlement effraie plus souvent, ses cendres aveuglent plus souvent, ses chaînes coûtent trois points d'action
+  assert.ok(skill('cerberus_howl').statusEffect.kind === 'fear' && skill('cerberus_howl').statusEffect.chance >= 0.6)
+  assert.ok(skill('cerberus_ashfall').statusEffect.kind === 'disorient' && skill('cerberus_ashfall').statusEffect.chance >= 0.65 && skill('cerberus_ashfall').statusEffect.missChance >= 0.4)
+  assert.deepEqual([skill('cerberus_chains').debuffType, skill('cerberus_chains').debuffValue], ['enemyApPenalty', 3])
 })

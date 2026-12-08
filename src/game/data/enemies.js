@@ -619,7 +619,7 @@ const RAW_ENEMY_TEMPLATES = {
         debuffType: 'enemyAttackPercent',
         debuffValue: 0.2,
         debuffTurns: 2,
-        statusEffect: { kind: 'fear', chance: 0.45, bossChance: 0.45, turns: 2, fearChance: 0.5 },
+        statusEffect: { kind: 'fear', chance: 0.65, bossChance: 0.65, turns: 2, fearChance: 0.5 },
       },
     ],
   },

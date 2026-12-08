@@ -107,7 +107,7 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
             assert.equal(battle.enemyCharge?.skillId, 'cerberus_meteors', `${label} : la pluie est annoncée`)
             for (let guard = 0; guard < 4 && battle.actor !== 'enemy'; guard += 1) engine.endPlayerTurn(run, 'p1')
             const qte = engine.openQte(run, 'p1')
-            assert.deepEqual([qte?.kind, qte?.arrows.length, qte?.phase], ['arrows', step === 2 ? 12 : 8, step], `${label} : huit météores à esquiver, douze en dernière phase`)
+            assert.deepEqual([qte?.kind, qte?.arrows.length, qte?.phase], ['arrows', step === 2 ? 14 : 10, step], `${label} : dix météores à esquiver, quatorze en dernière phase`)
           } else if (step === null) {
             assert.deepEqual([cerberus.phase ?? 0, cerberus.currentHp], [0, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
           } else {

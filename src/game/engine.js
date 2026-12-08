@@ -314,7 +314,7 @@ export const HELL_RULES = Object.freeze({
  * combat ne sert à rien.
  */
 export const ADAPTIVE_BOSS = Object.freeze({
-  turnsPerBar: 5,
+  turnsPerBar: 6.5,
   observedMin: 0.7,
   observedMax: 1.6,
   turnsToKill: 2.45,
@@ -342,10 +342,10 @@ export const QTE_RULES = Object.freeze({
   timingMs: 3200,
   /** Pluie de météores : le temps avant le premier météore, puis l'écart entre deux selon la phase du boss. */
   arrowLeadMs: 1800,
-  arrowBeatMs: Object.freeze([760, 640, 540]),
+  arrowBeatMs: Object.freeze([680, 540, 440]),
   /** Certains météores tombent coup sur coup : ce qu'un écart serré garde de l'écart normal, et la part de ces écarts selon la phase. */
   arrowQuick: 0.55,
-  arrowQuickShare: Object.freeze([0.15, 0.3, 0.4]),
+  arrowQuickShare: Object.freeze([0.15, 0.35, 0.3]),
   /** Ce que l'épreuve dure encore après le dernier météore (sa marge, le compte à l'écran). */
   arrowTailMs: 900,
   /** Ce que le moteur attend de plus que l'épreuve avant de trancher sans réponse (réseau, annonce à l'écran). */

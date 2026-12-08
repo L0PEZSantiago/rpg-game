@@ -11638,6 +11638,58 @@ img[src$="anneau.png"] {
   gap: calc(var(--px-ui) * 5);
 }
 
+/* téléphone : l'accueil du campement tient dans son cadre (fiche, repos sur une ligne, matériaux) */
+@media (max-width: 760px) {
+  .camp-home {
+    align-content: start;
+    gap: calc(var(--px-ui) * 3);
+    overflow-y: auto;
+  }
+
+  .camp-home .camp-rest {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: calc(var(--px-ui) * 3);
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 3);
+  }
+
+  .camp-home .camp-rest__go .rpg-btn {
+    min-height: 0;
+    height: 40px;
+    padding-inline: calc(var(--px-ui) * 4);
+    font-size: 0.9rem;
+    white-space: nowrap;
+  }
+
+  .camp-home .camp-rest__icon {
+    display: none;
+  }
+
+  .camp-home .camp-rest__bars {
+    flex: 1 1 0;
+    gap: calc(var(--px-ui) * 1);
+  }
+
+  .camp-home .camp-mats {
+    gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4);
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 3);
+  }
+
+  .camp-forge {
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: calc(var(--px-ui) * 2);
+  }
+
+  .camp-forge > :last-child {
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .camp-modes__title {
+    font-size: 1.25rem;
+  }
+}
+
 .camp-modes {
   display: flex;
   align-items: center;

@@ -210,6 +210,184 @@ const emit = defineEmits(['tab', 'depart'])
   }
 }
 
+/*
+ * Téléphone : le campement tient dans l'écran, quel que soit l'onglet — la page ne défile pas.
+ * L'en-tête se resserre (titre et bourse sur une ligne, le départ dessous), le cadre de l'onglet
+ * prend ce qui reste ; chaque onglet s'y range (voir aussi les règles de chacun).
+ */
+@media (max-width: 760px) {
+  .layout.layout:has(> .camp) {
+    height: 100dvh;
+    min-height: 0;
+    padding: 6px;
+    overflow: hidden;
+  }
+
+  .camp.camp {
+    height: 100%;
+    grid-template-rows: auto auto minmax(0, 1fr);
+    gap: calc(var(--px-ui) * 2);
+    padding: 0;
+  }
+
+  .camp__head {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: 'fire title purse' 'go go go';
+    align-items: center;
+    gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 4);
+    padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 3) calc(var(--px-ui) * 2);
+  }
+
+  .camp__fire {
+    grid-area: fire;
+    width: 36px;
+    height: 36px;
+  }
+
+  .camp__title {
+    grid-area: title;
+    display: flex;
+    align-items: baseline;
+    gap: calc(var(--px-ui) * 4);
+  }
+
+  .camp.camp .camp__title h1 {
+    font-size: 1.25rem;
+    white-space: nowrap;
+  }
+
+  .camp.camp .camp__title p {
+    overflow: hidden;
+    margin: 0;
+    font-size: 0.82rem;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .camp__purse {
+    grid-area: purse;
+  }
+
+  .camp .camp__go.camp__go {
+    grid-area: go;
+    width: 100%;
+    min-height: 0;
+    height: 40px;
+    overflow: hidden;
+    padding-block: 0;
+    font-size: 0.84rem;
+    white-space: nowrap;
+  }
+
+  /* (le nom de la carte doit tenir sur la ligne : pas d'icône) */
+  .camp .camp__go .rpg-btn__icon {
+    display: none;
+  }
+
+  .rpg-tab.rpg-tab.camp__tab {
+    height: 46px;
+  }
+
+  .camp__body {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+    overflow: hidden;
+    padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 2) calc(var(--px-ui) * 2);
+  }
+
+  /* chaque onglet se range dans le cadre ; sur un très petit écran, ce qui n'y tient pas défile dans le cadre, pas la page.
+     (L'air en haut est dans l'onglet : les compteurs des onglets du sac dépassent un peu de leur rangée.) */
+  .camp__body > * {
+    min-height: 0;
+    overflow-y: auto;
+    padding-top: calc(var(--px-ui) * 4);
+    overscroll-behavior: contain;
+  }
+
+  /* la fiche du héros : portrait et tenue sur une ligne, les huit chiffres en quatre colonnes */
+  .camp .sheet {
+    gap: calc(var(--px-ui) * 2);
+  }
+
+  .camp .sheet__hero {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: calc(var(--px-ui) * 4);
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 3);
+  }
+
+  .camp .sheet__portrait {
+    width: 56px;
+    height: 56px;
+  }
+
+  .camp .sheet__worn {
+    grid-column: auto;
+    gap: calc(var(--px-ui) * 2);
+  }
+
+  .camp .sheet__worn .rpg-slot {
+    width: 44px;
+  }
+
+  .camp .sheet.sheet .sheet__stats {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: calc(var(--px-ui) * 2);
+  }
+
+  .camp .sheet__stat {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-areas: 'icon' 'value' 'label';
+    justify-items: center;
+    row-gap: 1px;
+    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 1);
+    text-align: center;
+  }
+
+  .camp .sheet__stat img {
+    width: 22px;
+    height: 22px;
+  }
+
+  .camp .sheet.sheet .sheet__stat dd {
+    font-size: 1.05rem;
+  }
+
+  .camp .sheet.sheet .sheet__stat dt {
+    max-width: 100%;
+    font-size: 0.8rem;
+  }
+
+  /* la forge : la fiche de la pièce se resserre (bonus sur deux colonnes), les dix jalons d'une pièce unique tiennent sur un rang */
+  .camp .camp-forge .rpg-sheet__affixes {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 calc(var(--px-ui) * 4);
+    font-size: 0.86rem;
+  }
+
+  .camp .camp-forge .rpg-sheet__affixes > :last-child {
+    grid-column: 1 / -1;
+  }
+
+  .camp .camp-forge .rpg-sheet__wield {
+    display: none;
+  }
+
+  .camp .camp-forge .anvil__levels.is-long {
+    grid-template-columns: repeat(10, max-content);
+    gap: calc(var(--px-ui) * 1);
+  }
+
+  .camp .camp-forge .anvil__levels.is-long .anvil__pip {
+    width: calc(var(--px-ui) * 14);
+    height: calc(var(--px-ui) * 14);
+    font-size: 0.8rem;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .camp__fire img {
     animation: none;

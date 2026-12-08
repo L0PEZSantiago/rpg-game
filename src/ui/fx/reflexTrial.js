@@ -12,26 +12,26 @@ const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
 
 /** Au bon moment : à quel point il faut être juste (ms), et quand le cercle touche la cible. */
 export const TIMING_TRIAL = Object.freeze({
-  perfectMs: 75,
-  goodMs: 180,
+  perfectMs: 60,
+  goodMs: 140,
   /** Le cercle touche la cible entre ces deux instants (au hasard : on ne l'apprend pas par cœur). */
   earliestMs: 1300,
   latestMs: 2400,
   /** Ce que le cercle met à se refermer une fois surgi, selon la phase du boss : de plus en plus vif. */
-  closeMs: Object.freeze([1000, 850, 700]),
+  closeMs: Object.freeze([800, 650, 520]),
   /** Ce que le cercle met encore à disparaître après la cible : passé ce délai, c'est raté. */
-  tailMs: 260,
+  tailMs: 200,
 })
 
 /** Pluie de météores : la chute, la marge autour de la ligne, et ce qui compte comme « trop tôt ». */
 export const ARROW_TRIAL = Object.freeze({
   /** Ce que met un météore à tomber jusqu'à la ligne : tant de fois l'écart normal entre deux, borné. */
   travelBeats: 1.9,
-  travelMinMs: 950,
+  travelMinMs: 800,
   travelMaxMs: 1300,
   /** La marge autour de la ligne : cette part du plus petit écart entre deux météores, plafonnée. */
   windowShare: 0.42,
-  windowMaxMs: 150,
+  windowMaxMs: 130,
   /** Appuyer avant la marge, jusqu'à tant de fois sa largeur avant la ligne : trop tôt, le météore touche. */
   earlyShare: 2.2,
   /** Un appui qui arrive juste après un météore passé était pour lui : il n'entame pas le suivant. */
