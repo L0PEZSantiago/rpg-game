@@ -15,7 +15,7 @@ import { GLYPHS } from '../icons/glyphs'
  *   view : { name, level, icon, className, hp, maxHp, mana, maxMana, where, state: 'explore' | 'combat' | 'camp',
  *            index, total, log: [..], combat: null | { turn, foes: [{ id, name, hp, maxHp, boss }],
  *            fighters: [{ id, name, hp, maxHp, down, me }] } }
- *   map  : null (au campement) | { id, name, cols, viewCols, rows, cells, player, enemies, allies, hazards, lightRadius, torchLit }
+ *   map  : null (au campement) | { id, name, cols, viewCols, rows, cells, player, enemies, allies, hazards, lightRadius, night, haze, sight, torchLit }
  */
 defineProps({
   view: { type: Object, required: true },
@@ -73,6 +73,9 @@ function onKey(event) {
           :allies="map.allies"
           :hazards="map.hazards"
           :light-radius="map.lightRadius"
+          :night="map.night"
+          :haze="map.haze"
+          :sight="map.sight"
           :torch-lit="map.torchLit"
           :label="`Carte de ${view.name} : ${map.name}`"
         />

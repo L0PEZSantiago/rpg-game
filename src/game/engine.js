@@ -119,8 +119,8 @@ export const HIDDEN_CACHE_SPAWN_CHANCE = 0.6
  * première carte n'en reçoit jamais).
  */
 export const FLOOR_MODIFIERS = Object.freeze({
-  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume épaisse', hard: true, text: 'La brume avale tout : on voit une case moins loin.' }),
-  night: Object.freeze({ id: 'night', name: 'Nuit', hard: true, text: 'Sans torche on ne voit qu’à un pas, et la torche s’use deux fois plus vite.' }),
+  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume épaisse', hard: true, text: 'Un voile couvre l’étage : on découvre la carte moins loin, et les monstres ne se voient qu’à deux cases.' }),
+  night: Object.freeze({ id: 'night', name: 'Nuit', hard: true, text: 'Tout est noir hors de ta lumière : sans torche, les monstres ne se voient qu’à un pas. La torche s’use deux fois plus vite.' }),
   enraged: Object.freeze({ id: 'enraged', name: 'Monstres enragés', hard: true, text: 'Les monstres sont plus forts, leur butin plus généreux.' }),
   trapped: Object.freeze({ id: 'trapped', name: 'Sol piégé', hard: true, text: 'Des pièges partout : regarde où tu marches.' }),
   cursed: Object.freeze({ id: 'cursed', name: 'Terre maudite', hard: true, text: 'Aucun soin ne prend hors combat (le campement reste sûr).' }),
@@ -143,6 +143,11 @@ export const FLOOR_RULES = Object.freeze({
   enragedDrop: 0.15,
   /** Sol piégé : grappes de chausse-trapes en plus des trois pièges vivants. */
   trappedSpikeGroups: 2,
+  /** Jusqu'où l'on distingue les monstres, en cases : la nuit, dans la brume épaisse ; sans torche, avec. */
+  nightSight: 1,
+  nightTorchSight: 3,
+  mistSight: 2,
+  mistTorchSight: 3,
 })
 
 /**
@@ -4545,6 +4550,44 @@ export function isTileDiscovered(run, pid, mapId, x, y) {
     return Math.max(Math.abs(x - px), Math.abs(y - py)) <= visRadius
   }
   return ensureMapState(run, mapId).discovered.includes(toKey(x, y))
+}
+
+/**
+ * Jusqu'où `pid` distingue les monstres sur son étage, en cases autour de lui (null : partout où la
+ * carte est connue). La nuit et la brume épaisse cachent ceux qui sont plus loin : on garde le
+ * souvenir des lieux, pas de ce qui s'y promène. Une torche allumée porte plus loin.
+ */
+export function monsterSightOf(run, pid) {
+  const me = playerOf(run, pid)
+  const mapState = run.world?.maps?.[me.mapId]
+  const torch = (me.visionBoostSteps ?? 0) > 0
+  const limits = []
+  if (floorHas(mapState, 'night')) limits.push(torch ? FLOOR_RULES.nightTorchSight : FLOOR_RULES.nightSight)
+  if (floorHas(mapState, 'thick_mist')) limits.push(torch ? FLOOR_RULES.mistTorchSight : FLOOR_RULES.mistSight)
+  return limits.length ? Math.min(...limits) : null
+}
+
+/**
+ * Vrai si `pid` voit ce monstre de sa carte : sa case est connue, et il est à portée de vue (voir
+ * monsterSightOf ; un pas seulement s'il se tient dans la brume qui avance) — ou bien il se bat
+ * contre un allié, ou se tient tout contre l'un d'eux : la torche de l'allié l'éclaire.
+ */
+export function enemyInSight(run, pid, enemy) {
+  const me = playerOf(run, pid)
+  if (!isTileDiscovered(run, pid, me.mapId, enemy.x, enemy.y)) {
+    return false
+  }
+  const mapState = run.world?.maps?.[me.mapId]
+  let sight = monsterSightOf(run, pid)
+  if (inAdvancingMist(mapState, mapOf(run, me.mapId), enemy.x)) sight = Math.min(sight ?? 1, 1)
+  if (sight == null) {
+    return true
+  }
+  const near = (player, reach) => Math.max(Math.abs(enemy.x - player.position.x), Math.abs(enemy.y - player.position.y)) <= reach
+  if (near(me, sight) || enemyInCombat(run, me.mapId, enemy.id)) {
+    return true
+  }
+  return playersOnMap(run, me.mapId).some((player) => player.id !== pid && near(player, 1))
 }
 
 export function revealAround(run, mapId, x, y, radius = 2) {

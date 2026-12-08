@@ -33,6 +33,12 @@ const props = defineProps({
   mist: { type: Object, default: null },
   /** Rayon du halo de la torche, en cases. */
   lightRadius: { type: Number, default: 2.8 },
+  /** Étage de nuit : tout est noir hors de la torche. */
+  night: { type: Boolean, default: false },
+  /** Brume épaisse : un voile gris hors de la zone claire autour du héros. */
+  haze: { type: Boolean, default: false },
+  /** Jusqu'où le héros distingue les monstres, en cases (null : partout) : c'est la zone que la brume laisse claire. */
+  sight: { type: Number, default: null },
   torchLit: { type: Boolean, default: false },
   /** Met le rendu en pause (combat, fenêtre plein écran). */
   paused: { type: Boolean, default: false },
@@ -128,6 +134,9 @@ function loop(now) {
       hazards: viewHazards.value,
       mist: viewMist.value,
       lightRadius: props.lightRadius,
+      night: props.night,
+      haze: props.haze,
+      sight: props.sight,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),
     },

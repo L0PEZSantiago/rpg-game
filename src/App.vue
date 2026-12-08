@@ -110,7 +110,7 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, floorCoopOf, floorEventOf, floorModifiersOf, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, monsterSightOf, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -2705,7 +2705,7 @@ const spectatorMap = computed(() => {
       walkSrc: MAP_PLAYER_SPRITES.walk,
     },
     enemies: state.enemies
-      .filter((enemy) => enemy.alive && isTileDiscovered(run.value, pid, map.id, enemy.x, enemy.y))
+      .filter((enemy) => enemy.alive && enemyInSight(run.value, pid, enemy))
       .map((enemy) => {
         const asset = ENEMY_TEMPLATES[enemy.templateId]?.asset ?? ''
         return { id: enemy.id, src: asset, frames: spriteFrameCountForSource(asset, 4), x: enemy.x, y: enemy.y, walking: false }
@@ -2726,7 +2726,7 @@ const spectatorMap = computed(() => {
         filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[Math.max(0, others.indexOf(id)) % ALLY_TINTS.length],
       })),
     hazards: hazardsOf(state),
-    lightRadius: run.value.metadata?.difficulty === 'hardcore' ? 1.9 : 3.1,
+    ...caveSkyOf(pid, map.id),
     torchLit: (ally.visionBoostSteps ?? 0) > 0,
   }
 })
@@ -4201,28 +4201,46 @@ const caveMist = computed(() => {
   return { from: event.from, covered: event.covered, width: activeMapState.value.width ?? activeMap.value.width }
 })
 
-/** Halo de la torche : un peu plus large que la zone révélée par le moteur ; la nuit et la brume le resserrent. */
-const caveLightRadius = computed(() => {
-  const boosted = (hero.value?.visionBoostSteps ?? 0) > 0
+/** Halo de la torche de `player` : un peu plus large que la zone révélée par le moteur ; la nuit et la brume le resserrent. */
+function torchRadiusOf(player, modifiers) {
+  const boosted = (player?.visionBoostSteps ?? 0) > 0
   if (run.value?.metadata?.difficulty === 'hardcore') return boosted ? 2.9 : 1.9
   let radius = boosted ? 4.1 : 3.1
-  if (!boosted && floorHas('night')) radius = 2.1
-  if (floorHas('thick_mist')) radius -= 1
+  if (!boosted && modifiers.includes('night')) radius = 2.1
+  if (modifiers.includes('thick_mist')) radius -= 1
   return Math.max(1.9, radius)
-})
+}
+
+/**
+ * Ce que la nuit et la brume épaisse changent au dessin de la carte que voit `pid` : `night` (tout
+ * est noir hors de la torche), `haze` (un voile gris hors de la zone claire), `sight` (jusqu'où il
+ * distingue les monstres, null sur un étage ordinaire), et le rayon de sa torche.
+ */
+function caveSkyOf(pid, mapId) {
+  const modifiers = floorModifiersOf(run.value, mapId).map((entry) => entry.id)
+  return {
+    night: modifiers.includes('night'),
+    haze: modifiers.includes('thick_mist'),
+    sight: monsterSightOf(run.value, pid),
+    lightRadius: torchRadiusOf(run.value.players[pid], modifiers),
+  }
+}
+
+const caveSky = computed(() => (run.value && hero.value ? caveSkyOf(heroId.value, hero.value.mapId) : { night: false, haze: false, sight: null, lightRadius: 3.1 }))
+const caveLightRadius = computed(() => caveSky.value.lightRadius)
 
 const mapEnemyTokens = computed(() => {
   const state = activeMapState.value
   if (!run.value || !state?.enemies) {
     return []
   }
-  const mapId = hero.value.mapId
   return state.enemies
     .filter(
       (e) =>
         e.alive &&
         mapEnemyVisuals[e.id] &&
-        isTileDiscovered(run.value, heroId.value, mapId, e.x, e.y),
+        // (la nuit et dans la brume épaisse, seulement ceux qui sont à portée de vue)
+        enemyInSight(run.value, heroId.value, e),
     )
     .map((e) => ({
       id: e.id,
@@ -4565,6 +4583,8 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   const py = viewer.position.y
   const rows = []
   const fx = interactive ? openedChestFx.value : null
+  // les monstres que ce joueur distingue : la nuit et la brume épaisse cachent ceux qui sont loin
+  const inSight = new Set(mapState.enemies.filter((entry) => entry.alive && enemyInSight(run.value, viewerId, entry)).map((entry) => entry.id))
 
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
@@ -4572,7 +4592,8 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
       // un mur de herse abattu : pour le décor c'est toujours du sol, le mur est dessiné par-dessus
       const tile = rawTile === GATE_TILE ? '.' : rawTile
       const discovered = isTileDiscovered(run.value, viewerId, map.id, x, y)
-      const enemy = discovered ? enemyAtPosition(run.value, x, y, map.id) : null
+      const enemyHere = discovered ? enemyAtPosition(run.value, x, y, map.id) : null
+      const enemy = enemyHere && inSight.has(enemyHere.id) ? enemyHere : null
       const npc = discovered ? mapState.npcs.find((entry) => entry.x === x && entry.y === y) : null
       const resource = discovered
         ? mapState.resources.find((entry) => entry.charges > 0 && entry.x === x && entry.y === y)
@@ -4614,8 +4635,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         discovered &&
         tile === '.' &&
         mapState.enemies.some((e) => {
-          if (!e.alive) return false
-          if (!isTileDiscovered(run.value, viewerId, map.id, e.x, e.y)) return false
+          if (!e.alive || !inSight.has(e.id)) return false
           const adx = Math.abs(x - e.x)
           const ady = Math.abs(y - e.y)
           return adx + ady === 1
@@ -8304,6 +8324,9 @@ onBeforeUnmount(() => {
             :hazards="caveHazards"
             :mist="caveMist"
             :light-radius="caveLightRadius"
+            :night="caveSky.night"
+            :haze="caveSky.haze"
+            :sight="caveSky.sight"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
             :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
             :speech="playerSpeechBubble"

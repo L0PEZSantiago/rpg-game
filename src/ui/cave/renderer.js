@@ -86,6 +86,9 @@ export function createCaveRenderer(canvas) {
   /** Roche brute des zones inexplorées, découpée par le brouillard. */
   const veil = document.createElement('canvas')
   const veilCtx = veil.getContext('2d')
+  // le voile de la brume épaisse : deux points par case, agrandi en fondu
+  const haze = document.createElement('canvas')
+  const hazeCtx = haze.getContext('2d')
   let veilTexture = null
 
   /** Glissement entre deux parties : l'ancienne partie figée, et la nouvelle avant assemblage. */
@@ -153,6 +156,8 @@ export function createCaveRenderer(canvas) {
     fog.height = rows
     veil.width = cols * ART
     veil.height = rows * ART
+    haze.width = cols * 2
+    haze.height = rows * 2
     fogKey = ''
   }
 
@@ -392,7 +397,8 @@ export function createCaveRenderer(canvas) {
     const unit = LIGHT_RES
     const [ar, ag, ab] = biomeFor(scene.mapId).ambient
     lightCtx.globalCompositeOperation = 'source-over'
-    lightCtx.fillStyle = `rgb(${ar}, ${ag}, ${ab})`
+    // la nuit, l'étage retombe dans le noir, à peine bleuté : seule la torche éclaire vraiment
+    lightCtx.fillStyle = scene.night ? `rgb(${Math.round(ar * 0.16)}, ${Math.round(ag * 0.2)}, ${Math.round(ab * 0.38)})` : `rgb(${ar}, ${ag}, ${ab})`
     lightCtx.fillRect(0, 0, light.width, light.height)
     lightCtx.globalCompositeOperation = 'lighter'
 
@@ -414,33 +420,34 @@ export function createCaveRenderer(canvas) {
       if (!ally.dead) glow((ally.x + 0.5) * unit, (ally.y + 0.35) * unit, scene.lightRadius * unit * 0.75 * flicker, [255, 200, 130], 0.8 * power)
     }
 
-    // lueurs des éléments interactifs : ils restent repérables de loin
+    // lueurs des éléments interactifs : ils restent repérables de loin (de moins loin la nuit)
+    const beacon = (cx, cy, radius, color, strength) => glow(cx, cy, radius, color, strength * (scene.night ? 0.45 : 1))
     const pulse = scene.reducedMotion ? 1 : 0.85 + Math.sin(now / 520) * 0.15
     const waterGlow = biomeFor(scene.mapId).water[2]
     for (const cell of scene.cells) {
       if (!cell.discovered) continue
       const cx = (cell.x + 0.5) * unit
       const cy = (cell.y + 0.5) * unit
-      if (cell.isExit) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.exit, 0.75 * pulse)
-      else if (cell.hasPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.secret, 0.75 * pulse)
-      else if (cell.hasBackPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
-      else if (cell.hasCampPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
-      else if (cell.chest || cell.chestFxFrame != null) glow(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
-      else if (cell.clue) glow(cx, cy, unit * 1.3, [255, 226, 150], 0.5 * pulse)
+      if (cell.isExit) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.exit, 0.75 * pulse)
+      else if (cell.hasPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.secret, 0.75 * pulse)
+      else if (cell.hasBackPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
+      else if (cell.hasCampPortal) beacon(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
+      else if (cell.chest || cell.chestFxFrame != null) beacon(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
+      else if (cell.clue) beacon(cx, cy, unit * 1.3, [255, 226, 150], 0.5 * pulse)
       else if (cell.npc?.role === 'runic_forge') {
         // la forge runique : la lueur bleutée des runes qui pulse, et la braise du foyer
-        glow(cx, cy, unit * 2.1, [120, 235, 228], 0.5 * pulse)
-        glow(cx, cy + unit * 0.15, unit * 0.9, [255, 170, 80], 0.5)
+        beacon(cx, cy, unit * 2.1, [120, 235, 228], 0.5 * pulse)
+        beacon(cx, cy + unit * 0.15, unit * 0.9, [255, 170, 80], 0.5)
       }
-      else if (cell.npc) glow(cx, cy, unit * 1.4, [255, 214, 160], 0.4)
-      else if (cell.lever) glow(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
-      else if (cell.resource) glow(cx, cy, unit, [200, 220, 180], 0.22)
-      if (cell.enemy) glow(cx, cy, unit * 1.05, [255, 90, 70], 0.2)
+      else if (cell.npc) beacon(cx, cy, unit * 1.4, [255, 214, 160], 0.4)
+      else if (cell.lever) beacon(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
+      else if (cell.resource) beacon(cx, cy, unit, [200, 220, 180], 0.22)
+      if (cell.enemy) beacon(cx, cy, unit * 1.05, [255, 90, 70], 0.2)
       // un jet de flammes éclaire le couloir ; juste avant, sa grille rougeoie
-      if (cell.flame === 'fire') glow(cx, cy - unit * 0.35, unit * (2.7 + (scene.reducedMotion ? 0 : Math.sin(now / 60 + cell.x) * 0.15)), [255, 160, 70], 0.95)
-      else if (cell.flame === 'warn') glow(cx, cy, unit * 1.2, [255, 110, 40], scene.reducedMotion ? 0.4 : 0.3 + 0.25 * Math.sin(now / 55))
+      if (cell.flame === 'fire') beacon(cx, cy - unit * 0.35, unit * (2.7 + (scene.reducedMotion ? 0 : Math.sin(now / 60 + cell.x) * 0.15)), [255, 160, 70], 0.95)
+      else if (cell.flame === 'warn') beacon(cx, cy, unit * 1.2, [255, 110, 40], scene.reducedMotion ? 0.4 : 0.3 + 0.25 * Math.sin(now / 55))
       // l'eau (ou la lave) renvoie un peu de lumière
-      if (cell.tile === '~') glow(cx, cy, unit * 1.3, waterGlow, 0.3)
+      if (cell.tile === '~') beacon(cx, cy, unit * 1.3, waterGlow, 0.3)
     }
 
     // brouillard : les cases inconnues restent noires, bords adoucis par l'agrandissement
@@ -547,6 +554,50 @@ export function createCaveRenderer(canvas) {
       }
     }
     ctx.globalAlpha = 1
+  }
+
+  /**
+   * La brume épaisse d'un étage : un voile gris qui dérive sur tout ce qu'on connaît, sauf autour du
+   * héros — la zone claire va jusqu'où il distingue les monstres (`scene.sight`).
+   */
+  function drawHaze(scene, now) {
+    if (!scene.haze) return
+    const px = Math.max(1, Math.round(tile / ART))
+    const drift = scene.reducedMotion ? 0 : now / 1900
+    const clear = (scene.sight ?? 2) + 0.5
+    const thickAt = (x, y) => clamp01((Math.hypot(x - hero.x, y - hero.y) - clear + 0.9) / 1.4)
+    // le voile lui-même : peint à basse définition puis agrandi, pour des bords fondus
+    hazeCtx.clearRect(0, 0, haze.width, haze.height)
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      for (let sy = 0; sy < 2; sy += 1) {
+        for (let sx = 0; sx < 2; sx += 1) {
+          const thick = thickAt(cell.x + sx * 0.5 - 0.25, cell.y + sy * 0.5 - 0.25)
+          if (thick <= 0.02) continue
+          hazeCtx.fillStyle = `rgba(150, 160, 184, ${0.48 * thick})`
+          hazeCtx.fillRect(cell.x * 2 + sx, cell.y * 2 + sy, 1, 1)
+        }
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over'
+    ctx.imageSmoothingEnabled = true
+    ctx.drawImage(haze, 0, 0, canvas.width, canvas.height)
+    ctx.imageSmoothingEnabled = false
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const thick = thickAt(cell.x, cell.y)
+      if (thick <= 0.02) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      // des volutes plus claires, qui dérivent lentement
+      for (let n = 0; n < 3; n += 1) {
+        const wave = (hash2(cell.x, cell.y, 51 + n) + drift * (0.5 + n * 0.3)) % 1
+        const bx = Math.round(x + wave * tile)
+        const by = Math.round(y + hash2(cell.x, cell.y, 71 + n) * (tile - px * 3))
+        ctx.fillStyle = `rgba(226, 232, 244, ${(0.1 + 0.16 * Math.sin(wave * Math.PI)) * thick})`
+        ctx.fillRect(bx - px * 3, by, px * 6, px * 2)
+      }
+    }
   }
 
   function drawMarkers(scene, now) {
@@ -1076,10 +1127,11 @@ export function createCaveRenderer(canvas) {
 
     // rappel non éclairé : entités et héros restent lisibles hors du halo
     ctx.globalCompositeOperation = 'source-over'
-    drawSprites(sprites, 0.42, false)
+    drawSprites(sprites, scene.night ? 0.14 : 0.42, false)
     drawGates(scene, now, 0.5)
     drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
+    drawHaze(scene, now)
     drawMist(scene, now)
     drawMarkers(scene, now)
     drawAllyNames(scene)

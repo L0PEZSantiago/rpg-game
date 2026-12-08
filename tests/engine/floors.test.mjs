@@ -172,6 +172,105 @@ test('brume épaisse et nuit : on voit moins loin ; la nuit, la torche s’use d
   assert.equal(me.visionBoostSteps, 0)
 })
 
+test('nuit et brume épaisse : les monstres éloignés ne se voient plus ; une torche porte plus loin', () => {
+  const { engine } = game
+  const rules = engine.FLOOR_RULES
+  assert.deepEqual([rules.nightSight, rules.nightTorchSight, rules.mistSight, rules.mistTorchSight], [1, 3, 2, 3])
+  /** Ana au milieu d'un étage entièrement connu ; `seen(dx, dy)` : voit-elle un monstre posé là, par rapport à elle ? */
+  const setup = (modifiers, torch = 0, players = 1) => {
+    const { run, mapId, state, me } = floorWith(2, modifiers)
+    if (players > 1) engine.addPlayer(run, { name: 'Bo', classId: 'mage', join: 'p1' })
+    state.modifiers = [...modifiers]
+    state.event = null
+    me.visionBoostSteps = torch
+    const map = engine.mapOf(run, mapId)
+    state.discovered = []
+    for (let y = 0; y < map.height; y += 1) for (let x = 0; x < map.width; x += 1) state.discovered.push(`${x},${y}`)
+    me.position = { x: 6, y: 5 }
+    const enemy = state.enemies.find((entry) => !entry.isBoss)
+    const seen = (dx, dy) => {
+      enemy.x = me.position.x + dx
+      enemy.y = me.position.y + dy
+      return engine.enemyInSight(run, 'p1', enemy)
+    }
+    return { run, mapId, state, me, enemy, seen }
+  }
+
+  // un étage ordinaire : on voit tout ce qui se tient sur une case connue, et rien ailleurs
+  const plain = setup([])
+  assert.equal(engine.monsterSightOf(plain.run, 'p1'), null)
+  assert.ok(plain.seen(1, 0) && plain.seen(5, 4) && plain.seen(-5, -4), 'partout où la carte est connue')
+  plain.state.discovered = plain.state.discovered.filter((cell) => cell !== '9,5')
+  assert.equal(plain.seen(3, 0), false, 'pas sur une case inconnue')
+  assert.equal(plain.seen(2, 0), true)
+
+  // la nuit : à un pas (diagonales comprises) ; à trois avec une torche
+  const night = setup(['night'])
+  assert.equal(engine.monsterSightOf(night.run, 'p1'), 1)
+  assert.deepEqual([night.seen(1, 0), night.seen(0, -1), night.seen(1, 1), night.seen(-1, 1)], [true, true, true, true], 'à un pas')
+  assert.deepEqual([night.seen(2, 0), night.seen(0, 2), night.seen(2, 2), night.seen(-3, 1)], [false, false, false, false], 'pas plus loin')
+  const torch = setup(['night'], 6)
+  assert.equal(engine.monsterSightOf(torch.run, 'p1'), 3)
+  assert.deepEqual([torch.seen(3, 0), torch.seen(3, 3), torch.seen(-2, 3), torch.seen(4, 0), torch.seen(0, -4)], [true, true, true, false, false], 'la torche porte à trois cases')
+  // une case inconnue reste inconnue, même à portée
+  night.state.discovered = night.state.discovered.filter((cell) => cell !== '7,5')
+  assert.equal(night.seen(1, 0), false)
+
+  // la brume épaisse : à deux cases ; à trois avec une torche
+  const mist = setup(['thick_mist'])
+  assert.equal(engine.monsterSightOf(mist.run, 'p1'), 2)
+  assert.deepEqual([mist.seen(2, 0), mist.seen(2, 2), mist.seen(-1, 2), mist.seen(3, 0), mist.seen(0, 3)], [true, true, true, false, false])
+  assert.equal(engine.monsterSightOf(setup(['thick_mist'], 4).run, 'p1'), 3)
+  // les deux ensemble : la plus courte des deux vues
+  assert.equal(engine.monsterSightOf(setup(['night', 'thick_mist']).run, 'p1'), 1)
+  assert.equal(engine.monsterSightOf(setup(['thick_mist', 'night'], 4).run, 'p1'), 3)
+  // un autre modificateur ne change rien à la vue
+  assert.equal(engine.monsterSightOf(setup(['enraged', 'cursed', 'trapped']).run, 'p1'), null)
+
+  // à plusieurs : la torche d'un allié éclaire le monstre qui se tient tout contre lui, et un combat se voit de loin
+  const duo = setup(['night'], 0, 2)
+  const bo = duo.run.players.p2
+  bo.position = { x: 12, y: 5 }
+  assert.equal(duo.seen(5, 0), true, 'tout contre Bo (11,5)')
+  assert.equal(duo.seen(5, 1), true, 'en diagonale de Bo')
+  assert.equal(duo.seen(4, 0), false, 'à deux cases de Bo, à quatre d’Ana')
+  bo.dead = true
+  assert.equal(duo.seen(5, 0), false, 'un allié à terre n’éclaire rien')
+  bo.dead = false
+  duo.enemy.x = 11
+  duo.enemy.y = 5
+  engine.startCombat(duo.run, 'p2', duo.enemy)
+  assert.ok(engine.combatOf(duo.run, 'p2'))
+  bo.position = { x: 14, y: 9 }
+  assert.equal(engine.enemyInSight(duo.run, 'p1', duo.enemy), true, 'un monstre aux prises avec un allié se voit')
+
+  // dans la brume qui avance (l'événement), un monstre ne se voit qu'à un pas — même sur un étage ordinaire
+  const creeping = setup([])
+  creeping.state.event = { kind: 'mist', status: 'active', steps: 0, covered: 4, from: 'left' }
+  assert.equal(creeping.seen(-3, 0), false, 'dans la brume (colonne 3), à trois cases')
+  assert.equal(creeping.seen(2, 0), true, 'hors de la brume')
+  creeping.me.position = { x: 4, y: 5 }
+  assert.equal(creeping.seen(-1, 0), true, 'dans la brume, à un pas')
+  assert.equal(creeping.seen(-2, 0), false)
+  creeping.state.event.status = 'done'
+  assert.equal(creeping.seen(-2, 0), true, 'la brume dissipée, on revoit')
+})
+
+test('les annonces d’étage et d’événement tiennent en une ligne du journal', () => {
+  const { engine } = game
+  for (const modifier of Object.values(engine.FLOOR_MODIFIERS)) {
+    const line = `Étage — ${modifier.name} : ${modifier.text}`
+    assert.ok(line.length <= 170, `${modifier.id} : ${line.length} caractères`)
+  }
+  for (const event of Object.values(engine.FLOOR_EVENTS)) {
+    const line = `Événement — ${event.name} : ${event.text}`
+    assert.ok(line.length <= 170, `${event.id} : ${line.length} caractères`)
+  }
+  // la nuit et la brume disent ce qu'elles cachent
+  assert.match(engine.FLOOR_MODIFIERS.night.text, /monstres ne se voient qu’à un pas/)
+  assert.match(engine.FLOOR_MODIFIERS.thick_mist.text, /monstres ne se voient qu’à deux cases/)
+})
+
 test('monstres enragés : plus forts (pas les boss), et leur butin vaut plus', () => {
   const { engine } = game
   const stats = (modifiers, boss) => {
