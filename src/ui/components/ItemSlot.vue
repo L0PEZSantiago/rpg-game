@@ -39,6 +39,7 @@ const icon = computed(() => (props.item ? props.item.icon : props.placeholder))
       'is-empty': !item,
       'is-selected': selected,
       'is-perfect': item?.perfect,
+      'is-unique': item?.rarity === 'unique',
       'is-unusable': item?.unusable,
       'is-sold': sold,
       'is-dim': dim,
@@ -50,6 +51,7 @@ const icon = computed(() => (props.item ? props.item.icon : props.placeholder))
     :aria-label="isButton ? label || (item ? `${item.name}${item.unusable ? ' (non maniable)' : ''}${item.upgrade ? ' (mieux que ton équipement)' : ''}` : 'Case vide') : undefined"
     :aria-pressed="isButton && item ? selected : undefined"
   >
+    <i v-if="item?.rarity === 'unique'" class="rpg-lava" aria-hidden="true"></i>
     <img v-if="icon" class="rpg-slot__icon" :src="trimmedIcon(icon)" :data-rarity="item?.rarity" alt="" />
     <span v-if="item && item.quantity != null" class="rpg-slot__qty">{{ item.quantity }}</span>
     <img v-if="item?.qualityIcon" class="rpg-slot__quality" :src="item.qualityIcon" alt="" />
@@ -146,6 +148,106 @@ button.rpg-slot.rpg-slot:disabled {
 
 .rpg-slot__icon[data-rarity='unique'] {
   filter: drop-shadow(0 0 3px rgba(255, 110, 20, 0.95)) drop-shadow(0 0 7px rgba(255, 60, 0, 0.6));
+}
+
+/*
+ * Rareté Unique : la case brûle. La lave monte du bas en respirant, deux nappes de braises s'en
+ * échappent, le liseré rougeoie. (`.rpg-lava` sert aussi aux cases d'équipement du panneau de jeu.)
+ */
+.rpg-lava {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  /* (elle s'éteint avant les bords de la case : pas d'arête) */
+  background: radial-gradient(62% 66% at 50% 108%, rgba(255, 228, 124, 0.95), rgba(255, 112, 16, 0.62) 46%, rgba(255, 60, 0, 0) 78%);
+  -webkit-mask-image: linear-gradient(to top, #000 38%, transparent 97%);
+  mask-image: linear-gradient(to top, #000 38%, transparent 97%);
+  pointer-events: none;
+  animation: rpg-lava-breathe 1.7s ease-in-out infinite;
+}
+
+/* les braises : un motif deux fois plus haut que la case, qui remonte d'une case puis recommence */
+.rpg-lava::before,
+.rpg-lava::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 -100%;
+}
+
+.rpg-lava::before {
+  background-image:
+    radial-gradient(circle at 28% 22%, #ffe9a8 0 1.3px, transparent 1.9px),
+    radial-gradient(circle at 76% 64%, #ffb04a 0 1.1px, transparent 1.7px);
+  background-size: 50% 50%;
+  animation: rpg-lava-embers 2.3s linear infinite;
+}
+
+.rpg-lava::after {
+  background-image:
+    radial-gradient(circle at 56% 38%, #fff3c8 0 1px, transparent 1.6px),
+    radial-gradient(circle at 14% 84%, #ff7a1a 0 1.5px, transparent 2.1px);
+  background-size: 100% 50%;
+  animation: rpg-lava-embers 3.7s linear infinite;
+}
+
+.rpg-slot.is-unique::before {
+  animation: rpg-lava-rim 1.7s ease-in-out infinite;
+}
+
+/* le halo de l'icône flambe avec la lave (pas sur une case éteinte : son filtre gris doit rester) */
+.rpg-slot.is-unique:not(.is-dim, .is-unusable, .is-sold) .rpg-slot__icon {
+  animation: rpg-lava-halo 1.7s ease-in-out infinite;
+}
+
+@keyframes rpg-lava-breathe {
+  0%,
+  100% {
+    opacity: 0.5;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes rpg-lava-halo {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 1px rgba(255, 120, 20, 0.3)) drop-shadow(0 0 3px rgba(255, 60, 0, 0.15)) brightness(1);
+  }
+
+  45% {
+    filter: drop-shadow(0 0 4px rgba(255, 232, 130, 1)) drop-shadow(0 0 10px rgba(255, 90, 0, 1)) brightness(1.2);
+  }
+
+  70% {
+    filter: drop-shadow(0 0 3px rgba(255, 170, 50, 0.9)) drop-shadow(0 0 7px rgba(255, 60, 0, 0.7)) brightness(1.06);
+  }
+}
+
+@keyframes rpg-lava-embers {
+  to {
+    transform: translateY(-50%);
+  }
+}
+
+@keyframes rpg-lava-rim {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 var(--px-ui) var(--rarity, #ff6a12), 0 0 calc(var(--px-ui) * 1) rgba(255, 80, 0, 0.25);
+  }
+
+  50% {
+    box-shadow: inset 0 0 0 var(--px-ui) #ffc46a, 0 0 calc(var(--px-ui) * 4) rgba(255, 96, 0, 0.9);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rpg-lava::before,
+  .rpg-lava::after {
+    animation: none;
+  }
 }
 
 .rpg-slot.is-empty .rpg-slot__icon {

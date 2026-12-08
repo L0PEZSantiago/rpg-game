@@ -506,6 +506,16 @@
   image-rendering: pixelated;
 }
 
+/* pièce unique : la case brûle (voir .rpg-lava dans ItemSlot.vue) */
+.gs .gs-slot.is-unique {
+  animation: rpg-lava-rim 1.7s ease-in-out infinite;
+}
+
+.gs .gs-slot.is-unique img {
+  position: relative;
+  z-index: 1;
+}
+
 .gs .gs-slot.is-empty {
   cursor: default;
 }

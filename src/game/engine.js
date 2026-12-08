@@ -326,8 +326,9 @@ export const ADAPTIVE_BOSS = Object.freeze({
  * bouton à presser au bon moment ('timing'), ou une suite de flèches à suivre, une par météore
  * ('arrows') — et sa réponse décide de ce qu'il encaisse. Qui ne répond pas à temps prend tout.
  *
- *   combat.qte = { seq, kind, skillId, name, foe, turn, for: [pid…], answers: { pid: réponse }, done?,
- *                  arrows?: ['left' | 'right' | 'up' | 'down'…], beat?: ms entre deux flèches }
+ *   combat.qte = { seq, kind, skillId, name, foe, turn, phase, for: [pid…], answers: { pid: réponse }, done?,
+ *                  arrows?: ['left' | 'right' | 'up' | 'down'…], times?: l'instant (ms) où chaque météore arrive,
+ *                  beat?: l'écart normal entre deux météores (ms) }
  *   réponse : 'perfect' | 'good' | 'miss' (timing) ; le nombre de météores esquivés (arrows)
  */
 export const QTE_ARROWS = Object.freeze(['left', 'right', 'up', 'down'])
@@ -336,9 +337,14 @@ export const QTE_RULES = Object.freeze({
   timing: Object.freeze({ perfect: 0.2, good: 0.6, miss: 1 }),
   /** Ce que dure l'épreuve du bon moment à l'écran, en millisecondes. */
   timingMs: 3200,
-  /** Pluie de météores : le temps avant la première flèche, puis l'écart entre deux flèches selon la phase du boss. */
-  arrowLeadMs: 1500,
-  arrowBeatMs: Object.freeze([900, 820, 660]),
+  /** Pluie de météores : le temps avant le premier météore, puis l'écart entre deux selon la phase du boss. */
+  arrowLeadMs: 1800,
+  arrowBeatMs: Object.freeze([760, 640, 540]),
+  /** Certains météores tombent coup sur coup : ce qu'un écart serré garde de l'écart normal, et la part de ces écarts selon la phase. */
+  arrowQuick: 0.55,
+  arrowQuickShare: Object.freeze([0.15, 0.3, 0.4]),
+  /** Ce que l'épreuve dure encore après le dernier météore (sa marge, le compte à l'écran). */
+  arrowTailMs: 900,
   /** Ce que le moteur attend de plus que l'épreuve avant de trancher sans réponse (réseau, annonce à l'écran). */
   grace: 2600,
 })
@@ -8768,8 +8774,9 @@ export function startCombat(run, pid, enemy) {
     bonusTurnUsed: false,
     // un boss aux points de vie relevés perd patience d'autant plus tard
     enrageDelay: fightsAsBoss(enemy) ? tuning.hp : 1,
-    // un boss à paliers reprend à la phase où on l'a laissé
+    // un boss à paliers reprend à la phase où on l'a laissé (`step` : à ce pas de sa rotation — outils de test)
     patternPhase: enemy.phase ?? 0,
+    ...(enemy.step ? { patternStep: enemy.step } : {}),
     // un monstre furtif frappe le premier, sauf si une torche le trahit
     actor: enemy.asleep ? 'player' : ambush ? 'enemy' : playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
@@ -9093,8 +9100,38 @@ function patternEnemyAction(run, pid, template) {
 
 /** Ce que dure une épreuve à l'écran, en millisecondes. */
 export function qteDuration(qte) {
-  if (qte?.kind === 'arrows') return QTE_RULES.arrowLeadMs + (qte.arrows?.length ?? 0) * (qte.beat ?? QTE_RULES.arrowBeatMs[0]) + 500
-  return QTE_RULES.timingMs
+  if (qte?.kind !== 'arrows') return QTE_RULES.timingMs
+  const last = qte.times?.at(-1) ?? QTE_RULES.arrowLeadMs + Math.max(0, (qte.arrows?.length ?? 0) - 1) * (qte.beat ?? QTE_RULES.arrowBeatMs[0])
+  return last + QTE_RULES.arrowTailMs
+}
+
+/**
+ * Une pluie de `count` météores à la phase `phase` du boss : la flèche de chacun, et l'instant où il
+ * arrive. Jamais trois fois la même flèche de suite. Le rythme n'est pas régulier : certains écarts
+ * sont serrés (deux météores coup sur coup) — jamais le premier, jamais deux de suite.
+ */
+export function meteorRain(count, phase = 0) {
+  const tier = clamp(phase, 0, QTE_RULES.arrowBeatMs.length - 1)
+  const beat = QTE_RULES.arrowBeatMs[tier]
+  const arrows = []
+  for (let n = 0; n < count; n += 1) {
+    const repeated = n >= 2 && arrows[n - 1] === arrows[n - 2]
+    arrows.push(randomChoice(repeated ? QTE_ARROWS.filter((dir) => dir !== arrows[n - 1]) : QTE_ARROWS))
+  }
+  const gaps = Math.max(0, count - 1)
+  const quick = new Set()
+  const open = shuffled(Array.from({ length: Math.max(0, gaps - 1) }, (_, n) => n + 1))
+  for (const gap of open) {
+    if (quick.size >= Math.round(gaps * QTE_RULES.arrowQuickShare[tier])) break
+    if (!quick.has(gap - 1) && !quick.has(gap + 1)) quick.add(gap)
+  }
+  const times = []
+  let at = QTE_RULES.arrowLeadMs
+  for (let n = 0; n < count; n += 1) {
+    if (n > 0) at += Math.round(beat * (quick.has(n - 1) ? QTE_RULES.arrowQuick : 1))
+    times.push(at)
+  }
+  return { arrows, times, beat }
 }
 
 /**
@@ -9113,12 +9150,11 @@ export function openQte(run, pid) {
   const players = (isGroupCombat(combat) ? standingMembers(combat) : combat.participants).filter((id) => run.players[id] && !run.players[id].away && !run.players[id].dead)
   if (!players.length) return null
   const skill = skillOf(foe)
-  const qte = { seq: (combat.qte?.seq ?? 0) + 1, kind: skill.qte.kind, skillId: skill.id, name: skill.name, foe: foe.enemyRefId, turn: combat.turn, for: players, answers: {} }
+  const phase = foe.patternPhase ?? 0
+  const qte = { seq: (combat.qte?.seq ?? 0) + 1, kind: skill.qte.kind, skillId: skill.id, name: skill.name, foe: foe.enemyRefId, turn: combat.turn, phase, for: players, answers: {} }
   if (qte.kind === 'arrows') {
-    const phase = foe.patternPhase ?? 0
     const count = (skill.qte.count ?? 4) + (phase >= 2 ? (skill.qte.more ?? 0) : 0)
-    qte.arrows = Array.from({ length: count }, () => randomChoice(QTE_ARROWS))
-    qte.beat = QTE_RULES.arrowBeatMs[Math.min(phase, QTE_RULES.arrowBeatMs.length - 1)]
+    Object.assign(qte, meteorRain(count, phase))
   }
   combat.qte = qte
   return qte

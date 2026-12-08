@@ -246,7 +246,7 @@ test('les attaques à réflexes de Cerbère : une par phase au bon moment, la pl
     assert.deepEqual(skill(id).qte, { kind: 'timing' }, id)
     assert.ok(skill(id).telegraph?.text, `${id} s’annonce un tour avant`)
   }
-  assert.deepEqual(skill('cerberus_meteors').qte, { kind: 'arrows', count: 5, more: 2 })
+  assert.deepEqual(skill('cerberus_meteors').qte, { kind: 'arrows', count: 8, more: 4 })
   assert.equal(skill('cerberus_meteors').name, 'Pluie de météores')
   assert.ok(skill('cerberus_meteors').telegraph?.text)
   const rotations = cerberus.pattern.phases.map((phase) => phase.rotation)
@@ -339,22 +339,25 @@ test('au bon moment : le combat attend la réponse, et elle décide de ce qu’o
 
 test('pluie de météores : une flèche par météore, un coup par flèche manquée — et elle tombe sur tout le groupe', () => {
   const { engine } = game
-  // seul, deuxième phase : cinq météores
+  const rules = engine.QTE_RULES
+  // seul, deuxième phase : huit météores
   const none = hitWith('cerberus_meteors', { p1: 0 }, { phase: 1 })
   assert.equal(none.qte.kind, 'arrows')
-  assert.equal(none.qte.arrows.length, 5)
+  assert.equal(none.qte.arrows.length, 8)
+  assert.equal(none.qte.phase, 1)
   for (const arrow of none.qte.arrows) assert.ok(engine.QTE_ARROWS.includes(arrow), arrow)
-  assert.equal(none.qte.beat, engine.QTE_RULES.arrowBeatMs[1])
-  assert.equal(engine.qteDuration(none.qte), engine.QTE_RULES.arrowLeadMs + 5 * none.qte.beat + 500)
-  const three = hitWith('cerberus_meteors', { p1: 3 }, { phase: 1 })
-  const all = hitWith('cerberus_meteors', { p1: 5 }, { phase: 1 })
+  assert.equal(none.qte.beat, rules.arrowBeatMs[1])
+  assert.equal(none.qte.times.length, 8)
+  assert.equal(engine.qteDuration(none.qte), none.qte.times.at(-1) + rules.arrowTailMs)
+  const three = hitWith('cerberus_meteors', { p1: 5 }, { phase: 1 })
+  const all = hitWith('cerberus_meteors', { p1: 8 }, { phase: 1 })
   const silent = hitWith('cerberus_meteors', {}, { phase: 1 })
-  assert.ok(none.lost.p1 > 30, `cinq météores : ${none.lost.p1}`)
+  assert.ok(none.lost.p1 > 30, `huit météores : ${none.lost.p1}`)
   assert.equal(silent.lost.p1, none.lost.p1, 'ne pas répondre, c’est tout prendre')
-  assert.ok(Math.abs(three.lost.p1 / none.lost.p1 - 2 / 5) < 0.08, `deux météores sur cinq : ${three.lost.p1} contre ${none.lost.p1}`)
+  assert.ok(Math.abs(three.lost.p1 / none.lost.p1 - 3 / 8) < 0.08, `trois météores sur huit : ${three.lost.p1} contre ${none.lost.p1}`)
   assert.equal(all.lost.p1, 0, 'tous esquivés : rien')
-  assert.match(all.run.players.p1.eventLog.join(' '), /tu esquives les 5 météores/)
-  assert.match(three.run.players.p1.eventLog.join(' '), /2 météores sur 5 te touchent/)
+  assert.match(all.run.players.p1.eventLog.join(' '), /tu esquives les 8 météores/)
+  assert.match(three.run.players.p1.eventLog.join(' '), /3 météores sur 8 te touchent/)
   // même esquivée, l'attaque est dépensée : il ne la relance pas dans la foulée
   assert.equal(all.battle.enemyCharge, null)
   assert.ok((all.battle.enemyCooldowns.cerberus_meteors ?? 0) > 0, 'elle a son délai')
@@ -364,20 +367,60 @@ test('pluie de météores : une flèche par météore, un coup par flèche manqu
   engage(run, run.world.maps[run.players.p1.mapId].enemies[0])
   charged(run, 'cerberus_meteors', { phase: 1 })
   const qte = engine.openQte(run, 'p1')
-  assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 99), { ok: true, answer: 5 })
+  assert.deepEqual(engine.answerQte(run, 'p1', qte.seq, 99), { ok: true, answer: 8 })
 
-  // dernière phase : sept météores, plus rapprochés
+  // dernière phase : douze météores, plus rapprochés
   const last = hitWith('cerberus_meteors', { p1: 0 }, { phase: 2 })
-  assert.equal(last.qte.arrows.length, 7)
+  assert.equal(last.qte.arrows.length, 12)
   assert.ok(last.qte.beat < none.qte.beat, 'plus vite')
+  // tout rater coûte à peu près autant qu'avant par pluie, mais chaque météore pèse moins : il y en a plus à suivre
+  const meteors = game.data.ENEMY_TEMPLATES.boss_cerberus.skills.find((skill) => skill.id === 'cerberus_meteors')
+  assert.ok(meteors.power * 8 > 2.5 && meteors.power * 8 < 3, `la pluie entière, deuxième phase : ${meteors.power * 8}`)
+  assert.ok(meteors.power * 12 > 3.8 && meteors.power * 12 < 4.4, `la pluie entière, dernière phase : ${meteors.power * 12}`)
 
   // à deux : chacun ses flèches, chacun ses météores
-  const duo = hitWith('cerberus_meteors', { p1: 5, p2: 1 }, { phase: 1, players: 2 })
+  const duo = hitWith('cerberus_meteors', { p1: 8, p2: 1 }, { phase: 1, players: 2 })
   assert.deepEqual([...duo.qte.for].sort(), ['p1', 'p2'])
   assert.equal(duo.lost.p1, 0, 'Ana a tout esquivé')
-  assert.ok(duo.lost.p2 > 0, 'Bo en a pris quatre')
+  assert.ok(duo.lost.p2 > 0, 'Bo en a pris sept')
   assert.ok(run.players.p1, 'la campagne tient')
   assert.deepEqual(campaignProblems(engine, duo.run), [])
+})
+
+test('le rythme de la pluie : irrégulier, des météores coup sur coup — jamais le premier écart, jamais deux de suite', () => {
+  const { engine } = game
+  const rules = engine.QTE_RULES
+  assert.deepEqual([...rules.arrowBeatMs], [...rules.arrowBeatMs].sort((a, b) => b - a), 'de plus en plus vite')
+  assert.ok(rules.arrowBeatMs[1] <= 660 && rules.arrowBeatMs[2] <= 560, 'plus vite qu’avant')
+  assert.ok(rules.arrowQuick > 0.4 && rules.arrowQuick < 0.7)
+  assert.deepEqual([8, 8, 12].map((count, tier) => Math.round((count - 1) * rules.arrowQuickShare[tier])), [1, 2, 4], 'de plus en plus de météores coup sur coup')
+  for (const [phase, count] of [[0, 8], [1, 8], [2, 12], [9, 12]]) {
+    const tier = Math.min(phase, rules.arrowBeatMs.length - 1)
+    const beat = rules.arrowBeatMs[tier]
+    const tight = Math.round(beat * rules.arrowQuick)
+    const wanted = Math.round((count - 1) * rules.arrowQuickShare[tier])
+    const seen = new Set()
+    for (let n = 0; n < 60; n += 1) {
+      const rain = engine.meteorRain(count, phase)
+      assert.deepEqual([rain.arrows.length, rain.times.length, rain.beat], [count, count, beat])
+      assert.equal(rain.times[0], rules.arrowLeadMs, 'le premier météore arrive après le temps de se préparer')
+      const gaps = rain.times.slice(1).map((time, index) => time - rain.times[index])
+      for (const gap of gaps) assert.ok(gap === beat || gap === tight, `un écart normal ou serré : ${gap}`)
+      assert.equal(gaps[0], beat, 'le premier écart donne le tempo')
+      assert.ok(!gaps.some((gap, index) => gap === tight && gaps[index + 1] === tight), 'jamais deux écarts serrés de suite')
+      const quick = gaps.filter((gap) => gap === tight).length
+      assert.equal(quick, wanted, `${quick} écarts serrés pour ${wanted} voulus (phase ${phase + 1})`)
+      assert.ok(!rain.arrows.some((dir, index) => index >= 2 && dir === rain.arrows[index - 1] && dir === rain.arrows[index - 2]), 'jamais trois fois la même flèche de suite')
+      for (const dir of rain.arrows) assert.ok(engine.QTE_ARROWS.includes(dir))
+      seen.add(gaps.join(','))
+      assert.equal(engine.qteDuration({ kind: 'arrows', ...rain }), rain.times.at(-1) + rules.arrowTailMs)
+    }
+    if (wanted > 0) assert.ok(seen.size > 3, `le rythme change d’une pluie à l’autre (${seen.size} rythmes en 60 pluies)`)
+  }
+  // une épreuve d'une partie enregistrée avant (sans `times`) garde une durée : rythme régulier
+  assert.equal(engine.qteDuration({ kind: 'arrows', arrows: ['up', 'up', 'left'], beat: 800 }), rules.arrowLeadMs + 2 * 800 + rules.arrowTailMs)
+  assert.equal(engine.meteorRain(0, 1).times.length, 0)
+  assert.deepEqual(engine.meteorRain(1, 1).times, [rules.arrowLeadMs])
 })
 
 test('à plusieurs : le combat attend la réponse de chacun de ceux qui tiennent debout, pas des autres', () => {
@@ -393,7 +436,7 @@ test('à plusieurs : le combat attend la réponse de chacun de ceux qui tiennent
     const qte = battle.qte
     assert.deepEqual([...qte.for].sort(), ['p1', 'p2'])
     const hp = [me.hp, bo.hp]
-    assert.equal(engine.answerQte(run, 'p1', qte.seq, 5).ok, true)
+    assert.equal(engine.answerQte(run, 'p1', qte.seq, qte.arrows.length).ok, true)
     for (let n = 0; n < 6; n += 1) engine.tickWorld(run, 250)
     assert.deepEqual([me.hp, bo.hp, qte.done ?? false], [...hp, false], 'Bo n’a pas répondu : on attend')
     assert.equal(engine.answerQte(run, 'p2', qte.seq, 2).ok, true)
@@ -515,6 +558,16 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   assert.ok(late.hitAt > early.hitAt + 500, `de ${early.hitAt} à ${late.hitAt} ms`)
   assert.ok(late.endAt <= duration, `la fin (${late.endAt} ms) tient dans l’épreuve (${duration} ms)`)
   assert.equal(late.endAt, late.hitAt + trial.TIMING_TRIAL.tailMs)
+  // le cercle ne surgit qu'un instant avant : d'abord la cible charge — et il se referme plus vite de phase en phase
+  assert.deepEqual([...trial.TIMING_TRIAL.closeMs], [...trial.TIMING_TRIAL.closeMs].sort((a, b) => b - a))
+  for (const [phase, close] of trial.TIMING_TRIAL.closeMs.entries()) {
+    const plan = trial.timingPlan(duration, () => 0, phase)
+    assert.deepEqual([plan.close, plan.showAt], [close, plan.hitAt - close], `phase ${phase + 1}`)
+    assert.ok(plan.showAt >= 250, `la cible charge d’abord (${plan.showAt} ms)`)
+    assert.ok(close >= 600, 'le temps de le voir venir')
+  }
+  assert.equal(trial.timingPlan(duration, () => 0, 9).close, trial.TIMING_TRIAL.closeMs.at(-1))
+  assert.equal(trial.timingPlan(duration, () => 0).close, trial.TIMING_TRIAL.closeMs[0])
   const at = 2000
   assert.equal(trial.judgeTiming(at, at), 'perfect')
   assert.equal(trial.judgeTiming(at - trial.TIMING_TRIAL.perfectMs, at), 'perfect')
@@ -523,35 +576,68 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   assert.equal(trial.judgeTiming(at + trial.TIMING_TRIAL.goodMs + 1, at), 'miss')
   assert.equal(trial.judgeTiming(200, at), 'miss', 'appuyer d’emblée ne sert à rien')
   assert.ok(trial.TIMING_TRIAL.perfectMs < trial.TIMING_TRIAL.goodMs && trial.TIMING_TRIAL.goodMs <= trial.TIMING_TRIAL.tailMs)
+  assert.ok(trial.TIMING_TRIAL.perfectMs <= 80 && trial.TIMING_TRIAL.goodMs <= 200, 'des marges serrées')
 
-  // pluie de météores : chaque flèche passe le repère à son instant, dans la durée que le moteur accorde
-  for (const [phase, count] of [[1, 5], [2, 7]]) {
-    const beat = engine.QTE_RULES.arrowBeatMs[phase]
-    const arrows = Array.from({ length: count }, (_, index) => engine.QTE_ARROWS[index % 4])
-    const plan = trial.arrowPlan({ arrows, beat, lead: engine.QTE_RULES.arrowLeadMs })
-    assert.deepEqual(plan.arrows.map((arrow) => arrow.at), arrows.map((_, index) => engine.QTE_RULES.arrowLeadMs + index * beat))
-    assert.deepEqual(plan.arrows.map((arrow) => arrow.dir), arrows)
-    assert.ok(plan.window * 2 < beat, `deux marges ne se chevauchent pas (${plan.window} ms pour ${beat} ms)`)
-    assert.ok(plan.window >= 200, 'une marge jouable')
-    assert.ok(plan.total <= engine.qteDuration({ kind: 'arrows', arrows, beat }), `la pluie (${plan.total} ms) tient dans l’épreuve`)
-    assert.ok(plan.arrows[0].at >= plan.travel, 'la première flèche traverse toute la piste')
+  // pluie de météores : chaque météore est sur la ligne à son instant, dans la durée que le moteur accorde
+  assert.deepEqual([...trial.ARROW_LANES].sort(), [...engine.QTE_ARROWS].sort(), 'un couloir par flèche')
+  for (const [phase, count] of [[1, 8], [2, 12]]) {
+    for (let n = 0; n < 20; n += 1) {
+      const rain = engine.meteorRain(count, phase)
+      const plan = trial.arrowPlan({ ...rain, lead: engine.QTE_RULES.arrowLeadMs })
+      assert.deepEqual(plan.arrows.map((arrow) => arrow.at), rain.times)
+      assert.deepEqual(plan.arrows.map((arrow) => arrow.dir), rain.arrows)
+      const tightest = Math.min(...rain.times.slice(1).map((time, index) => time - rain.times[index]))
+      assert.ok(plan.window * 2 < tightest, `deux marges ne se chevauchent pas (${plan.window} ms pour ${tightest} ms)`)
+      assert.ok(plan.window >= 110 && plan.window <= trial.ARROW_TRIAL.windowMaxMs, `une marge serrée mais jouable : ${plan.window} ms`)
+      assert.ok(plan.early > plan.window && plan.early < tightest, `la zone du trop tôt (${plan.early} ms) ne mord pas sur le météore d’avant`)
+      assert.ok(plan.total <= engine.qteDuration({ kind: 'arrows', ...rain }), `la pluie (${plan.total} ms) tient dans l’épreuve`)
+      assert.ok(plan.arrows[0].at >= plan.travel, 'le premier météore tombe de tout en haut')
+      assert.ok(plan.travel >= trial.ARROW_TRIAL.travelMinMs && plan.travel <= trial.ARROW_TRIAL.travelMaxMs)
+    }
   }
-  const plan = trial.arrowPlan({ arrows: ['left', 'up', 'left'], beat: 800, lead: 1500 })
+  assert.ok(trial.arrowPlan({ ...engine.meteorRain(12, 2) }).travel < trial.arrowPlan({ ...engine.meteorRain(8, 1) }).travel, 'ils tombent plus vite en dernière phase')
+  // (une épreuve sans `times`, d'une partie enregistrée avant : rythme régulier)
+  assert.deepEqual(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).arrows.map((arrow) => arrow.at), [1500, 2300])
+  assert.equal(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).window, trial.ARROW_TRIAL.windowMaxMs, 'même lente, une pluie garde une marge serrée')
+
+  const plan = trial.arrowPlan({ arrows: ['left', 'up', 'left', 'down'], times: [1800, 2440, 2792, 3432] })
+  assert.deepEqual([plan.window, plan.early], [148, 326])
   const played = []
-  assert.equal(trial.judgeArrow(plan, played, 'left', 600), null, 'trop tôt : l’appui ne compte pas, la flèche reste à jouer')
-  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1500 - plan.window), { index: 0, ok: true })
-  assert.deepEqual(trial.judgeArrow(plan, played, 'right', 1500), { index: 0, ok: false }, 'mauvaise direction')
+  assert.equal(trial.judgeArrow(plan, played, 'left', 600), null, 'rien d’assez proche : l’appui ne compte pas')
+  assert.equal(trial.judgeArrow(plan, played, 'left', 1800 - plan.early - 1), null)
+  // trop tôt : le météore touche, même avec la bonne flèche (marteler les touches ne sert à rien)
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1800 - plan.early), { index: 0, ok: false, early: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1800 - plan.window - 1), { index: 0, ok: false, early: true })
+  // dans la marge : la bonne flèche esquive, une autre non
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1800 - plan.window), { index: 0, ok: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 1800 + plan.window), { index: 0, ok: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'right', 1800), { index: 0, ok: false }, 'mauvaise flèche')
   played[0] = 'ok'
-  // la flèche jouée ne reçoit plus rien : l'appui suivant, encore trop tôt pour la deuxième, ne compte pas
-  assert.equal(trial.judgeArrow(plan, played, 'up', 1560), null)
-  assert.deepEqual(trial.judgeArrow(plan, played, 'up', 2300 + plan.window), { index: 1, ok: true })
-  // on la laisse filer : passée sa marge, elle est manquée, et l'appui va à la suivante
-  assert.deepEqual(trial.missedArrows(plan, played, 2300 + plan.window), [])
-  assert.deepEqual(trial.missedArrows(plan, played, 2300 + plan.window + 1), [1])
+  // le météore joué ne reçoit plus rien : un second appui tout de suite, le suivant est encore loin
+  assert.equal(trial.judgeArrow(plan, played, 'up', 1860), null)
+  // … mais un second appui quand le suivant approche le brûle
+  assert.deepEqual(trial.judgeArrow(plan, played, 'up', 2440 - plan.early + 10), { index: 1, ok: false, early: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'up', 2440 + plan.window), { index: 1, ok: true })
+  // on le laisse passer : passée sa marge, il touche
+  assert.deepEqual(trial.missedArrows(plan, played, 2440 + plan.window), [])
+  assert.deepEqual(trial.missedArrows(plan, played, 2440 + plan.window + 1), [1])
+  // l'appui arrivé juste après était pour lui : il n'entame pas le météore suivant, pourtant déjà proche (écart serré)
+  assert.ok(2440 + plan.window + 30 > 2792 - plan.early, 'le suivant est déjà dans sa zone du trop tôt')
+  assert.equal(trial.judgeArrow(plan, played, 'up', 2440 + plan.window + 30), null)
   played[1] = 'hit'
-  assert.deepEqual(trial.judgeArrow(plan, played, 'left', 3100), { index: 2, ok: true })
+  assert.equal(trial.judgeArrow(plan, played, 'up', 2440 + plan.window + 30), null, 'de même une fois le météore compté')
+  // (pas de grâce après un météore esquivé : le même appui de trop brûle le suivant)
+  assert.deepEqual(trial.judgeArrow(plan, ['ok', 'ok'], 'up', 2440 + plan.window + 30), { index: 2, ok: false, early: true })
+  // … passé ce délai de grâce, un appui trop tôt pour le suivant le brûle de nouveau — sauf s'il est déjà dans sa marge
+  const afterGrace = 2440 + plan.window + trial.ARROW_TRIAL.lateGraceMs + 1
+  assert.ok(afterGrace >= 2792 - plan.window, 'ici la marge du suivant a déjà commencé')
+  assert.deepEqual(trial.judgeArrow(plan, played, 'left', afterGrace), { index: 2, ok: true })
   played[2] = 'ok'
-  assert.equal(trial.judgeArrow(plan, played, 'left', 3150), null, 'plus de flèche')
+  // (après un météore esquivé, pas de grâce : un appui de trop quand le suivant approche le brûle)
+  assert.deepEqual(trial.judgeArrow(plan, played, 'down', 3432 - plan.window - 5), { index: 3, ok: false, early: true })
+  assert.deepEqual(trial.judgeArrow(plan, played, 'down', 3432), { index: 3, ok: true })
+  played[3] = 'ok'
+  assert.equal(trial.judgeArrow(plan, played, 'left', 3460), null, 'plus de météore')
   assert.deepEqual(trial.missedArrows(plan, played, 99999), [])
   // le clavier : flèches, ZQSD et WASD
   assert.deepEqual([trial.ARROW_KEYS.ArrowLeft, trial.ARROW_KEYS.q, trial.ARROW_KEYS.a], ['left', 'left', 'left'])

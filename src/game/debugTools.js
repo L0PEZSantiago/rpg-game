@@ -167,6 +167,7 @@ export function testTools(engine) {
         { id: 'hell:3', label: 'Cerbère : vers la phase 3', hint: 'Cerbère dans sa deuxième phase, à bout de souffle : ton premier coup ouvre la troisième.' },
         { id: 'hell:end', label: 'Cerbère : la fin', hint: 'Cerbère dans sa dernière phase, à bout de souffle : un coup et il tombe.' },
         { id: 'hell:rain', label: 'Cerbère : pluie de météores', hint: 'Cerbère dans sa deuxième phase, en pleine forme : il annonce sa pluie de météores dès son premier tour.' },
+        { id: 'hell:rain3', label: 'Cerbère : pluie finale', hint: 'Cerbère dans sa dernière phase, en pleine forme : sa pluie la plus dure, annoncée dès son premier tour.' },
         { id: 'next', label: 'Carte suivante', hint: 'Passe à la carte suivante du parcours.' },
       ],
     },
@@ -312,7 +313,7 @@ export function runTestTool(ctx, id) {
 
   if (family === 'hell') {
     // 'hell' tout court : Cerbère intact ; 'hell:2', 'hell:3', 'hell:end' : au bord de sa phase suivante
-    const step = name === undefined ? null : { 2: 0, 3: 1, end: 2, rain: 1 }[name]
+    const step = name === undefined ? null : { 2: 0, 3: 1, end: 2, rain: 1, rain3: 2 }[name]
     if (step === undefined) return fail('Outil inconnu.')
     if (MAPS[me.mapId]?.isSecret || MAPS[me.mapId]?.isSecretRoom) engine.navigateToMap(run, pid, 'return')
     const group = movers(engine, run, pid)
@@ -326,6 +327,11 @@ export function runTestTool(ctx, id) {
     cerberus.phase = step
     if (name === 'rain') {
       return ok('Salle des Enfers : Cerbère est dans sa deuxième phase, en pleine forme. Il annonce sa pluie de météores dès son premier tour.')
+    }
+    if (name === 'rain3') {
+      // (la pluie est la deuxième attaque de sa dernière rotation : il la reprend à ce pas)
+      cerberus.step = 1
+      return ok('Salle des Enfers : Cerbère est dans sa dernière phase, en pleine forme. Il annonce sa pluie la plus dure dès son premier tour.')
     }
     cerberus.currentHp = 1
     return ok(step === 2

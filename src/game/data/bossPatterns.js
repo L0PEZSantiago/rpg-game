@@ -413,9 +413,9 @@ export const BOSS_PATTERNS = {
       },
       // deuxième phase
       {
-        id: 'cerberus_meteors', name: 'Pluie de météores', apCost: 5, manaCost: 0, effect: 'damage', power: 0.55, cooldown: 4,
+        id: 'cerberus_meteors', name: 'Pluie de météores', apCost: 5, manaCost: 0, effect: 'damage', power: 0.34, cooldown: 4,
         telegraph: { text: 'Cerbère hurle vers la voûte : le ciel des Enfers se fend, des roches en feu s’en détachent…', chargeMult: 1 },
-        qte: { kind: 'arrows', count: 5, more: 2 },
+        qte: { kind: 'arrows', count: 8, more: 4 },
       },
       {
         id: 'cerberus_pounce', name: 'Bond du gardien', apCost: 4, manaCost: 0, effect: 'damage', power: 1.4, cooldown: 3,

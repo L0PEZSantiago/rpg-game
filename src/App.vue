@@ -2341,13 +2341,15 @@ const reflexTrial = computed(() => {
     kind: qte.kind,
     name: qte.name,
     duration: qteDuration(qte),
+    phase: qte.phase ?? 0,
     arrows: qte.arrows ?? [],
+    times: qte.times ?? null,
     beat: qte.beat ?? QTE_RULES.arrowBeatMs[0],
     lead: QTE_RULES.arrowLeadMs,
     answered: qte.answers?.[heroId.value] !== undefined,
   }
 })
-/** L'épreuve montrée à l'écran : la même, gardée un instant après la réponse pour que le verdict se lise. */
+/** L'épreuve montrée à l'écran : la même, qui s'efface en fondu quand le combat reprend (elle a déjà montré son verdict). */
 const shownTrial = ref(null)
 let shownTrialTimer = null
 watch(
@@ -2358,12 +2360,12 @@ watch(
       // (la même épreuve garde son composant : seule une nouvelle le remplace)
       if (shownTrial.value?.seq !== trial.seq) shownTrial.value = trial
     } else if (shownTrial.value) {
-      shownTrialTimer = window.setTimeout(() => { shownTrial.value = null }, heroCombat.value ? 750 : 0)
+      shownTrialTimer = window.setTimeout(() => { shownTrial.value = null }, heroCombat.value ? 120 : 0)
     }
   },
   { immediate: true },
 )
-/** Écran tactile : la croix de flèches de l'épreuve se fait grande, sous le pouce. */
+/** Écran tactile : chaque couloir de l'épreuve porte une grande touche, sous le pouce. */
 const touchScreen = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none), (pointer: coarse)').matches
 
 async function answerReflex(seq, value) {
@@ -8844,11 +8846,12 @@ onBeforeUnmount(() => {
                 v-tip="hero.equipment[slot.id] ? itemDisplayName(hero.equipment[slot.id]) : `${slot.label} : vide`"
                 type="button"
                 class="gs-slot"
-                :class="{ 'is-empty': !hero.equipment[slot.id], 'item-perfect': hero.equipment[slot.id]?.quality === 'perfect' }"
+                :class="{ 'is-empty': !hero.equipment[slot.id], 'item-perfect': hero.equipment[slot.id]?.quality === 'perfect', 'is-unique': hero.equipment[slot.id]?.rarity === UNIQUE_RARITY }"
                 :style="hero.equipment[slot.id] ? { '--rarity': rarityColor(hero.equipment[slot.id].rarity) } : null"
                 :disabled="!hero.equipment[slot.id]"
                 @click="openItemDetail(hero.equipment[slot.id])"
               >
+                <i v-if="hero.equipment[slot.id]?.rarity === UNIQUE_RARITY" class="rpg-lava" aria-hidden="true"></i>
                 <img :src="hero.equipment[slot.id] ? itemIcon(hero.equipment[slot.id]) : slot.icon"
                   :data-rarity="hero.equipment[slot.id]?.rarity" alt="" />
                 <span v-if="hero.equipment[slot.id]" class="gs-slot__stats">
@@ -9160,7 +9163,9 @@ onBeforeUnmount(() => {
       </Transition>
 
       <!-- l'attaque annoncée d'un boss part : une épreuve de réflexes décide de ce qu'on encaisse -->
-      <ReflexTrial v-if="shownTrial && run" :key="`reflex-${shownTrial.seq}`" :trial="shownTrial" :touch="touchScreen" @answer="answerReflex(shownTrial.seq, $event)" />
+      <Transition name="rt-out">
+        <ReflexTrial v-if="shownTrial && run" :key="`reflex-${shownTrial.seq}`" :trial="shownTrial" :touch="touchScreen" @answer="(value, seq) => answerReflex(seq, value)" />
+      </Transition>
 
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
         <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
@@ -10151,15 +10156,16 @@ img[data-rarity="mythic"] {
 }
 img[data-rarity="unique"] {
   filter: drop-shadow(0 0 4px rgba(255, 120, 20, 0.95)) drop-shadow(0 0 10px rgba(255, 60, 0, 0.7));
-  animation: aura-unique 1.8s ease-in-out infinite;
+  animation: aura-unique 1.7s ease-in-out infinite;
 }
+/* l'épreuve de réflexes s'efface en fondu : le combat reparaît dessous */
+.rt-out-leave-active { transition: opacity 260ms ease-in; pointer-events: none; }
+.rt-out-leave-to { opacity: 0; }
+/* l'aura d'une pièce unique : comme le mythique, mais elle flambe — de presque rien à un halo blanc-or, avec un sursaut */
 @keyframes aura-unique {
-  0%, 100% { filter: drop-shadow(0 0 2px rgba(255, 90, 0, 0.45)) drop-shadow(0 0 5px rgba(200, 30, 0, 0.3)); }
-  40% { filter: drop-shadow(0 0 5px rgba(255, 200, 80, 1)) drop-shadow(0 0 13px rgba(255, 90, 0, 0.95)); }
-  70% { filter: drop-shadow(0 0 3px rgba(255, 140, 30, 0.85)) drop-shadow(0 0 9px rgba(230, 50, 0, 0.7)); }
-}
-@media (prefers-reduced-motion: reduce) {
-  img[data-rarity="unique"] { animation: none; }
+  0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 120, 20, 0.3)) drop-shadow(0 0 3px rgba(255, 60, 0, 0.15)) brightness(1); }
+  45% { filter: drop-shadow(0 0 5px rgba(255, 232, 130, 1)) drop-shadow(0 0 14px rgba(255, 90, 0, 1)) brightness(1.2); }
+  70% { filter: drop-shadow(0 0 3px rgba(255, 170, 50, 0.9)) drop-shadow(0 0 8px rgba(255, 60, 0, 0.7)) brightness(1.06); }
 }
 @keyframes aura-legendary {
   0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 200, 70, 0.12)) drop-shadow(0 0 3px rgba(255, 176, 30, 0.08)); }

@@ -89,16 +89,16 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           const cerberus = state.enemies[0]
           assert.equal(cerberus.templateId, 'boss_cerberus')
           // 'hell' : intact ; les autres : au bord de la phase suivante (ou de la fin)
-          const step = { hell: null, 'hell:2': 0, 'hell:3': 1, 'hell:end': 2, 'hell:rain': 1 }[tool.id]
+          const step = { hell: null, 'hell:2': 0, 'hell:3': 1, 'hell:end': 2, 'hell:rain': 1, 'hell:rain3': 2 }[tool.id]
           assert.notEqual(step, undefined, label)
-          if (tool.id === 'hell:rain') {
-            // deuxième phase, en pleine forme : il annonce la pluie à son premier tour, elle tombe au suivant
-            assert.deepEqual([cerberus.phase, cerberus.currentHp], [1, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
+          if (tool.id === 'hell:rain' || tool.id === 'hell:rain3') {
+            // en pleine forme, à la phase voulue : il annonce la pluie à son premier tour, elle tombe au suivant
+            assert.deepEqual([cerberus.phase, cerberus.currentHp], [step, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
             me.position = { x: cerberus.x, y: cerberus.y + 1 }
             engine.syncVitals(run, 'p1', true)
             engine.startCombat(run, 'p1', cerberus)
             const battle = engine.combatOf(run, 'p1')
-            assert.deepEqual([battle.patternPhase, battle.enemyHp], [1, battle.enemyStats.maxHp], label)
+            assert.deepEqual([battle.patternPhase, battle.enemyHp], [step, battle.enemyStats.maxHp], label)
             for (let guard = 0; guard < 6 && !battle.enemyCharge; guard += 1) {
               engine.syncVitals(run, 'p1', true)
               if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
@@ -107,7 +107,7 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
             assert.equal(battle.enemyCharge?.skillId, 'cerberus_meteors', `${label} : la pluie est annoncée`)
             for (let guard = 0; guard < 4 && battle.actor !== 'enemy'; guard += 1) engine.endPlayerTurn(run, 'p1')
             const qte = engine.openQte(run, 'p1')
-            assert.deepEqual([qte?.kind, qte?.arrows.length], ['arrows', 5], `${label} : cinq météores à esquiver`)
+            assert.deepEqual([qte?.kind, qte?.arrows.length, qte?.phase], ['arrows', step === 2 ? 12 : 8, step], `${label} : huit météores à esquiver, douze en dernière phase`)
           } else if (step === null) {
             assert.deepEqual([cerberus.phase ?? 0, cerberus.currentHp], [0, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
           } else {
