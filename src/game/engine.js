@@ -7104,6 +7104,11 @@ function transitionToMap(run, pid, targetMapId) {
   let nextMapId = targetMapId
   if (targetMapId === 'return') {
     nextMapId = me.returnMapId || MAP_ORDER[0]
+    // garde-fou : un retour ne ramène jamais sur la carte où l'on est déjà (ni vers une carte disparue) —
+    // on ressort alors sur la carte de la campagne où l'on en était
+    if (nextMapId === me.mapId || !currentMapById(nextMapId)) {
+      nextMapId = MAP_ORDER[me.mapIndex ?? 0] ?? MAP_ORDER[0]
+    }
   }
 
   const nextMap = currentMapById(nextMapId)
@@ -11210,8 +11215,11 @@ export function startNextLevel(run, pid) {
     const originMapId = me.mapId
     me.hubReturnMapId = null
     me.phase = 'exploring'
-    // Zone secrète : mémoriser l'origine pour que le portail de retour fonctionne
-    if (targetMap?.isSecret || targetMap?.isSecretRoom) {
+    // Zone secrète : mémoriser l'origine pour que le portail de retour fonctionne — sauf si l'on vient
+    // déjà d'une zone cachée (de la zone secrète vers la Salle des Enfers, en passant par le campement) :
+    // la carte de retour reste celle de la campagne, sinon le portail de sortie ramènerait dans la zone même
+    const originMap = MAPS[originMapId]
+    if ((targetMap?.isSecret || targetMap?.isSecretRoom) && !(originMap?.isSecret || originMap?.isSecretRoom)) {
       me.returnMapId = originMapId
     }
     const targetState = ensureMapState(run, targetMapId)

@@ -684,3 +684,49 @@ test('la scène de mort est celle de Cerbère : un boss ordinaire tombe sans que
     assert.equal(state.bossFall ?? null, null)
   })
 })
+
+test('zone secrète → campement → Salle des Enfers → retour : le portail de sortie de la zone secrète ramène sur la carte de la campagne', () => {
+  const { engine, data } = game
+  for (const players of [1, 2]) {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    if (players > 1) engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    const origin = data.MAP_ORDER[4]
+    for (const pid of run.playerOrder) engine.navigateToMap(run, pid, origin)
+    const zone = engine.generateProceduralSecretDungeon(run, 'p1')
+    for (const pid of run.playerOrder) assert.equal(engine.navigateToMap(run, pid, zone).ok, true)
+    const hall = engine.generateHellHall(run, 'p1')
+    for (const pid of run.playerOrder) {
+      const me = run.players[pid]
+      assert.equal(me.returnMapId, origin, 'la zone secrète se souvient de la carte d’où l’on vient')
+      // on se prépare au campement avant d'entrer chez Cerbère, puis on y va
+      assert.equal(engine.enterHub(run, pid, hall).ok, true)
+      assert.equal(engine.startNextLevel(run, pid).mapId, hall)
+      assert.equal(me.returnMapId, origin, 'passer par le campement ne change pas la carte de retour')
+      // le portail bleu de la Salle des Enfers ramène sur la carte de la campagne (comme sans détour par le campement)
+      const back = run.world.maps[hall].backPortal
+      me.position = { x: back.x, y: back.y }
+      const left = engine.usePortalAtPosition(run, pid)
+      assert.deepEqual([left.ok, left.mapId, me.mapId], [true, origin, origin], `joueur ${pid}`)
+    }
+    // une partie déjà coincée par l'ancien défaut (la zone secrète notée comme sa propre sortie) : de la Salle des Enfers
+    // on revient dans la zone secrète, et son portail bleu ressort enfin sur la carte de la campagne
+    for (const pid of run.playerOrder) {
+      const me = run.players[pid]
+      engine.navigateToMap(run, pid, zone)
+      engine.navigateToMap(run, pid, hall)
+      me.returnMapId = zone
+      const back = run.world.maps[hall].backPortal
+      me.position = { x: back.x, y: back.y }
+      assert.equal(engine.usePortalAtPosition(run, pid).mapId, zone)
+      // (la sortie de la zone secrète : son portail de retour, ou sa sortie une fois tous les monstres tombés)
+      const state = run.world.maps[zone]
+      state.bossDefeated = true
+      const out = state.backPortal ?? state.exit
+      me.position = { x: out.x, y: out.y }
+      const left = engine.usePortalAtPosition(run, pid)
+      assert.deepEqual([left.ok, left.mapId, me.mapId], [true, origin, origin], `joueur ${pid}, débloqué`)
+      assert.equal(me.returnMapId, null)
+    }
+    assert.deepEqual(campaignProblems(engine, run), [])
+  }
+})
