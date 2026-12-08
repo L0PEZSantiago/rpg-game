@@ -657,6 +657,7 @@ const caveAllies = computed(() => {
       walking: Boolean(allyVisuals[pid]?.walking),
       fighting: Boolean(combatOf(run.value, pid)),
       dead: Boolean(player.dead),
+      burning: Boolean(player.burning),
       ...mapSpritesOf(pid),
       filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(pid),
     }))
@@ -2904,6 +2905,7 @@ const spectatorMap = computed(() => {
       x: ally.position.x,
       y: ally.position.y,
       walking: Boolean(allyVisuals[pid]?.walking),
+      burning: Boolean(ally.burning),
       ...mapSpritesOf(pid),
     },
     enemies: state.enemies
@@ -2925,6 +2927,7 @@ const spectatorMap = computed(() => {
         walking: Boolean(allyVisuals[id]?.walking),
         fighting: Boolean(combatOf(run.value, id)),
         dead: Boolean(player.dead),
+        burning: Boolean(player.burning),
         ...mapSpritesOf(id),
         filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(id),
       })),
@@ -4353,6 +4356,7 @@ const cavePlayer = computed(() => ({
   x: mapPlayerVisual.x,
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
+  burning: Boolean(hero.value?.burning),
   ...mapSpritesOf(heroId.value),
 }))
 
@@ -4471,9 +4475,32 @@ const heroInMist = computed(() => {
 })
 watch(heroInMist, (inside, before) => {
   if (!inside || before || heroCombat.value) return
-  setInfo('Tu es dans la brume : elle te ronge à chaque pas. Regagne la zone claire, vers le boss.')
+  setInfo('Tu es dans la brume : elle te ronge à chaque pas, jusqu’à te tuer. Regagne la zone claire, vers le boss.')
   playSfx('deny')
 })
+
+/** En dessous de ce nombre de pas à vivre dans la brume, chaque pas le rappelle. */
+const MIST_LAST_STEPS = 5
+
+/** Combien de pas le héros peut encore faire dans la brume avant d'y tomber. */
+function mistStepsLeft() {
+  if (!stats.value || !hero.value) return Infinity
+  const bite = Math.max(1, Math.floor(stats.value.maxHp * gameEngine.FLOOR_RULES.stormStepDamage))
+  return Math.ceil(hero.value.hp / bite)
+}
+
+/** Le héros vient de mourir sur la carte (`cause` : 'mist', 'trap' ou 'burn') : ce qui lui arrive, dit tout de suite. */
+function announceMapDeath(cause, dead) {
+  const what = { mist: 'La brume t’a tué', trap: 'Le piège t’a tué', burn: 'Tes brûlures t’ont tué' }[cause] ?? 'Tu es tombé'
+  const start = activeMapState.value?.start
+  const at = hero.value?.position
+  if (run.value?.gameOver) setInfo(`${what}.`)
+  else if (dead) setInfo(`${what} : un allié peut te relever.`)
+  else if (start && at && start.x === at.x && start.y === at.y) setInfo(`${what} : tu reprends au départ de la carte.`)
+  else if (stats.value && hero.value.hp >= stats.value.maxHp) setInfo(`${what} : tu reprends à la lisière de la zone claire.`)
+  else setInfo(`${what} — ton idole de renaissance t’a relevé.`)
+  playSfx('slam')
+}
 
 const mapEnemyTokens = computed(() => {
   const state = activeMapState.value
@@ -4565,7 +4592,7 @@ function announceTrap(trap) {
     playSfx('rumble')
     return
   }
-  setInfo(`${trap.label} ! −${trap.hpLost} PV`)
+  setInfo(trap.type === 'flame' && trap.burnSteps ? `${trap.label} ! −${trap.hpLost} PV — tu prends feu : la brûlure te suit ${trap.burnSteps} pas` : `${trap.label} ! −${trap.hpLost} PV`)
   if (trap.type === 'flame') playSfx('burn')
   if (trap.type === 'boulder') playSfx('slam')
   playUiSound(UI_SOUND_BANK.hurt, 0.35)
@@ -4590,6 +4617,11 @@ function handleWorldEvents(events) {
       // un jet de flammes s'est allumé sous quelqu'un : s'il s'agit de moi, je le sens passer
       if (event.pid === heroId.value) {
         announceTrap(event.trap)
+        if (event.trap.fell) {
+          // le piège l'a tué là où il se tenait : seul, il a repris plus loin
+          syncMapPlayerToRun()
+          announceMapDeath('trap', Boolean(hero.value?.dead))
+        }
       }
     } else if (event.type === 'boulderLanded' || event.type === 'boulderCrashed') {
       if (here && !heroCombat.value) {
@@ -6214,8 +6246,25 @@ async function stepHero(dx, dy) {
     if (movedToAnotherMap) {
       syncMapPlayerToRun()
       playUiSound(UI_SOUND_BANK.portal, 0.3)
+    } else if (result.fell) {
+      // il est mort sur la carte (brume, piège, brûlure) : seul il a repris plus loin (on l'y pose, sans le faire glisser) ; à plusieurs il gît sur place
+      syncMapPlayerToRun()
     } else if (from.x !== to.x || from.y !== to.y) {
       animateMapPlayerMove(from, to)
+    }
+    if (result.burnEvent?.hpLost) {
+      // la brûlure d'un jet de flammes le suit : ce pas lui a coûté des points de vie
+      setInfo(result.burnEvent.left > 0 ? `Tu brûles : −${result.burnEvent.hpLost} PV (encore ${result.burnEvent.left} pas)` : `Tu brûles : −${result.burnEvent.hpLost} PV. Les flammes s’éteignent.`)
+    }
+    if (result.fell) {
+      announceMapDeath(result.fell, result.dead)
+    } else if (heroInMist.value && !heroCombat.value) {
+      // la brume tue : quand il ne reste que quelques pas à vivre, on le dit à chaque pas
+      const left = mistStepsLeft()
+      if (left <= MIST_LAST_STEPS) {
+        setInfo(left <= 1 ? 'La brume te tue : un pas de plus et tu tombes !' : `La brume te tue : encore ${left} pas au plus.`)
+        playSfx('deny')
+      }
     }
     if (result.portalPrompt) {
       if (result.portalPrompt.type === 'secret') {
@@ -8533,7 +8582,7 @@ onBeforeUnmount(() => {
             <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
               Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
             </span>
-            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+            <div v-if="floorModifiersView.length || floorEventView || floorCoopView || hero.snared || hero.burning" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
               <button
                 v-for="modifier in floorModifiersView"
                 :key="modifier.id"
@@ -8549,6 +8598,8 @@ onBeforeUnmount(() => {
               </button>
               <!-- le héros est pris dans un piège à mâchoires -->
               <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège : un allié doit te libérer</span>
+              <!-- le héros a pris feu dans un jet de flammes : la brûlure le suit encore quelques pas -->
+              <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure : {{ hero.burning.steps }} pas</span>
               <!-- l'événement facultatif de l'étage, et où l'on en est -->
               <button
                 v-if="floorEventView"

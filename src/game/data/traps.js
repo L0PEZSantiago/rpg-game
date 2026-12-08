@@ -1,16 +1,19 @@
 // Pièges de terrain : contrairement aux coffres piégés (surprise, invisibles), ce sont
 // des dangers visibles sur la carte, placés par le design de chaque map, que le joueur
-// peut repérer et contourner.
+// peut repérer et contourner. Tous peuvent tuer : ils prennent jusqu'au dernier point de vie.
 //
 //   spike  chausse-trape : blesse celui qui marche dessus, une seule fois (désamorcée ensuite).
 //   flame  jet de flammes : une bouche dans le sol qui crache le feu à intervalles réguliers ; elle
-//          rougeoie juste avant. On passe entre deux jets. Elle ne s'épuise jamais.
+//          rougeoie juste avant. On passe entre deux jets. Elle ne s'épuise jamais. Celui qu'elle
+//          touche peut prendre feu (`burn.chance`) : la brûlure le suit alors pendant `burn.steps` pas,
+//          `burn.damagePercent` de sa vie à chacun.
 //   gate   herse : une dalle dans un couloir ; quand on marche dessus en venant de l'entrée, un mur
 //          de pierre s'abat sur la case qu'on vient de quitter. Il faut avancer (ou faire le tour) :
 //          il ne se relève qu'au bout d'un moment. Une seule fois. Rien ne la signale, ou presque.
 //   boulder rocher : une dalle dans un couloir ; quand on marche dessus, un rocher se décroche de la
 //          voûte quelques cases plus loin, puis roule droit vers la dalle et au-delà, jusqu'à se
-//          fracasser contre une paroi. Il blesse ceux qu'il rattrape : il faut sortir de sa course.
+//          fracasser contre une paroi. Il enlève la moitié de leur vie à ceux qu'il rattrape : il faut
+//          sortir de sa course.
 //   snare  piège à mâchoires (campagnes à plusieurs seulement) : il se referme sur la jambe de celui
 //          qui marche dessus, qui ne peut plus bouger tant qu'un allié n'est pas venu l'ouvrir.
 
@@ -29,6 +32,8 @@ export const TRAP_TYPES = {
     icon: '/assets/Icons/trap_spike.svg',
     damagePercent: 0.1,
     triggerText: 'Une gerbe de feu jaillit du sol !',
+    // la brûlure : une fois sur deux ; à chaque pas, pendant `steps` pas (prendre feu de nouveau la relance)
+    burn: { chance: 0.5, steps: 5, damagePercent: 0.02 },
   },
   gate: {
     id: 'gate',
@@ -40,7 +45,7 @@ export const TRAP_TYPES = {
     id: 'boulder',
     label: 'Rocher',
     icon: '/assets/Icons/trap_spike.svg',
-    damagePercent: 0.25,
+    damagePercent: 0.5,
     triggerText: 'Un rocher se décroche de la voûte et roule droit sur toi : sors de sa course !',
     hitText: 'Le rocher te passe dessus !',
   },

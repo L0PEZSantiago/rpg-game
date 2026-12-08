@@ -128,7 +128,7 @@ export const HIDDEN_CACHE_SPAWN_CHANCE = 0.6
  * première carte n'en reçoit jamais).
  */
 export const FLOOR_MODIFIERS = Object.freeze({
-  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume qui se referme', hard: true, text: 'La brume se referme sur le boss : reste dans la zone claire et fonce. Dehors elle ronge, et l’on n’y voit qu’à un pas.' }),
+  thick_mist: Object.freeze({ id: 'thick_mist', name: 'Brume qui se referme', hard: true, text: 'La brume se referme sur le boss : reste dans la zone claire et fonce. Dehors elle ronge jusqu’à tuer, et l’on n’y voit qu’à un pas.' }),
   night: Object.freeze({ id: 'night', name: 'Nuit', hard: true, text: 'Tout est noir hors de ta lumière : sans torche, les monstres ne se voient qu’à un pas. Une torche n’y éclaire que 7 pas au lieu de 14.' }),
   enraged: Object.freeze({ id: 'enraged', name: 'Monstres enragés', hard: true, text: 'Les monstres sont plus forts, leur butin plus généreux.' }),
   trapped: Object.freeze({ id: 'trapped', name: 'Sol piégé', hard: true, text: 'Des pièges partout : regarde où tu marches.' }),
@@ -168,7 +168,8 @@ export const FLOOR_RULES = Object.freeze({
    * Brume qui se referme. La zone claire est un cercle autour du boss : au départ elle couvre tout
    * l'étage, plus `stormGrace` cases de marge ; elle perd une case de rayon tous les `stormEvery` pas
    * du groupe, jusqu'à `stormMinRadius`. Un pas dans la brume coûte `stormStepDamage` des points de
-   * vie (jamais le dernier). L'étage a `stormFewerMonsters` de monstres de base en moins.
+   * vie, jusqu'au dernier : elle tue celui qui s'y attarde. L'étage a `stormFewerMonsters` de monstres
+   * de base en moins.
    */
   stormGrace: 4,
   stormEvery: 6,
@@ -1966,10 +1967,10 @@ export function floorStormOf(run, mapId) {
 /**
  * Un joueur vient de faire un pas sur un étage où la brume se referme : la zone claire rétrécit au
  * fil des pas de tout le groupe, et celui qui marche dans la brume y laisse des points de vie —
- * jamais le dernier.
+ * jusqu'au dernier : elle tue celui qui s'y attarde. Rend true s'il vient d'y tomber.
  */
 function noteStormStep(run, pid, mapState, from, x, y) {
-  if (!stormActive(mapState)) return
+  if (!stormActive(mapState)) return false
   const storm = mapState.storm
   const me = playerOf(run, pid)
   const before = storm.radius
@@ -1978,12 +1979,61 @@ function noteStormStep(run, pid, mapState, from, x, y) {
   if (storm.radius < before && storm.radius === FLOOR_RULES.stormMinRadius) {
     tellFloor(run, me.mapId, 'La brume s’est refermée : il ne reste que l’antre du boss.')
   }
-  if (Math.hypot(x - storm.cx, y - storm.cy) <= storm.radius) return
+  if (Math.hypot(x - storm.cx, y - storm.cy) <= storm.radius) return false
   const wasOut = Math.hypot(from.x - storm.cx, from.y - storm.cy) > before
-  if (me.hp > 1) {
-    me.hp -= Math.min(me.hp - 1, Math.max(1, Math.floor(derivedStats(run, pid).maxHp * FLOOR_RULES.stormStepDamage)))
+  me.hp = Math.max(0, me.hp - Math.max(1, Math.floor(derivedStats(run, pid).maxHp * FLOOR_RULES.stormStepDamage)))
+  if (me.hp > 0) {
+    if (!wasOut) appendLog(run, pid, 'Tu es dans la brume : elle te ronge à chaque pas, jusqu’à te tuer. Regagne la zone claire, vers le boss.')
+    return false
   }
-  if (!wasOut) appendLog(run, pid, 'Tu es dans la brume : elle te ronge à chaque pas. Regagne la zone claire, vers le boss.')
+  fallOnMap(run, pid, 'La brume a eu raison de toi.', `${me.name} est tombé dans la brume.`)
+  return true
+}
+
+/**
+ * Un héros meurt sur la carte, hors combat (la brume, un piège). Comme après une défaite : seul, il
+ * repart du début de la carte et y laisse de l'or — ou la campagne s'arrête, en hardcore ; à plusieurs
+ * il reste à terre là où il est tombé, et un allié peut le relever. Une idole de renaissance le garde
+ * debout, sur place. Les autres joueurs sont prévenus.
+ */
+function fallOnMap(run, pid, line, lineForOthers) {
+  appendLog(run, pid, line)
+  for (const other of playerList(run)) {
+    if (other.id === pid || other.away) continue
+    writeLog(run, other.id, lineForOthers)
+    notifyPlayer(run, other.id, 'info', lineForOthers)
+  }
+  resolvePlayerDeath(run, pid)
+}
+
+/**
+ * Où un héros reprend sur sa carte après une défaite ou un abandon : au départ. Si la brume s'y est
+ * refermée, à la lisière de la zone claire — la case de sol libre la plus proche du départ, à l'écart
+ * des monstres si possible. (La brume, elle, ne recule pas : elle ne se dissipe qu'à la mort du boss ;
+ * au départ, il mourrait de nouveau avant d'en être sorti.)
+ */
+function respawnCell(run, pid) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
+  const start = mapState.start
+  const storm = mapState.storm
+  const inClear = (x, y) => Math.hypot(x - storm.cx, y - storm.cy) <= storm.radius
+  if (!stormActive(mapState) || inClear(start.x, start.y)) return { ...start }
+  const map = currentMap(run, pid)
+  const foes = mapState.enemies.filter((enemy) => enemy.alive)
+  const taken = new Set([...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...foes].map((entry) => toKey(entry.x, entry.y)))
+  let best = null
+  mapState.tiles.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) {
+      if (!inClear(x, y) || !mapIsWalkable(map, x, y, mapState.tiles) || taken.has(toKey(x, y))) continue
+      const crowded = foes.some((enemy) => Math.abs(enemy.x - x) + Math.abs(enemy.y - y) <= 1)
+      const score = Math.hypot(x - start.x, y - start.y) + (crowded ? 1000 : 0)
+      if (!best || score < best.score) best = { x, y, score }
+    }
+  })
+  if (!best) return { ...start }
+  appendLog(run, me.id, 'La brume s’est refermée sur le départ : tu reprends à la lisière de la zone claire.')
+  return { x: best.x, y: best.y }
 }
 
 /**
@@ -5081,15 +5131,53 @@ function gateHoldsCell(mapState, x, y) {
   ) || coopCells(mapState).some((cell) => cell.x === x && cell.y === y)
 }
 
-/** Le joueur `pid` est pris dans un jet de flammes : il y laisse des points de vie, jamais le dernier. */
+/**
+ * Un piège blesse `pid` sur la carte, hors combat : il peut y laisser son dernier point de vie. Rend
+ * { hpLost, fell } — `fell` : il en est mort (c'est à l'appelant de le dire, voir fallOnMap).
+ */
+function woundOnMap(run, pid, amount) {
+  const me = playerOf(run, pid)
+  const before = me.hp
+  me.hp = Math.max(0, me.hp - Math.max(1, Math.floor(amount)))
+  return { hpLost: before - me.hp, fell: me.hp <= 0 }
+}
+
+/**
+ * Le joueur `pid` est pris dans un jet de flammes : il y laisse des points de vie — jusqu'au dernier —
+ * et, une fois sur deux, prend feu : la brûlure le suit alors pendant quelques pas (voir noteBurnStep).
+ * Prendre feu de nouveau la relance.
+ */
 function flameBurn(run, pid, trap) {
   const me = playerOf(run, pid)
   const def = TRAP_TYPES.flame
-  const before = me.hp
-  me.hp = Math.max(1, me.hp - Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent)))
-  const hpLost = before - me.hp
-  appendLog(run, pid, `${def.label} ! ${def.triggerText} (−${hpLost} PV)`)
-  return { type: 'flame', label: def.label, icon: def.icon, hpLost, x: trap.x, y: trap.y }
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * def.damagePercent)
+  const catches = !fell && (def.burn?.steps ?? 0) > 0 && chance(def.burn.chance ?? 1)
+  const burnSteps = catches ? def.burn.steps : 0
+  if (catches) me.burning = { steps: burnSteps }
+  appendLog(run, pid, `${def.label} ! ${def.triggerText} (−${hpLost} PV)${catches ? ` Tu prends feu : la brûlure te suit ${burnSteps} pas.` : ''}`)
+  if (fell) fallOnMap(run, pid, 'Les flammes ont eu raison de toi.', `${me.name} est tombé dans les flammes.`)
+  return { type: 'flame', label: def.label, icon: def.icon, hpLost, burnSteps, fell, x: trap.x, y: trap.y }
+}
+
+/**
+ * Un pas de plus pour un héros qui a pris feu : la brûlure mord — elle peut le tuer —, puis s'éteint
+ * quand ses pas sont comptés. Rend { hpLost, left, fell } — `left` : les pas qu'il lui reste —, ou null.
+ */
+function noteBurnStep(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me.burning) return null
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * (TRAP_TYPES.flame.burn?.damagePercent ?? 0))
+  const left = fell ? 0 : Math.max(0, (me.burning.steps ?? 0) - 1)
+  if (fell) {
+    delete me.burning
+    fallOnMap(run, pid, 'Tes brûlures ont eu raison de toi.', `${me.name} a succombé à ses brûlures.`)
+  } else if (left > 0) {
+    me.burning.steps = left
+  } else {
+    delete me.burning
+    appendLog(run, pid, 'Les flammes qui te brûlaient s’éteignent.')
+  }
+  return { hpLost, left, fell }
 }
 
 /**
@@ -5156,16 +5244,16 @@ function dropBoulder(run, pid, trap) {
   return { type: 'boulder', label: def.label, icon: def.icon, hpLost: 0, x: trap.from.x, y: trap.from.y }
 }
 
-/** Le rocher du piège `trap` passe sur `pid` : un quart de sa vie, jamais le dernier point ; une fois par rocher. */
+/** Le rocher du piège `trap` passe sur `pid` : la moitié de sa vie — il peut l'écraser pour de bon ; une fois par rocher. */
 function boulderHit(run, pid, trap) {
   const me = playerOf(run, pid)
   const def = TRAP_TYPES.boulder
-  const before = me.hp
-  me.hp = Math.max(1, me.hp - Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent)))
-  const hpLost = before - me.hp
+  const at = { x: trap.boulder.x, y: trap.boulder.y }
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * def.damagePercent)
   trap.boulder.hit.push(pid)
   appendLog(run, pid, `${def.label} ! ${def.hitText} (−${hpLost} PV)`)
-  return { type: 'boulder', label: def.label, icon: def.icon, hpLost, x: trap.boulder.x, y: trap.boulder.y }
+  if (fell) fallOnMap(run, pid, 'Le rocher t’a écrasé.', `${me.name} a été écrasé par un rocher.`)
+  return { type: 'boulder', label: def.label, icon: def.icon, hpLost, fell, x: at.x, y: at.y }
 }
 
 /** Le rocher qui roule sur la case (x, y), ou null (un rocher encore en l'air ne touche personne). */
@@ -5199,14 +5287,14 @@ function triggerTrap(run, pid, trap, from = null) {
   const me = playerOf(run, pid)
   trap.triggered = true
   const def = TRAP_TYPES[trap.type] ?? TRAP_TYPES.spike
-  const stats = derivedStats(run, pid)
-  const hpLost = Math.max(1, Math.floor(stats.maxHp * def.damagePercent))
-  me.hp = Math.max(1, me.hp - hpLost)
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * def.damagePercent)
   appendLog(run, pid, `${def.label} ! ${def.triggerText} (−${hpLost} PV)`)
-  if (def.debuff) {
+  if (fell) {
+    fallOnMap(run, pid, 'Le piège t’a été fatal.', `${me.name} est tombé dans un piège.`)
+  } else if (def.debuff) {
     pushPreparedBuff(run, pid, { type: 'debuff', stat: def.debuff.stat, value: def.debuff.value, turns: def.debuff.turns })
   }
-  return { type: trap.type, label: def.label, icon: def.icon, hpLost }
+  return { type: trap.type, label: def.label, icon: def.icon, hpLost, fell }
 }
 
 /** Ce qu'on répond à un joueur pris dans un piège à mâchoires qui veut bouger ou partir. */
@@ -5224,16 +5312,20 @@ function snapSnare(run, pid, trap) {
   trap.triggered = true
   trap.holding = pid
   me.snared = { trapId: trap.id }
-  const hpLost = me.hp > 1 ? Math.min(me.hp - 1, Math.max(1, Math.floor(derivedStats(run, pid).maxHp * def.damagePercent))) : 0
-  me.hp -= hpLost
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * def.damagePercent)
   appendLog(run, pid, `${def.label} ! ${def.triggerText}`)
+  if (fell) {
+    // les mâchoires l'ont achevé : il tombe (elles le lâchent), ses alliés sont prévenus par fallOnMap
+    fallOnMap(run, pid, 'Les mâchoires t’ont été fatales.', `${me.name} est tombé dans un piège à mâchoires.`)
+    return { type: 'snare', label: def.label, icon: def.icon, hpLost, fell, x: trap.x, y: trap.y }
+  }
   const line = `${me.name} est pris dans un piège à mâchoires (${currentMapById(me.mapId)?.name ?? 'sa carte'}) : il faut aller le libérer.`
   for (const other of playerList(run)) {
     if (other.id === pid || other.away) continue
     writeLog(run, other.id, line)
     notifyPlayer(run, other.id, 'info', line)
   }
-  return { type: 'snare', label: def.label, icon: def.icon, hpLost, x: trap.x, y: trap.y }
+  return { type: 'snare', label: def.label, icon: def.icon, hpLost, fell, x: trap.x, y: trap.y }
 }
 
 /** Les mâchoires lâchent `player`. */
@@ -6893,33 +6985,47 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
     me.visionBoostSteps = Math.max(0, visionBoost - (floorHas(mapState, 'night') ? FLOOR_RULES.nightTorchBurn : 1))
   }
   noteEventStep(run, pid, mapState, nx, ny)
-  noteStormStep(run, pid, mapState, { x: px, y: py }, nx, ny)
+  // la brûlure d'un jet de flammes le suit, pas après pas
+  const burnEvent = noteBurnStep(run, pid)
+  // mort sur la carte (brûlure, brume, piège) : seul il a repris plus loin, à plusieurs il gît là où il est tombé — le pas s'arrête là
+  if (burnEvent?.fell) {
+    syncCoopGate(run, map.id)
+    return { ok: true, fell: 'burn', dead: Boolean(me.dead), burnEvent }
+  }
+  if (noteStormStep(run, pid, mapState, { x: px, y: py }, nx, ny)) {
+    syncCoopGate(run, map.id)
+    return { ok: true, fell: 'mist', dead: Boolean(me.dead), burnEvent }
+  }
   syncCoopGate(run, map.id)
 
   const trap = trapAtPosition(run, nx, ny, map.id)
   let trapEvent = trap ? triggerTrap(run, pid, trap, { x: px, y: py }) : null
   // se jeter sous un rocher qui roule, c'est le prendre aussi
   const rock = rollingBoulderAt(mapState, nx, ny)
-  if (rock && !rock.boulder.hit.includes(pid)) {
+  if (rock && !trapEvent?.fell && !rock.boulder.hit.includes(pid)) {
     trapEvent = boulderHit(run, pid, rock)
+  }
+  if (trapEvent?.fell) {
+    syncCoopGate(run, map.id)
+    return { ok: true, fell: 'trap', dead: Boolean(me.dead), trapEvent, burnEvent }
   }
 
   const enemy = enemyAtPosition(run, nx, ny, map.id)
   if (enemy) {
     startCombat(run, pid, enemy)
-    return { ok: true, combat: true, trapEvent }
+    return { ok: true, combat: true, trapEvent, burnEvent }
   }
   const adjacentEnemy = enemyAdjacentToPosition(run, nx, ny, map.id)
   if (adjacentEnemy) {
     startCombat(run, pid, adjacentEnemy)
-    return { ok: true, combat: true, trapEvent }
+    return { ok: true, combat: true, trapEvent, burnEvent }
   }
   // à côté d'un combat d'allié : on le rejoint
   const besideFight = ensureMapState(run, map.id).enemies.find(
     (entry) => entry.alive && Math.abs(entry.x - nx) + Math.abs(entry.y - ny) === 1 && enemyInCombat(run, map.id, entry.id),
   )
   if (besideFight && joinCombat(run, pid, combatHoldingEnemy(run, map.id, besideFight.id))) {
-    return { ok: true, combat: true, joined: true, trapEvent }
+    return { ok: true, combat: true, joined: true, trapEvent, burnEvent }
   }
 
   const deferPortalTransition = options.deferPortalTransition ?? false
@@ -6927,12 +7033,12 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (portal) {
     if (portal.type === 'exit' && !mapState.bossDefeated) {
       appendLog(run, pid, lockedExitLine(mapState))
-      return { ok: true, blockedExit: true, bossesLeft: bossesAlive(mapState).length, trapEvent }
+      return { ok: true, blockedExit: true, bossesLeft: bossesAlive(mapState).length, trapEvent, burnEvent }
     }
     if (deferPortalTransition) {
-      return { ok: true, portalPrompt: portal, trapEvent }
+      return { ok: true, portalPrompt: portal, trapEvent, burnEvent }
     }
-    return { ...resolvePortal(run, pid, portal, mapState), trapEvent }
+    return { ...resolvePortal(run, pid, portal, mapState), trapEvent, burnEvent }
   }
 
   const chest = chestAtPosition(run, nx, ny, map.id)
@@ -6940,7 +7046,7 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
     appendLog(run, pid, 'Un coffre ancien est à proximité. Ouvre-le pour récupèrer son contenu.')
   }
 
-  return { ok: true, trapEvent }
+  return { ok: true, trapEvent, burnEvent }
 }
 
 function consumeCooldowns(cooldowns) {
@@ -8115,9 +8221,10 @@ function resolvePlayerDeath(run, pid) {
 
   const penalty = Math.floor(me.gold * 0.2)
   me.gold = Math.max(0, me.gold - penalty)
-  me.position = { ...currentMapState(run, pid).start }
   syncVitals(run, pid, true)
+  delete me.burning
   appendLog(run, pid, `Defaite: respawn et perte de ${penalty} or.`)
+  me.position = respawnCell(run, pid)
 }
 
 /** Les statistiques d'un ennemi au combat, pour le joueur `pid` (difficulté, étage, réglage). */
@@ -8180,6 +8287,7 @@ function resolveGroupDeath(run, pid) {
 
   me.hp = 0
   me.dead = true
+  delete me.burning
   if (me.snared) releaseSnare(run, me)
   writeLog(run, pid, 'Tu es tombé. Un allié peut te relever avec une pierre de résurrection.')
   if (combat && group) {
@@ -8224,9 +8332,9 @@ export function giveUpAfterDeath(run, pid) {
   me.dead = false
   const penalty = Math.floor(me.gold * 0.2)
   me.gold = Math.max(0, me.gold - penalty)
-  me.position = { ...currentMapState(run, pid).start }
   syncVitals(run, pid, true)
   appendLog(run, pid, `Tu reprends tes esprits au départ de la carte (-${penalty} or).`)
+  me.position = respawnCell(run, pid)
   return { ok: true, penalty }
 }
 
@@ -10261,6 +10369,7 @@ export function enterHub(run, pid, returnToMapId = null) {
   }
   me.phase = 'hub'
   me.hubReturnMapId = returnToMapId ?? null
+  delete me.burning
   const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'
   if (returnToMapId) {
     appendLog(run, pid, `Campement. Prépare-toi avant de continuer.`)

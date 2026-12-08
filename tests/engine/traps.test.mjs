@@ -196,16 +196,145 @@ test('jet de flammes : on se brûle en marchant dessus quand il crache, pas quan
     moved = engine.attemptMove(run, 'p1', side.dx, side.dy)
     assert.equal(moved.trapEvent?.type, 'flame')
     assert.equal(moved.trapEvent.hpLost, burn)
-    assert.equal(me.hp, full - burn * 2)
-    // il ne tue pas : le dernier point de vie reste
-    me.hp = 3
-    me.position = { x: side.x, y: side.y }
-    engine.attemptMove(run, 'p1', side.dx, side.dy)
-    assert.equal(me.hp, 1)
-    // et il ne s'épuise pas
+    // (s'il avait pris feu au premier jet, ce pas lui a coûté aussi une morsure de la brûlure)
+    assert.equal(me.hp, full - burn * 2 - (moved.burnEvent?.hpLost ?? 0))
+    // il ne s'épuise pas
     assert.equal(trap.triggered, false)
+    // il peut tuer : le dernier point de vie y passe — seul, on reprend au départ, 20 % d'or en moins
+    delete me.burning
+    me.hp = 3
+    me.gold = 500
+    me.position = { x: side.x, y: side.y }
+    const last = engine.attemptMove(run, 'p1', side.dx, side.dy)
+    assert.deepEqual([last.ok, last.fell, last.dead, last.trapEvent.fell, last.trapEvent.hpLost], [true, 'trap', false, true, 3])
+    assert.deepEqual([me.deaths, me.gold], [1, 400])
+    assert.deepEqual(me.position, state.start)
+    assert.equal(me.hp, engine.derivedStats(run, 'p1').maxHp)
+    assert.deepEqual([me.burning ?? null, last.trapEvent.burnSteps], [null, 0], 'un mort ne prend pas feu')
+    assert.doesNotMatch(me.eventLog.find((line) => /Jet de flammes/.test(line)), /Tu prends feu/)
+    assert.ok(me.eventLog.some((line) => /Les flammes ont eu raison de toi/.test(line)))
     assert.deepEqual(campaignProblems(engine, run), [])
   })
+})
+
+test('jet de flammes : une fois sur deux celui qu’il touche prend feu, et la brûlure le suit pendant cinq pas — elle peut le tuer', () => {
+  const { engine, data } = game
+  assert.deepEqual(data.TRAP_TYPES.flame.burn, { chance: 0.5, steps: 5, damagePercent: 0.02 })
+  const mapId = data.MAP_ORDER[1]
+  seeded(seedWith(mapId, 'flame'), () => {
+    const { run, state, me, map } = heroOn(mapId)
+    clearEnemies(state)
+    calmFloor(state)
+    const trap = state.traps.find((entry) => entry.type === 'flame')
+    const side = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+      .map(([dx, dy]) => ({ x: trap.x + dx, y: trap.y + dy, dx: -dx, dy: -dy }))
+      .find((cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles) && !state.traps.some((other) => other.x === cell.x && other.y === cell.y))
+    // deux cases de sol voisines, loin de tout : pour marcher sans rien déclencher d'autre
+    const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.traps, ...state.chests, ...state.npcs, ...state.resources].filter(Boolean).map((entry) => `${entry.x},${entry.y}`))
+    const free = (x, y) => data.mapIsWalkable(map, x, y, state.tiles) && !busy.has(`${x},${y}`)
+    let walk = null
+    for (let y = 1; y < map.height - 1 && !walk; y += 1) for (let x = 1; x < map.width - 2 && !walk; x += 1) if (free(x, y) && free(x + 1, y)) walk = { x, y }
+    assert.ok(walk, 'deux cases libres pour marcher')
+    engine.syncVitals(run, 'p1', true)
+    const bite = Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * 0.02))
+
+    // prendre feu n'est pas certain : sur beaucoup de jets, à peu près une fois sur deux
+    assert.equal(me.burning ?? null, null)
+    tickUntil(run, () => trap.phase === 'fire')
+    let caught = 0
+    const hits = 80
+    for (let n = 0; n < hits; n += 1) {
+      delete me.burning
+      engine.syncVitals(run, 'p1', true)
+      me.position = { x: side.x, y: side.y }
+      tickUntil(run, () => trap.phase === 'fire')
+      const hit = engine.attemptMove(run, 'p1', side.dx, side.dy)
+      assert.equal(hit.trapEvent.type, 'flame')
+      assert.equal(hit.burnEvent, null, 'le pas qui le brûle ne compte pas encore')
+      if (me.burning) {
+        caught += 1
+        assert.deepEqual([me.burning, hit.trapEvent.burnSteps], [{ steps: 5 }, 5])
+        assert.match(me.eventLog[0], /Tu prends feu : la brûlure te suit 5 pas/)
+      } else {
+        assert.equal(hit.trapEvent.burnSteps, 0)
+        assert.doesNotMatch(me.eventLog[0], /Tu prends feu/)
+      }
+    }
+    assert.ok(caught > hits * 0.3 && caught < hits * 0.7, `il a pris feu ${caught} fois sur ${hits}`)
+
+    // il a pris feu : chaque pas le brûle, cinq fois, puis les flammes s'éteignent
+    me.burning = { steps: 5 }
+    assert.deepEqual(saved(run).players.p1.burning, { steps: 5 }, 'la sauvegarde et les invités le savent')
+    me.position = { ...walk }
+    engine.syncVitals(run, 'p1', true)
+    let hp = me.hp
+    for (let step = 1; step <= 5; step += 1) {
+      const moved = engine.attemptMove(run, 'p1', step % 2 ? 1 : -1, 0)
+      assert.equal(moved.ok, true)
+      assert.deepEqual(moved.burnEvent, { hpLost: bite, left: 5 - step, fell: false }, `pas ${step}`)
+      hp -= bite
+      assert.equal(me.hp, hp)
+      assert.equal(me.burning?.steps ?? 0, 5 - step)
+    }
+    assert.equal(me.burning ?? null, null, 'éteintes au bout de cinq pas')
+    assert.match(me.eventLog[0], /Les flammes qui te brûlaient s’éteignent/)
+    assert.equal(engine.attemptMove(run, 'p1', -1, 0).burnEvent, null, 'plus rien ensuite')
+    assert.equal(me.hp, hp)
+
+    // rester sur place ne coûte rien : la brûlure se compte en pas
+    me.burning = { steps: 2 }
+    engine.tickWorld(run, 4000)
+    assert.deepEqual([me.burning, me.hp], [{ steps: 2 }, hp])
+    // au campement, on éteint les flammes
+    engine.enterHub(run, 'p1', mapId)
+    assert.equal(me.burning ?? null, null)
+    engine.navigateToMap(run, 'p1', mapId)
+
+    // elle peut tuer : le dernier point de vie y passe, et le pas s'arrête là
+    me.burning = { steps: 3 }
+    me.position = { ...walk }
+    me.hp = 1
+    me.gold = 500
+    const last = engine.attemptMove(run, 'p1', 1, 0)
+    assert.deepEqual([last.ok, last.fell, last.dead], [true, 'burn', false])
+    assert.deepEqual(last.burnEvent, { hpLost: 1, left: 0, fell: true })
+    assert.deepEqual([me.deaths, me.gold, me.burning ?? null], [1, 400, null])
+    assert.deepEqual(me.position, state.start, 'seul, il reprend au départ de la carte')
+    assert.ok(me.eventLog.some((line) => /Tes brûlures ont eu raison de toi/.test(line)))
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
+test('chausse-trape : elle peut tuer, comme tout piège', () => {
+  const { engine, data } = game
+  for (let seed = 1; seed < 80; seed += 1) {
+    const done = seeded(seed, () => {
+      const mapId = data.MAP_ORDER[1]
+      const { run, state, me, map } = heroOn(mapId)
+      clearEnemies(state)
+      calmFloor(state)
+      const trap = state.traps.find((entry) => entry.type === 'spike' && !entry.triggered)
+      if (!trap) return false
+      const side = [[1, 0], [-1, 0], [0, 1], [0, -1]]
+        .map(([dx, dy]) => ({ x: trap.x + dx, y: trap.y + dy, dx: -dx, dy: -dy }))
+        .find((cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles) && !state.traps.some((other) => other.x === cell.x && other.y === cell.y))
+      if (!side) return false
+      me.position = { x: side.x, y: side.y }
+      me.hp = 2
+      me.gold = 500
+      const moved = engine.attemptMove(run, 'p1', side.dx, side.dy)
+      assert.deepEqual([moved.ok, moved.fell, moved.dead, moved.trapEvent.type, moved.trapEvent.fell], [true, 'trap', false, 'spike', true])
+      assert.deepEqual([me.deaths, me.gold], [1, 400])
+      assert.deepEqual(me.position, state.start)
+      assert.equal(me.hp, engine.derivedStats(run, 'p1').maxHp)
+      assert.equal((me.preparedBuffs ?? []).length, 0, 'un mort n’emporte pas le malus au combat suivant')
+      assert.ok(me.eventLog.some((line) => /Le piège t’a été fatal/.test(line)))
+      assert.deepEqual(campaignProblems(engine, run), [])
+      return true
+    })
+    if (done) return
+  }
+  assert.fail('aucune chausse-trape trouvée')
 })
 
 test('jet de flammes : il épargne celui qui se bat', () => {
@@ -522,7 +651,7 @@ test('rocher : il se décroche quand on marche sur la dalle, tombe, puis roule u
   })
 })
 
-test('rocher : il blesse celui qu’il rattrape, une seule fois, sans le tuer ; il épargne celui qui se bat', () => {
+test('rocher : il blesse celui qu’il rattrape, une seule fois, et peut l’écraser ; il épargne celui qui se bat', () => {
   const { engine, data } = game
   const { mapId, seed } = boulderMap()
   seeded(seed, () => {
@@ -553,7 +682,9 @@ test('rocher : il blesse celui qu’il rattrape, une seule fois, sans le tuer ; 
     const hits = events.filter((event) => event.type === 'trapHit')
     const mine = hits.filter((event) => event.pid === 'p1')
     assert.equal(mine.length, 1, 'Ana est touchée une fois')
+    assert.equal(data.TRAP_TYPES.boulder.damagePercent, 0.5, 'le rocher enlève la moitié de la vie')
     const expected = Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * data.TRAP_TYPES.boulder.damagePercent))
+    assert.equal(expected, Math.floor(engine.derivedStats(run, 'p1').maxHp / 2))
     assert.deepEqual([mine[0].trap.type, mine[0].trap.hpLost, mine[0].trap.x, mine[0].trap.y], ['boulder', expected, trap.x, trap.y])
     assert.equal(me.hp, full - expected)
     assert.ok(me.eventLog.some((line) => /Le rocher te passe dessus/.test(line)))
@@ -586,14 +717,21 @@ test('rocher : il blesse celui qu’il rattrape, une seule fois, sans le tuer ; 
     assert.equal(hits, 1, 'un seul coup par rocher')
     assert.equal(me.hp, full - Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * data.TRAP_TYPES.boulder.damagePercent)))
   })
-  // il ne tue pas
+  // il peut tuer : le dernier point de vie y passe — seul, on reprend au départ de la carte
   seeded(seed, () => {
-    const { run, me, trap } = boulderSetup(mapId)
+    const { run, state, me, trap } = boulderSetup(mapId)
     engine.attemptMove(run, 'p1', -trap.dir.dx, -trap.dir.dy)
     me.hp = 2
-    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) engine.tickWorld(run, 20)
-    assert.equal(me.hp, 1)
-    assert.ok(!me.dead)
+    me.gold = 500
+    const events = []
+    for (let spent = 0; spent < 12000 && trap.boulder; spent += 20) events.push(...engine.tickWorld(run, 20))
+    const hit = events.find((event) => event.type === 'trapHit' && event.pid === 'p1')
+    assert.deepEqual([hit.trap.type, hit.trap.hpLost, hit.trap.fell, hit.trap.x, hit.trap.y], ['boulder', 2, true, trap.x, trap.y], 'le monde annonce qu’il en est mort, là où il a été touché')
+    assert.deepEqual([me.dead ?? false, me.deaths, me.gold], [false, 1, 400])
+    assert.deepEqual(me.position, state.start)
+    assert.equal(me.hp, engine.derivedStats(run, 'p1').maxHp)
+    assert.ok(me.eventLog.some((line) => /Le rocher t’a écrasé/.test(line)))
+    assert.equal(events.filter((event) => event.type === 'trapHit' && event.pid === 'p1').length, 1, 'il ne le rattrape pas une seconde fois au départ')
   })
 })
 

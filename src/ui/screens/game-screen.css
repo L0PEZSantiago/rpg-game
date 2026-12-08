@@ -109,8 +109,15 @@
   content: ' · ';
 }
 
-.gs .gs-mod.gs-mod--snared.rpg-chip {
+.gs .gs-mod.gs-mod--snared.rpg-chip,
+.gs .gs-mod.gs-mod--burning.rpg-chip {
   cursor: default;
+}
+
+/* le héros brûle : la pastille rougeoie */
+.gs .gs-mod.gs-mod--burning.rpg-chip {
+  color: #ffd9a0;
+  box-shadow: 0 0 0 var(--px-ui) #d9482a, 0 0 10px rgba(255, 120, 40, 0.6);
 }
 
 /* l'événement facultatif : son nom en or, sa progression à la suite */

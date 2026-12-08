@@ -328,6 +328,8 @@ export function createCaveRenderer(canvas) {
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
         const filter = actor.ally ? actor.filter : heroFilter
         stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, filter ? { filter } : {})
+        // il a pris feu dans un jet de flammes : des flammes dansent sur lui tant que la brûlure le suit
+        if (actor.ally ? actor.burning : scene.player.burning) list.push({ burn: true, x: cx, y: top + tile * 0.98, phase: actor.x * 3 + actor.y })
       } else {
         const img = image(actor.src)
         if (!img) continue
@@ -351,6 +353,23 @@ export function createCaveRenderer(canvas) {
         ctx.beginPath()
         ctx.ellipse(item.x, item.y, item.rx, item.ry, 0, 0, Math.PI * 2)
         ctx.fill()
+        continue
+      }
+      if (item.burn) {
+        const unit = Math.max(1, Math.round(tile / ART))
+        const t = performance.now() / 110 + item.phase
+        ctx.globalAlpha = alphaScale
+        // (assez hautes pour se voir du premier coup d'œil : jusqu'à mi-corps)
+        for (let n = 0; n < 6; n += 1) {
+          const height = 5 + Math.round((Math.sin(t * 1.3 + n * 2.1) + 1) * 2)
+          const fx = Math.round(item.x + (n - 2.5) * unit * 2.2 + Math.sin(t + n * 1.7) * unit * 0.7)
+          const base = Math.round(item.y - (n % 3) * unit * 3)
+          for (let k = 0; k < height; k += 1) {
+            ctx.fillStyle = k < 2 ? '#d9482a' : k < height - 2 ? '#ff9a3c' : '#fff3b0'
+            const wide = k < height - 2 ? unit * 3 : k < height - 1 ? unit * 2 : unit
+            ctx.fillRect(fx - Math.round(wide / 2), base - (k + 1) * unit, wide, unit)
+          }
+        }
         continue
       }
       if (item.mark) {

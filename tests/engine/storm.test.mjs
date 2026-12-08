@@ -146,7 +146,7 @@ test('elle se referme d’un cran tous les six pas du groupe, jusqu’à l’ant
   }, { players: 2 })
 })
 
-test('dans la brume : chaque pas ronge 4 % des points de vie, jamais le dernier ; on n’y voit qu’à un pas', () => {
+test('dans la brume : chaque pas ronge 4 % des points de vie ; on n’y voit qu’à un pas', () => {
   const { engine } = game
   withFloor('thick_mist', ({ run, mapId, state, me }) => {
     const { storm } = state
@@ -164,11 +164,6 @@ test('dans la brume : chaque pas ronge 4 % des points de vie, jamais le dernier 
     assert.ok(state.discovered.length <= 9, `on n’y voit qu’à un pas (${state.discovered.length} cases)`)
     engine.attemptMove(run, 'p1', -out.dx, -out.dy)
     assert.equal(me.hp, full - 2 * bite)
-    me.hp = 2
-    engine.attemptMove(run, 'p1', out.dx, out.dy)
-    assert.equal(me.hp, 1, 'jamais le dernier point de vie')
-    engine.attemptMove(run, 'p1', -out.dx, -out.dy)
-    assert.equal(me.hp, 1)
     assert.ok(!me.dead)
 
     // on est prévenu en y entrant, pas à chaque pas ; dans la zone claire, rien ne ronge
@@ -439,4 +434,134 @@ test('cache secrète : le levier dit où est le coffre, et une lumière le signa
     })
   }
   assert.ok(seen >= 5, `des caches ont été ouvertes (${seen})`)
+})
+
+test('la brume tue celui qui s’y attarde : seul, il reprend à la lisière de la zone claire — la brume, elle, ne recule pas', () => {
+  const { engine, data } = game
+  assert.match(engine.FLOOR_MODIFIERS.thick_mist.text, /jusqu’à tuer/)
+  /** La zone claire réduite à l'antre du boss, Ana loin dans la brume, sur une case d'où elle peut faire un pas. */
+  const deepInMist = ({ run, mapId, state, me }) => {
+    const { storm } = state
+    storm.steps = 6 * (storm.start - 3)
+    storm.radius = 3
+    const out = pairOf(run, mapId, (a, b) => far(a, storm) > 5 && far(b, storm) > 5 && (a.x !== state.start.x || a.y !== state.start.y) && (b.x !== state.start.x || b.y !== state.start.y))
+    me.position = { ...out.a }
+    engine.syncVitals(run, 'p1', true)
+    return { out, bite: Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * 0.04)) }
+  }
+
+  // seul, en normal : le pas de trop le tue — il repart du départ, toute sa vie, 20 % de son or en moins
+  withFloor('thick_mist', (found) => {
+    const { run, state, me } = found
+    const { out, bite } = deepInMist(found)
+    const { storm } = state
+    me.gold = 500
+    // il lui reste de quoi faire un pas : ce pas-là ne le tue pas
+    me.hp = bite + 1
+    let moved = engine.attemptMove(run, 'p1', out.dx, out.dy)
+    assert.deepEqual([moved.ok, moved.fell ?? null, me.hp], [true, null, 1], 'un point de vie : encore debout')
+    assert.equal(me.deaths, 0)
+    // le suivant, si
+    moved = engine.attemptMove(run, 'p1', -out.dx, -out.dy)
+    assert.deepEqual([moved.ok, moved.fell, moved.dead], [true, 'mist', false])
+    assert.equal(me.deaths, 1)
+    assert.equal(me.hp, engine.derivedStats(run, 'p1').maxHp, 'toute sa vie')
+    assert.equal(me.gold, 400, 'la défaite lui coûte 20 % de son or')
+    assert.ok(!me.dead && !run.gameOver)
+    assert.ok(me.eventLog.some((line) => /La brume a eu raison de toi/.test(line)))
+    // la brume ne recule pas (elle ne se dissipe qu'à la mort du boss) : le départ y est noyé, il reprend
+    // donc à la lisière de la zone claire — sinon il mourrait de nouveau avant d'en être sorti
+    assert.deepEqual([storm.radius, storm.steps], [3, 6 * (storm.start - 3) + 2], 'la zone claire n’a pas bougé (deux pas de plus)')
+    assert.ok(far(state.start, storm) > storm.radius, 'le départ est dans la brume')
+    assert.ok(far(me.position, storm) <= storm.radius, 'il reprend dans la zone claire')
+    assert.equal(state.tiles[me.position.y][me.position.x], '.')
+    assert.ok(!state.enemies.some((enemy) => enemy.alive && enemy.x === me.position.x && enemy.y === me.position.y), 'pas sur le boss')
+    // … le plus près possible du départ
+    const closer = floorOf(state.tiles).filter((cell) => far(cell, storm) <= storm.radius && Math.hypot(cell.x - state.start.x, cell.y - state.start.y) < Math.hypot(me.position.x - state.start.x, me.position.y - state.start.y) - 0.01)
+    assert.ok(closer.every((cell) => state.enemies.some((enemy) => enemy.alive && Math.abs(enemy.x - cell.x) + Math.abs(enemy.y - cell.y) <= 1)), 'aucune case libre plus proche du départ, hors de portée du boss')
+    assert.ok(me.eventLog.some((line) => /à la lisière de la zone claire/.test(line)))
+    assert.deepEqual(campaignProblems(engine, run), [])
+    // un monstre posté contre cette case : la fois suivante, il reprend ailleurs, hors de sa portée
+    const first = { ...me.position }
+    const sentry = state.enemies.find((enemy) => !enemy.isBoss)
+    Object.assign(sentry, { alive: true, x: first.x + 1, y: first.y })
+    me.position = { ...out.a }
+    me.hp = 1
+    assert.equal(engine.attemptMove(run, 'p1', out.dx, out.dy).fell, 'mist')
+    assert.ok(far(me.position, storm) <= storm.radius)
+    assert.ok(Math.abs(sentry.x - me.position.x) + Math.abs(sentry.y - me.position.y) > 1, 'pas au contact d’un monstre')
+    assert.notDeepEqual(me.position, first)
+    assert.deepEqual(engine.hydrateRun(saved(run)).world.maps[found.mapId].storm, storm)
+  })
+
+  // une idole de renaissance le garde debout, sur place, à la moitié de sa vie : la brume ne recule pas
+  withFloor('thick_mist', (found) => {
+    const { run, state, me } = found
+    const { out } = deepInMist(found)
+    me.materials.revive_charm = 1
+    me.hp = 1
+    const moved = engine.attemptMove(run, 'p1', out.dx, out.dy)
+    assert.deepEqual([moved.fell, moved.dead], ['mist', false])
+    assert.deepEqual(me.position, out.b, 'il reste où il est')
+    assert.equal(me.hp, Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp * 0.5)))
+    assert.equal(me.materials.revive_charm, 0)
+    assert.equal(state.storm.radius, 3, 'la brume ne bouge pas')
+  })
+
+  // en hardcore, c'est la fin de la campagne
+  for (let seed = 1; seed < 400; seed += 1) {
+    const done = seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'hardcore' })
+      const mapId = data.MAP_ORDER[3]
+      engine.navigateToMap(run, 'p1', mapId)
+      const state = run.world.maps[mapId]
+      if (!state.modifiers.includes('thick_mist')) return false
+      state.modifiers = ['thick_mist']
+      state.event = null
+      state.traps = []
+      for (const enemy of state.enemies) if (!enemy.isBoss) enemy.alive = false
+      const me = run.players.p1
+      const { out } = deepInMist({ run, mapId, state, me })
+      me.hp = 1
+      const moved = engine.attemptMove(run, 'p1', out.dx, out.dy)
+      assert.equal(moved.fell, 'mist')
+      assert.deepEqual([run.gameOver, run.hardcoreDeath], [true, true], 'mort définitive')
+      return true
+    })
+    if (done) break
+    assert.ok(seed < 399, 'aucune graine ne donne la brume en hardcore')
+  }
+})
+
+test('à plusieurs, la brume laisse à terre celui qu’elle tue : ses alliés sont prévenus ; s’il abandonne, il reprend à la lisière de la zone claire', () => {
+  const { engine } = game
+  withFloor('thick_mist', ({ run, mapId, state, me }) => {
+    const bo = run.players.p2
+    const { storm } = state
+    storm.steps = 6 * (storm.start - 3)
+    storm.radius = 3
+    const out = pairOf(run, mapId, (a, b) => far(a, storm) > 5 && far(b, storm) > 5)
+    me.position = { ...out.a }
+    for (const pid of run.playerOrder) engine.syncVitals(run, pid, true)
+    me.gold = 500
+    me.hp = 1
+    const noticesBefore = (bo.notices ?? []).length
+    const moved = engine.attemptMove(run, 'p1', out.dx, out.dy)
+    assert.deepEqual([moved.ok, moved.fell, moved.dead], [true, 'mist', true])
+    assert.deepEqual([me.dead, me.hp, me.deaths], [true, 0, 1])
+    assert.deepEqual(me.position, out.b, 'il gît là où il est tombé')
+    assert.equal(storm.radius, 3)
+    assert.match(bo.eventLog[0], /Ana est tombé dans la brume/)
+    assert.ok((bo.notices ?? []).length > noticesBefore && /Ana est tombé dans la brume/.test(bo.notices.at(-1).text), 'Bo le voit à l’écran')
+    // à terre, on ne marche plus : la brume ne le ronge pas davantage
+    assert.equal(engine.attemptMove(run, 'p1', -out.dx, -out.dy).ok, false)
+    // il abandonne : la brume ne recule pas, il reprend à la lisière de la zone claire
+    const stepsBefore = storm.steps
+    const gave = engine.giveUpAfterDeath(run, 'p1')
+    assert.equal(gave.ok, true)
+    assert.deepEqual([me.dead, me.gold], [false, 400])
+    assert.deepEqual([storm.radius, storm.steps], [3, stepsBefore])
+    assert.ok(far(me.position, storm) <= storm.radius && far(state.start, storm) > storm.radius)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  }, { players: 2 })
 })
