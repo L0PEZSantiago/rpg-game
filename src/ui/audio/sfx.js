@@ -488,6 +488,26 @@ const RECIPES = {
     ;[[49, 3.2, 0.12], [98, 3.0, 0.2], [116.5, 2.4, 0.07], [147, 2.2, 0.06], [196, 1.8, 0.05], [246, 1.4, 0.03]].forEach(([freq, dur, gain]) => tone({ type: 'sine', from: freq, dur, gain }))
     noise({ from: 900, to: 300, dur: 0.08, gain: 0.05, q: 1 })
   },
+  /** le coup de grâce : un choc sec, un cri qui se brise */
+  'cine-blow': () => {
+    tone({ type: 'sine', from: 140, to: 34, dur: 0.5, gain: 0.42 })
+    noise({ from: 2400, to: 300, dur: 0.25, gain: 0.16, q: 0.7 })
+    swell({ type: 'sawtooth', from: 190, to: 70, at: 0.12, dur: 1.1, gain: 0.07, peak: 0.15 })
+  },
+  /** un regard qui s'éteint : une plainte qui descend */
+  'cine-whimper': () => {
+    swell({ type: 'triangle', from: 330, to: 150, dur: 0.75, gain: 0.07, peak: 0.2 })
+    swell({ type: 'sine', from: 165, to: 80, dur: 0.75, gain: 0.08, peak: 0.2 })
+  },
+  /** le brasier qui retombe : un souffle qui s'éloigne */
+  'cine-calm': () => {
+    noise({ from: 900, to: 140, dur: 2.2, gain: 0.07, q: 0.6 })
+    swell({ type: 'sine', from: 70, to: 46, dur: 2.2, gain: 0.12, peak: 0.1 })
+  },
+  /** le silence après lui : un accord clair, tenu */
+  'cine-rest': () => {
+    ;[[196, 0], [246.9, 0.12], [293.7, 0.24], [392, 0.4]].forEach(([freq, at]) => swell({ type: 'sine', from: freq, at, dur: 2.6, gain: 0.05, peak: 0.12 }))
+  },
   /** crachat de venin : le jet, l'éclaboussure */
   'fx-spit': () => {
     noise({ from: 2200, to: 900, dur: 0.1, gain: 0.08, q: 1.5 })

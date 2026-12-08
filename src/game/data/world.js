@@ -27,7 +27,7 @@ export const MAPS = {
         x: 5,
         y: 1,
         portrait: ROGUE_ASSET,
-        dialogue: 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?',
+        dialogue: 'Vingt-et-un, pas un point de plus : qui dépasse perd sa mise. Moi, à dix-sept, je m’arrête. Tu poses la tienne ?',
       },
       {
         id: 'npc_cartographer',

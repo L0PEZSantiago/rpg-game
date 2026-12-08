@@ -1,13 +1,15 @@
 <script setup>
 /**
- * La cinématique d'un boss qui change de phase : une courte scène entre deux bandes noires, en quatre
- * plans (le déroulé et ses bruitages sont dans fx/bossCinematic.js).
+ * La cinématique d'un boss : une courte scène entre deux bandes noires, en quatre plans (le déroulé et
+ * ses bruitages sont dans fx/bossCinematic.js). Deux scènes : il change de phase, ou il meurt.
  *
  *   scene : {
- *     name, title, text      le boss, le nom de la phase, la phrase qui l'accompagne
- *     phase, of              la phase qui s'ouvre (0 = la première) et leur nombre
- *     wounded, roar          { src, w, h, ground } : l'ancienne allure qui chancelle, la nouvelle qui rugit
- *     closeUp                { src, w, h, eyes } : le gros plan (une tête dont l'œil s'ouvre)
+ *     kind                   'phase' (par défaut) ou 'death'
+ *     name, title, text      le boss, le titre du carton, la phrase qui l'accompagne
+ *     phase, of              la phase qui s'ouvre (0 = la première) et leur nombre ; à sa mort, sa dernière phase
+ *     wounded, roar          { src, w, h, ground } : l'ancienne allure qui chancelle, la nouvelle qui rugit   (phase)
+ *     stand, fall            { src, w, h, ground } : debout sous le dernier coup, puis il s'effondre         (death)
+ *     closeUp                { src, w, h, eyes } : le gros plan (une tête dont l'œil s'ouvre — ou se ferme)
  *     panels                 combien de têtes dans le gros plan (1, ou 3 côte à côte)
  *     backdrop               'volcano' ou '' : le décor du plan large
  *     group                  vrai si l'on se bat à plusieurs (le combat attend alors tout le monde)
@@ -25,13 +27,20 @@ const props = defineProps({
 })
 const emit = defineEmits(['skip', 'done'])
 
-const shot = ref('fall')
+const death = computed(() => props.scene.kind === 'death')
+const shot = ref(props.scene.kind === 'death' ? 'blow' : 'fall')
 const calm = ref(false)
 const skipButton = ref(null)
 let timers = []
 
-/** Le décor montre l'ancienne phase jusqu'au rugissement, puis la nouvelle. */
-const setPhase = computed(() => (shot.value === 'fall' || shot.value === 'wake' ? Math.max(0, props.scene.phase - 1) : props.scene.phase))
+/**
+ * Le décor du plan large. Changement de phase : l'ancienne phase jusqu'au rugissement, puis la nouvelle.
+ * Mort : sa dernière phase jusqu'à la chute, puis le calme (le volcan retombe).
+ */
+const setPhase = computed(() => {
+  if (death.value) return shot.value === 'blow' || shot.value === 'dusk' ? props.scene.phase : 0
+  return shot.value === 'fall' || shot.value === 'wake' ? Math.max(0, props.scene.phase - 1) : props.scene.phase
+})
 const shortName = computed(() => String(props.scene.name ?? '').split(',')[0])
 /** (pas de retour à la ligne juste avant un deux-points ou un point d'exclamation) */
 const sentence = computed(() => String(props.scene.text ?? '').replace(/ ([:;!?])/g, ' $1'))
@@ -50,7 +59,7 @@ function beastStyle(art) {
 /** Les têtes du gros plan : celles des côtés ouvrent l'œil d'abord, celle du milieu en dernier. */
 const panels = computed(() => {
   const count = Math.max(1, props.scene.panels ?? 1)
-  const timings = closeUpTimings(count)
+  const timings = closeUpTimings(count, death.value ? 'death' : 'phase')
   const order = count === 3 ? [0, 2, 1] : Array.from({ length: count }, (_, index) => index)
   const art = props.scene.closeUp
   return Array.from({ length: count }, (_, index) => {
@@ -90,7 +99,7 @@ function onKey(event) {
 
 onMounted(() => {
   calm.value = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
-  const plan = cinematicPlan({ panels: props.scene.panels ?? 1, calm: calm.value })
+  const plan = cinematicPlan({ kind: death.value ? 'death' : 'phase', panels: props.scene.panels ?? 1, calm: calm.value })
   shot.value = plan.shots[0].id
   for (const step of plan.shots.slice(1)) timers.push(window.setTimeout(() => { shot.value = step.id }, step.at))
   for (const cue of plan.cues) timers.push(window.setTimeout(() => playSfx(cue.sfx), cue.at))
@@ -107,7 +116,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="bc" :data-shot="shot" :data-phase="scene.phase" :data-calm="calm || null" :data-panels="panels.length" role="dialog" aria-modal="true" :aria-label="`${scene.name} : ${scene.title}`">
+  <div class="bc" :data-kind="death ? 'death' : 'phase'" :data-shot="shot" :data-phase="scene.phase" :data-calm="calm || null" :data-panels="panels.length" role="dialog" aria-modal="true" :aria-label="`${scene.name} : ${scene.title}`">
     <div class="bc__frame">
       <!-- plan large : le décor, la bête, ce que soulève son cri -->
       <div class="bc__shake">
@@ -122,9 +131,15 @@ onBeforeUnmount(() => {
           </div>
           <div v-else class="bc__set bc__set--stone" aria-hidden="true"></div>
           <i class="bc__rays" aria-hidden="true"></i>
-          <div class="bc__beast bc__beast--wounded" :style="beastStyle(scene.wounded)" aria-hidden="true"></div>
-          <div class="bc__beast bc__beast--roar" :style="beastStyle(scene.roar)" aria-hidden="true"></div>
-          <i v-for="n in 3" :key="`ring${n}`" class="bc__ring" :style="{ animationDelay: `${0.05 + (n - 1) * 0.28}s` }" aria-hidden="true"></i>
+          <template v-if="death">
+            <div class="bc__beast bc__beast--stand" :style="beastStyle(scene.stand)" aria-hidden="true"></div>
+            <div class="bc__beast bc__beast--drop" :style="beastStyle(scene.fall)" aria-hidden="true"></div>
+          </template>
+          <template v-else>
+            <div class="bc__beast bc__beast--wounded" :style="beastStyle(scene.wounded)" aria-hidden="true"></div>
+            <div class="bc__beast bc__beast--roar" :style="beastStyle(scene.roar)" aria-hidden="true"></div>
+          </template>
+          <i v-for="n in 3" :key="`ring${n}`" class="bc__ring" :style="{ '--ring': n - 1 }" aria-hidden="true"></i>
           <i v-for="(spark, index) in sparks" :key="`spark${index}`" class="bc__spark" :style="spark" aria-hidden="true"></i>
         </div>
       </div>
@@ -145,12 +160,12 @@ onBeforeUnmount(() => {
 
       <!-- le carton : le nom de la phase, la vie qui revient -->
       <div class="bc__card">
-        <p class="bc__kicker">Phase {{ scene.phase + 1 }} sur {{ scene.of }}</p>
+        <p class="bc__kicker">{{ death ? 'Victoire' : `Phase ${scene.phase + 1} sur ${scene.of}` }}</p>
         <h2 class="bc__title">{{ scene.title }}</h2>
         <i class="bc__rule" aria-hidden="true"></i>
         <p class="bc__name">{{ scene.name }}</p>
         <div class="bc__life" aria-hidden="true"><i></i></div>
-        <p class="bc__regen">{{ shortName }} retrouve toute sa vie.</p>
+        <p v-if="!death" class="bc__regen">{{ shortName }} retrouve toute sa vie.</p>
         <p v-if="sentence" class="bc__text">{{ sentence }}</p>
       </div>
 
@@ -176,6 +191,9 @@ onBeforeUnmount(() => {
   --bar: 12vh;
   /* de combien la caméra remonte pour le carton : la bête au-dessus, le texte en dessous */
   --lift: -7%;
+  /* à sa mort : de combien elle s'approche du corps, et le remonte */
+  --rest-zoom: 1.4;
+  --rest-lift: -24%;
   position: fixed;
   inset: 0;
   z-index: 400;
@@ -606,7 +624,7 @@ onBeforeUnmount(() => {
 }
 
 .bc[data-shot='roar'] .bc__ring {
-  animation: bc-ring 1s cubic-bezier(0.1, 0.6, 0.3, 1) forwards;
+  animation: bc-ring 1s cubic-bezier(0.1, 0.6, 0.3, 1) calc(0.05s + var(--ring) * 0.28s) forwards;
 }
 
 .bc[data-shot='roar'] .bc__spark,
@@ -649,11 +667,120 @@ onBeforeUnmount(() => {
   animation: bc-fade-in 0.5s ease-in both;
 }
 
+/* ── sa mort ── */
+.bc__beast--stand {
+  filter: drop-shadow(0 0 2.6cqh rgba(255, 120, 40, 0.75));
+  animation: bc-strip 0.5s steps(6) infinite, bc-stagger 1.9s ease-out both;
+}
+
+.bc__beast--drop {
+  display: none;
+  animation: bc-open 1.5s steps(5, end) 0.25s both;
+}
+
+/* 1. le dernier coup : un éclair, tout tremble, il vacille */
+.bc[data-shot='blow'] .bc__cam {
+  animation: bc-cam-blow 1.9s cubic-bezier(0.1, 0.7, 0.2, 1) both;
+}
+
+.bc[data-shot='blow'] .bc__shake {
+  animation: bc-shake 1.2s linear both;
+}
+
+.bc[data-shot='blow'] .bc__flash {
+  animation: bc-flash 0.8s ease-out both;
+}
+
+.bc[data-shot='blow'] .bc__pulse {
+  animation: bc-pang 1.9s linear both;
+}
+
+/* 2. gros plan : les regards s'éteignent (la même planche, à l'envers), puis la tête passe dans l'ombre */
+.bc[data-shot='dusk'] .bc__shake {
+  visibility: hidden;
+}
+
+.bc[data-shot='dusk'] .bc__close {
+  display: grid;
+}
+
+.bc[data-shot='dusk'] .bc__cut {
+  animation: bc-cut 0.32s linear both;
+}
+
+.bc[data-kind='death'] .bc__eye {
+  animation:
+    bc-open var(--open-dur) steps(5, end) var(--open-delay) both reverse,
+    bc-dusk 0.7s ease-in calc(var(--open-delay) + var(--open-dur) * 0.7) both;
+}
+
+.bc[data-kind='death'] .bc__panel::after {
+  animation: bc-heat 0.7s ease-in calc(var(--open-delay) + var(--open-dur) * 0.2) both reverse;
+}
+
+.bc[data-kind='death'][data-panels='3'] .bc__panel {
+  animation-delay: 0s;
+}
+
+/* 3. il s'effondre : la poussière se lève quand il touche le sol, le volcan retombe */
+.bc[data-shot='drop'] .bc__beast--stand,
+.bc[data-shot='rest'] .bc__beast--stand,
+.bc[data-kind='death'][data-shot='out'] .bc__beast--stand {
+  display: none;
+}
+
+.bc[data-shot='drop'] .bc__beast--drop,
+.bc[data-shot='rest'] .bc__beast--drop,
+.bc[data-kind='death'][data-shot='out'] .bc__beast--drop {
+  display: block;
+}
+
+.bc[data-shot='drop'] .bc__cam {
+  animation: bc-cam-drop 2.7s ease-out both;
+}
+
+.bc[data-shot='drop'] .bc__shake {
+  animation: bc-thud 0.5s linear 1.25s both;
+}
+
+.bc[data-shot='drop'] .bc__ring {
+  top: calc(var(--ground) - 3 * var(--u));
+  border-color: rgba(190, 170, 150, 0.7);
+  animation: bc-dust 1.2s ease-out calc(1.25s + var(--ring) * 0.16s) forwards;
+}
+
+/* 4. le silence : le carton, sa barre de vie qui se vide */
+.bc[data-shot='rest'] .bc__cam,
+.bc[data-kind='death'][data-shot='out'] .bc__cam {
+  animation: bc-cam-rest 3.6s ease-out both;
+}
+
+.bc[data-shot='rest'] .bc__shade,
+.bc[data-kind='death'][data-shot='out'] .bc__shade {
+  opacity: 1;
+  animation: bc-fade-in 0.8s ease-out both;
+}
+
+.bc[data-shot='rest'] .bc__card,
+.bc[data-kind='death'][data-shot='out'] .bc__card {
+  display: grid;
+}
+
+.bc[data-kind='death'] .bc__life i {
+  animation: bc-drain 1.5s cubic-bezier(0.3, 0.6, 0.2, 1) 1.2s both;
+}
+
+.bc[data-kind='death'] .bc__title {
+  text-shadow: 0 0 22px rgba(255, 214, 150, 0.55), 0 2px 0 #2a0a06;
+}
+
 /* ── écran debout : bandes plus hautes, les trois têtes l'une sous l'autre ── */
 @media (orientation: portrait) {
   .bc {
     --bar: 15vh;
     --lift: -14%;
+    --rest-zoom: 1.15;
+    --rest-lift: -20%;
   }
 
   .bc[data-panels='3'] .bc__close {
@@ -872,6 +999,59 @@ onBeforeUnmount(() => {
 
 @keyframes bc-fill {
   from { transform: scaleX(0); }
+}
+
+@keyframes bc-stagger {
+  0% { rotate: 0deg; filter: brightness(2.4) drop-shadow(0 0 2.6cqh rgba(255, 120, 40, 0.75)); }
+  12% { rotate: -5deg; translate: -3% 0; }
+  30% { rotate: 4deg; translate: 2% 0; filter: brightness(1) drop-shadow(0 0 2.6cqh rgba(255, 120, 40, 0.75)); }
+  55% { rotate: -2.5deg; translate: -1% 0; }
+  80% { rotate: 1.5deg; }
+  100% { rotate: 0deg; translate: 0 0; filter: brightness(0.8) saturate(0.8); }
+}
+
+@keyframes bc-cam-blow {
+  from { transform: scale(1.5) translateY(4%); }
+  to { transform: scale(1.22); }
+}
+
+@keyframes bc-pang {
+  0%, 38%, 100% { opacity: 0; }
+  46% { opacity: 0.65; }
+  56% { opacity: 0.25; }
+  62% { opacity: 0.5; }
+  80% { opacity: 0; }
+}
+
+@keyframes bc-dusk {
+  to { filter: brightness(0.3) saturate(0.5); }
+}
+
+@keyframes bc-cam-drop {
+  from { transform: scale(1.3) translateY(2%); }
+  to { transform: scale(1.14); }
+}
+
+@keyframes bc-thud {
+  0%, 100% { translate: 0 0; }
+  20% { translate: 0 1.2cqh; }
+  45% { translate: 0 -0.6cqh; }
+  70% { translate: 0 0.3cqh; }
+}
+
+@keyframes bc-dust {
+  from { opacity: 0.8; scale: 0.6 0.16; }
+  to { opacity: 0; scale: 6.5 1.3; }
+}
+
+/* (la caméra s'approche du corps et le remonte au-dessus du carton) */
+@keyframes bc-cam-rest {
+  from { transform: scale(1.14); }
+  to { transform: translateY(var(--rest-lift)) scale(var(--rest-zoom)); }
+}
+
+@keyframes bc-drain {
+  to { transform: scaleX(0); }
 }
 
 /* mouvement réduit : le carton seul, immobile */

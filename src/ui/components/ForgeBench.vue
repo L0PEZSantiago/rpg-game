@@ -11,8 +11,7 @@ import { GLYPHS } from '../icons/glyphs'
  *
  *   items   : Cases + { equipped, level }
  *   detail  : fiche de la pièce choisie (voir ItemSheet) ou null
- *   upgrade : null | { next, costs, rate, affordable, shard: null | { cost, stock, style, enabled }, bossShardsBack }
- *             (bossShardsBack : les éclats de boss qu'un échec rendrait)
+ *   upgrade : null | { next, costs, rate, affordable, shard: null | { cost, stock, style, enabled } }
  *   ascend  : null | { label, color, costs, rate, affordable }
  *   costs   : [{ key, icon? | style?, label, owned, needed, enough }]
  *   result  : null | { tone: 'good' | 'bad' | 'error', text, sub? }
@@ -71,7 +70,7 @@ function rateLabel(rate) {
         <header class="anvil__block-head">
           <img :src="GLYPHS.hammer" alt="" />
           <strong>Améliorer en +{{ upgrade.next }}</strong>
-          <span class="rpg-chip anvil__rate" :class="rateClass(upgrade.rate)" v-tip="upgrade.rate >= 1 ? 'Réussite garantie' : `Chance de réussite — en cas d’échec, la pièce perd un niveau${upgrade.bossShardsBack ? ' ; les éclats de boss sont rendus' : ''}`">
+          <span class="rpg-chip anvil__rate" :class="rateClass(upgrade.rate)" v-tip="upgrade.rate >= 1 ? 'Réussite garantie' : 'Chance de réussite — en cas d’échec, la pièce perd un niveau'">
             <img :src="GLYPHS.dice" alt="" />{{ rateLabel(upgrade.rate) }}
           </span>
         </header>
@@ -82,7 +81,6 @@ function rateLabel(rate) {
             <b>{{ cost.owned }}</b>/{{ cost.needed }}
           </span>
         </div>
-        <p v-if="upgrade.bossShardsBack" class="anvil__note">Échec : éclats de boss rendus.</p>
         <RpgCheckbox v-if="upgrade.shard" v-model="useShard" class="anvil__shard" :disabled="!upgrade.shard.enabled">
           <i class="rpg-mat" :style="upgrade.shard.style"></i>
           Protéger du recul · {{ upgrade.shard.stock }}/{{ upgrade.shard.cost }}
@@ -311,12 +309,6 @@ function rateLabel(rate) {
   font-size: 0.95rem;
 }
 
-.anvil__note {
-  margin: 0;
-  color: var(--text-dim, var(--text));
-  font-size: 0.9rem;
-  line-height: 1.3;
-}
 
 .anvil__go {
   display: flex;

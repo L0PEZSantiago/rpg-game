@@ -31,6 +31,8 @@ const props = defineProps({
   busy: { type: Boolean, default: false },
   /** Le nom d'un autre joueur de dés avec qui une partie est encore en cours (on ne mise pas ici). */
   elsewhere: { type: String, default: '' },
+  /** Ce que dit le joueur de dés : c'est lui qui présente son jeu, pas une notice. */
+  line: { type: String, default: '' },
 })
 
 const emit = defineEmits(['start', 'play', 'again', 'leave', 'close'])
@@ -225,17 +227,9 @@ const hint = computed(() => {
   if (phase.value !== 'play') return ''
   if (animating.value) return active.value === 'npc' ? `${props.npcName} joue…` : 'Les dés roulent…'
   if (props.busy) return 'Les dés roulent…'
-  const mine = shown.player.total
-  const room = TARGET - mine
-  if (shown.npc.stood) {
-    const gap = shown.npc.total - mine
-    if (gap > 0) return `${props.npcName} reste à ${shown.npc.total} : il te faut ${gap + 1} de plus pour passer devant.`
-    if (gap === 0) return `${props.npcName} reste à ${shown.npc.total}, comme toi : reste aussi pour reprendre ta mise, ou tente de passer devant.`
-    return `${props.npcName} reste à ${shown.npc.total} : tu es devant, reste pour gagner.`
-  }
-  if (room >= 12) return 'À toi. Tu es loin de 21 : deux dés ne peuvent pas te faire dépasser.'
-  if (room >= 6) return 'À toi. Un dé ne peut pas te faire dépasser ; deux, peut-être.'
-  return `À toi. Encore ${room} et tu dépasses : un dé de plus, ou tu restes ?`
+  // (l'état de la table, sans commentaire : les totaux et la marque des 17 se lisent d'eux-mêmes)
+  if (shown.npc.stood) return `${props.npcName} reste à ${shown.npc.total}.`
+  return 'À toi.'
 })
 
 const verdict = computed(() => {
@@ -256,14 +250,9 @@ const brokeWhy = computed(() => {
 </script>
 
 <template>
-  <WinFrame class="t21-win" :class="`t21-win--${phase}`" :title="npcName" :icon="GLYPHS.dice" sub="Le plus près de 21 gagne. Au-delà de 21, c’est perdu." @close="emit('close')">
+  <WinFrame class="t21-win" :class="`t21-win--${phase}`" :title="npcName" :icon="GLYPHS.dice" :sub="line ? `« ${line} »` : ''" @close="emit('close')">
     <!-- la mise -->
     <div v-if="phase === 'stake'" class="t21__setup">
-      <ul class="t21__rules">
-        <li><b>Chacun son tour</b> : toi, puis {{ npcName }}.</li>
-        <li>À ton tour, lance <b>un dé</b> ou <b>deux</b>, ou <b>reste</b> sur ton total : tu ne lanceras plus.</li>
-        <li>{{ npcName }} reste toujours dès qu’il a <b>17</b> ou plus.</li>
-      </ul>
       <div class="t21__purses">
         <span class="rpg-chip" v-tip="'Ta bourse'"><img src="/assets/Icons/gold_coin.png" alt="" />Toi : {{ gold }}</span>
         <span class="rpg-chip" v-tip="'Ce que tu peux lui gagner'"><img src="/assets/Icons/gold_coin.png" alt="" />{{ npcName }} : {{ purse }}</span>
@@ -372,19 +361,6 @@ const brokeWhy = computed(() => {
   gap: calc(var(--px-ui) * 6);
 }
 
-.t21__rules {
-  display: grid;
-  gap: calc(var(--px-ui) * 2);
-  margin: 0;
-  padding: 0 0 0 1.1em;
-  color: var(--text-dim);
-  font-size: 0.95rem;
-  line-height: 1.35;
-}
-
-.t21__rules b {
-  color: var(--text);
-}
 
 .t21__purses,
 .t21__stakes {
@@ -818,9 +794,6 @@ const brokeWhy = computed(() => {
     font-size: 1.3rem;
   }
 
-  .t21__rules {
-    font-size: 0.86rem;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

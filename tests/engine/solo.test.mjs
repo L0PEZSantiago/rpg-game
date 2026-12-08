@@ -163,10 +163,9 @@ test('forge : l’éclat de stabilité n’est exigé que là où un recul est p
   })
 })
 
-test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, ni les autres matériaux, ni le niveau', () => {
+test('forge : une amélioration ratée ne rend rien — l’or, les éclats de boss et les autres matériaux sont dépensés', () => {
   const { engine } = game
-  assert.equal(engine.FORGE_FAIL_BOSS_SHARD_REFUND, 1, 'tous les éclats de boss sont rendus')
-  const piece = (rarity, level) => ({ id: `essai_${rarity}_${level}`, kind: 'equipment', slot: 'armor', name: 'Plastron d’essai', rarity, quality: 'good', attack: 0, defense: 20, baseAttack: 0, baseDefense: 20, value: 100, enhancementLevel: level })
+  const piece = (rarity, level) => ({ id: `essai_${rarity}_${level}`, kind: 'equipment', slot: 'armor', name: 'Plastron d’essai', rarity, quality: 'good', attack: 0, defense: 20, baseAttack: 0, baseDefense: 20, value: 100, enhancementLevel: level, bonuses: [], sockets: [] })
   const stock = (me) => {
     me.gold = 100000
     Object.assign(me.materials, { boss_shard: 10, obsidian_fragment: 10, ore: 10, stability_shard: 10 })
@@ -183,7 +182,7 @@ test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, 
         const label = `${rarity} +${level}${protect ? ', protégé' : ''}`
         const info = engine.upgradeCostInfo(run, 'p1', item.id)
         assert.equal(info.materials.boss_shard, shards, `${label} : éclats demandés`)
-        assert.equal(info.bossShardsBack, shards, `${label} : éclats annoncés comme rendus`)
+        assert.equal(info.bossShardsBack, undefined, `${label} : rien n’est annoncé comme rendu`)
         let failed = 0
         let succeeded = 0
         for (let guard = 0; guard < 600 && (failed < 3 || succeeded < 1); guard += 1) {
@@ -191,22 +190,22 @@ test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, 
           stock(me)
           const result = engine.upgradeItem(run, 'p1', item.id, protect)
           assert.equal(result.ok, true, result.reason)
+          // réussie ou ratée, la tentative coûte la même chose
           assert.equal(me.gold, 100000 - info.goldCost, `${label} : l’or est dépensé dans tous les cas`)
+          assert.equal(me.materials.boss_shard, 10 - shards, `${label} : les éclats de boss sont dépensés dans tous les cas`)
           assert.equal(me.materials.obsidian_fragment, 10 - obsidian, `${label} : les autres matériaux sont dépensés dans tous les cas`)
+          assert.equal(result.bossShardsBack, undefined)
           if (result.success) {
             succeeded += 1
-            assert.equal(me.materials.boss_shard, 10 - shards, `${label} : réussite, les éclats sont consommés`)
-            assert.equal(result.bossShardsBack, undefined)
             assert.equal(item.enhancementLevel, level + 1)
             continue
           }
           failed += 1
-          assert.equal(me.materials.boss_shard, 10, `${label} : échec, les éclats de boss sont rendus`)
-          assert.equal(result.bossShardsBack, shards)
           assert.equal(item.enhancementLevel, protect ? level : level - 1, `${label} : le niveau`)
           assert.equal(Boolean(result.protectedByShard), protect)
           assert.ok(protect ? me.materials.stability_shard < 10 : me.materials.stability_shard === 10, `${label} : éclat de stabilité`)
-          assert.match(me.eventLog[0], new RegExp(`${shards}× Eclat de boss rendu${shards > 1 ? 's' : ''}\.`), `${label} : le journal le dit`)
+          assert.match(me.eventLog[0], /Forge échouée/)
+          assert.doesNotMatch(me.eventLog[0], /rendu/, `${label} : le journal n’annonce aucun remboursement`)
         }
         assert.ok(failed >= 3 && succeeded >= 1, `${label} : ${failed} échec(s), ${succeeded} réussite(s)`)
       })
@@ -215,29 +214,7 @@ test('forge : une amélioration ratée rend ses éclats de boss — pas l’or, 
   seeded(22, () => {
     const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
     const me = run.players.p1
-    // un cran risqué sans éclat de boss : rien à rendre, rien d'annoncé
-    const rare = piece('rare', 4)
-    me.inventory.push(rare)
-    stock(me)
-    assert.equal(engine.upgradeCostInfo(run, 'p1', rare.id).bossShardsBack, 0)
-    let seen = false
-    for (let guard = 0; guard < 200 && !seen; guard += 1) {
-      rare.enhancementLevel = 4
-      stock(me)
-      const result = engine.upgradeItem(run, 'p1', rare.id, false)
-      if (result.success) continue
-      seen = true
-      assert.equal(result.bossShardsBack, 0)
-      assert.equal(me.materials.boss_shard, 10)
-      assert.doesNotMatch(me.eventLog[0], /rendu/)
-    }
-    assert.ok(seen, 'un échec sans éclat de boss a été vu')
-    // un cran sûr n'annonce rien
-    const sure = piece('epic', 0)
-    sure.id = 'essai_sur'
-    me.inventory.push(sure)
-    assert.equal(engine.upgradeCostInfo(run, 'p1', sure.id).bossShardsBack, 0)
-    // la transcendance n'est pas concernée : ratée, elle garde ses éclats de boss
+    // la transcendance aussi : ratée, elle garde l'éclat de boss qu'elle a pris
     let lost = false
     for (let guard = 0; guard < 200 && !lost; guard += 1) {
       const epic = piece('epic', 5)

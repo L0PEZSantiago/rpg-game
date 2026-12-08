@@ -282,7 +282,7 @@ export const HELL_RULES = Object.freeze({
 })
 
 const GAMBLER_NAMES = ['Maud aux Dés', 'Le Borgne Chanceux', 'Dame Fortune', 'Tricheur Repenti', 'Vieux Flambeur']
-const GAMBLER_DIALOGUE = 'Vingt-et-un, pas un point de plus. Tu poses ta mise ?'
+const GAMBLER_DIALOGUE = 'Vingt-et-un, pas un point de plus : qui dépasse perd sa mise. Moi, à dix-sept, je m’arrête. Tu poses la tienne ?'
 const CHALLENGER_NAMES = ['Mercenaire Borgne', 'Duelliste des Ombres', 'Champion Errant', 'Vétéran des Ruines', 'Gladiateur Exilé']
 const WANDERING_MERCHANT_NAMES = ['Caravane Spectrale', 'Marchand Sans Visage', 'Trafiquant des Ombres', 'Colporteur Maudit']
 const SPIRIT_SOCKETER_NAMES = ['Sertisseur Errant', 'Artisan des Châsses', 'Ancienne des Pierres']
@@ -1304,6 +1304,19 @@ function noteHellKill(run, pid, enemy, participants) {
   dropRewardChest(run, me.mapId, { x: enemy.x, y: enemy.y }, 'mythic')
 }
 
+/**
+ * Un boss qui a une scène de mort (Cerbère) vient de tomber : la carte le note (`bossFall`), et l'écran
+ * de chacun de ceux qui s'y trouvent — qu'il se soit battu ou non — joue la scène. `seq` distingue deux chutes.
+ */
+function noteBossFall(run, pid, enemy) {
+  if (!enemy.isBoss || !ENEMY_TEMPLATES[enemy.templateId]?.pattern?.deathScene) {
+    return
+  }
+  const mapState = run.world.maps[playerOf(run, pid).mapId]
+  if (!mapState) return
+  mapState.bossFall = { seq: (mapState.bossFall?.seq ?? 0) + 1, templateId: enemy.templateId }
+}
+
 function mapNeighbors(x, y) {
   return [
     [x + 1, y],
@@ -1775,7 +1788,7 @@ function rollAuxiliaryNpcSpawns(map, mapId, pool, blocked, start, npcs, counters
         name: randomChoice(SPIRIT_SOCKETER_NAMES),
         role: 'spirit_socketer',
         portrait: WIZZARD_ASSET,
-        dialogue: 'Apporte-moi tes pierres d\'esprit, je les sertirai dans ton équipement.',
+        dialogue: 'Apporte-moi tes pierres d\'esprit. Ici, sur le terrain, ma main est plus sûre qu\'au camp.',
         x: cell.x,
         y: cell.y,
       })
@@ -2572,7 +2585,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
           name: randomChoice(CHALLENGER_NAMES),
           role: 'challenger',
           portrait: randomChoice([KNIGHT_ASSET, ROGUE_ASSET]),
-          dialogue: 'Je défie tout aventurier qui croise mon chemin. As-tu le cran ?',
+          dialogue: 'Deux dés chacun, le plus haut total rafle la mise. As-tu le cran ?',
           completedBy: [],
           x: cell.x,
           y: cell.y,
@@ -6658,6 +6671,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
     resolveGroupKill(run, pid, enemyRef, participants)
     noteEventKill(run, pid, enemyRef.id, participants)
     noteHellKill(run, pid, enemyRef, participants)
+    noteBossFall(run, pid, enemyRef)
     noteMapCleared(run, playerOf(run, pid).mapId)
     return
   }
@@ -6725,6 +6739,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   }
   noteEventKill(run, pid, enemy.id, participants)
   noteHellKill(run, pid, enemy, participants)
+  noteBossFall(run, pid, enemy)
   noteMapCleared(run, me.mapId)
 }
 
@@ -10363,18 +10378,10 @@ function stabilityShardCostFor(item, currentLevel) {
 }
 
 /**
- * Une amélioration ratée à l'enclume rend les éclats de boss qu'elle demandait : on n'y perd que l'or,
- * les autres matériaux et, sans protection, un niveau. Part rendue (1 = tous, 0.5 = la moitié,
- * arrondie à l'éclat supérieur). La transcendance n'est pas concernée : son échec garde les matériaux
- * (elle ne coûte pas d'or, un échec remboursé ne coûterait plus rien).
+ * Améliorer une pièce à l'enclume. Tout ce que la tentative demande est dépensé, qu'elle réussisse ou
+ * non : l'or, les matériaux, les éclats de boss. Ratée, la pièce perd en plus un niveau — sauf si un
+ * éclat de stabilité la protège (il est alors consommé).
  */
-export const FORGE_FAIL_BOSS_SHARD_REFUND = 1
-
-/** Le nombre d'éclats de boss qu'un échec de cette amélioration rend. */
-function bossShardsBackOnFail(cost) {
-  return Math.ceil((cost?.materials?.boss_shard ?? 0) * FORGE_FAIL_BOSS_SHARD_REFUND)
-}
-
 export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
   const me = playerOf(run, pid)
   const item = findItemAnywhere(run, pid, itemId)
@@ -10417,24 +10424,19 @@ export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
     appendLog(run, pid, `Forge réussie ! ${name} obtenu.`)
     return { ok: true, success: true, newLevel: item.enhancementLevel }
   }
-  // raté : les éclats de boss reviennent (voir FORGE_FAIL_BOSS_SHARD_REFUND)
-  const bossShardsBack = bossShardsBackOnFail(cost)
-  if (bossShardsBack > 0) {
-    me.materials.boss_shard = (me.materials.boss_shard ?? 0) + bossShardsBack
-  }
-  const back = bossShardsBack > 0 ? ` ${bossShardsBack}× ${MATERIAL_LABELS.boss_shard} rendu${bossShardsBack > 1 ? 's' : ''}.` : ''
+  // raté : rien n'est rendu
   if (wantsShard) {
     me.materials.stability_shard -= shardCost
     applyEnhancementStats(item)
     const name = itemDisplayName(item)
-    appendLog(run, pid, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).${back}`)
-    return { ok: true, success: false, protectedByShard: true, newLevel: item.enhancementLevel, bossShardsBack }
+    appendLog(run, pid, `Forge échouée — ${name} protégé par ${shardCost}× Éclat de stabilité (pas de rétrogradation).`)
+    return { ok: true, success: false, protectedByShard: true, newLevel: item.enhancementLevel }
   }
   item.enhancementLevel = Math.max(0, currentLevel - 1)
   applyEnhancementStats(item)
   const name = itemDisplayName(item)
-  appendLog(run, pid, `Forge échouée — rétrogradé à ${name}.${back}`)
-  return { ok: true, success: false, newLevel: item.enhancementLevel, bossShardsBack }
+  appendLog(run, pid, `Forge échouée — rétrogradé à ${name}.`)
+  return { ok: true, success: false, newLevel: item.enhancementLevel }
 }
 
 // Taux de réussite de la transcendance de rareté, par palier de destination.
@@ -10524,8 +10526,7 @@ export function upgradeCostInfo(run, pid, itemId) {
   const cost = upgradeCostsForItem(item)[level]
   const canAfford = me.gold >= cost.goldCost &&
     Object.entries(cost.materials).every(([mat, qty]) => (me.materials[mat] ?? 0) >= qty)
-  // ce qu'un échec rendrait (rien là où l'amélioration ne peut pas échouer)
-  return { ...cost, canAfford, bossShardsBack: (cost.successRate ?? 1) < 1 ? bossShardsBackOnFail(cost) : 0 }
+  return { ...cost, canAfford }
 }
 
 export function rarityUpgradeCostInfo(run, pid, itemId) {

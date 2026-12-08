@@ -309,7 +309,7 @@ export function createCaveRenderer(canvas) {
 
   function actorSprites(list, scene, now, withHero = true, heroFilter = null) {
     const actors = scene.enemies.map((enemy) => ({ ...enemy, hero: false }))
-    // les autres joueurs : même silhouette que le héros, teintée
+    // les autres joueurs : chacun le personnage de sa classe (teinté s'il y en a deux de la même)
     for (const ally of scene.allies ?? []) actors.push({ ...ally, hero: true, ally: true })
     if (withHero) actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
     actors.sort((a, b) => a.y - b.y)
@@ -319,7 +319,7 @@ export function createCaveRenderer(canvas) {
       // ombre au sol
       list.push({ shadow: true, x: cx, y: top + tile * 0.88, rx: tile * (actor.hero ? 0.26 : 0.3), ry: tile * 0.1 })
       if (actor.hero) {
-        const src = actor.walking ? scene.player.walkSrc : scene.player.idleSrc
+        const src = actor.walking ? (actor.walkSrc ?? scene.player.walkSrc) : (actor.idleSrc ?? scene.player.idleSrc)
         const img = image(src)
         if (!img) continue
         const frames = actor.walking ? 6 : 4

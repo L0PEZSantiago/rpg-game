@@ -240,3 +240,46 @@ test('la cinématique d’un boss : un plan qui tient dans l’attente du moteur
   }
   assert.equal(scenes, 2, 'Cerbère : deux scènes')
 })
+
+test('la scène de mort d’un boss : son plan, ses bruitages, ses images', async () => {
+  const { data } = game
+  const { existsSync } = await import('node:fs')
+  const cine = await game.load('/src/ui/fx/bossCinematic.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+
+  for (const panels of [1, 3]) {
+    const plan = cine.cinematicPlan({ kind: 'death', panels })
+    assert.deepEqual(plan.shots.map((shot) => shot.id), ['blow', 'dusk', 'drop', 'rest', 'out'], 'quatre plans, puis le fondu')
+    assert.equal(plan.shots[0].at, 0)
+    plan.shots.slice(1).forEach((shot, index) => assert.ok(shot.at >= plan.shots[index].at + 600, `${shot.id} : chaque plan dure`))
+    assert.equal(plan.total, cine.DEATH_TOTAL_MS)
+    assert.ok(plan.total > plan.shots.at(-1).at + 300 && plan.total <= 12000, 'une scène, pas un film')
+    for (const cue of plan.cues) {
+      assert.ok(sfx.SFX_NAMES.includes(cue.sfx), `le bruitage « ${cue.sfx} » existe`)
+      assert.ok(cue.at >= 0 && cue.at < plan.shots.at(-1).at, `« ${cue.sfx} » sonne pendant la scène`)
+    }
+    // une plainte par regard qui s'éteint, pendant le gros plan ; tous éteints avant la chute
+    const dusk = plan.shots.find((shot) => shot.id === 'dusk').at
+    const drop = plan.shots.find((shot) => shot.id === 'drop').at
+    const whimpers = plan.cues.filter((cue) => cue.sfx === 'cine-whimper')
+    assert.equal(whimpers.length, panels)
+    for (const whimper of whimpers) assert.ok(whimper.at > dusk && whimper.at < drop)
+    const eyes = cine.closeUpTimings(panels, 'death')
+    assert.equal(eyes.length, panels)
+    for (const eye of eyes) assert.ok(dusk + eye.delay + eye.duration <= drop - 200, 'chaque regard est éteint avant le plan suivant')
+    // les regards ne s'éteignent pas au même rythme qu'ils se sont allumés
+    assert.notDeepEqual(eyes, cine.closeUpTimings(panels, 'phase'))
+  }
+  const calm = cine.cinematicPlan({ kind: 'death', panels: 3, calm: true })
+  assert.deepEqual(calm.shots.map((shot) => shot.id), ['rest', 'out'])
+  assert.ok(calm.total < cine.DEATH_TOTAL_MS)
+
+  const scene = data.ENEMY_TEMPLATES.boss_cerberus.pattern.deathScene
+  for (const part of ['stand', 'closeUp', 'fall']) {
+    const art = scene[part]
+    assert.match(art.src, /^\/assets\/sprites\/cerberus\/[a-z0-9-]+\.png$/, part)
+    assert.ok(existsSync(`.${art.src}`), `${art.src} est sur le disque`)
+    assert.ok(art.w > 0 && art.h > 0)
+  }
+  assert.ok(scene.stand.ground > 0 && scene.fall.ground > 0 && scene.closeUp.eyes > 0)
+})

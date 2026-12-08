@@ -1,4 +1,5 @@
 export * from './constants'
+export * from './heroSprites'
 export * from './classes'
 export * from './enemies'
 export * from './world'

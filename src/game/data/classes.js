@@ -1,4 +1,4 @@
-import { PLAYER_ASSET, ROGUE_ASSET, SKELETON_MAGE_ASSET, WIZZARD_ASSET } from './constants'
+import { heroSprites } from './heroSprites'
 import skilltreeData from '../skilltree.json'
 
 const sharedPassives = {
@@ -34,7 +34,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Mage',
     fantasy: 'Arcaniste de rupture',
     intro: 'Un mage aguéri, servant le bien et contrôlant la puissance du mana.',
-    portrait: WIZZARD_ASSET,
+    portrait: heroSprites('mage').idle,
     weapon: '/assets/Weapons/Wood/Wood.png',
     baseStats: {
       maxHp: 92,
@@ -135,7 +135,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Druide',
     fantasy: 'Gardien du cycle sauvage',
     intro: 'La forêt parle en lui, les ruines tremblent.',
-    portrait: PLAYER_ASSET,
+    portrait: heroSprites('druid').idle,
     weapon: '/assets/Weapons/Wood/Wood.png',
     baseStats: {
       maxHp: 116,
@@ -232,7 +232,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Assassin',
     fantasy: 'Lame du crépuscule',
     intro: 'Il frappe avant que le combat commence.',
-    portrait: ROGUE_ASSET,
+    portrait: heroSprites('assassin').idle,
     weapon: '/assets/Weapons/Bone/Bone.png',
     baseStats: {
       maxHp: 97,
@@ -339,7 +339,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Guerrier',
     fantasy: 'Briseur de bastions',
     intro: 'Un mur d\'acier contre les tempêtes du Voile.',
-    portrait: PLAYER_ASSET,
+    portrait: heroSprites('warrior').idle,
     weapon: '/assets/Weapons/Hands/Hands.png',
     baseStats: {
       maxHp: 138,
@@ -440,7 +440,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Archer',
     fantasy: 'Tireur des lignes perdues',
     intro: 'Chaque flèche corrige une erreur de l\'histoire.',
-    portrait: ROGUE_ASSET,
+    portrait: heroSprites('archer').idle,
     weapon: '/assets/Weapons/Wood/Wood.png',
     baseStats: {
       maxHp: 102,
@@ -548,7 +548,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Nécromancien',
     fantasy: 'Architecte des os et des dettes',
     intro: 'Maître dans la magie occulte',
-    portrait: SKELETON_MAGE_ASSET,
+    portrait: heroSprites('necromancer').idle,
     weapon: '/assets/Weapons/Bone/Bone.png',
     baseStats: {
       maxHp: 104,
@@ -649,7 +649,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Barde',
     fantasy: 'Chef d\'orchestre des ruines',
     intro: 'Ses accords plient les nerfs, les lames et la brume elle-même.',
-    portrait: ROGUE_ASSET,
+    portrait: heroSprites('bard').idle,
     weapon: '/assets/Weapons/Wood/Wood.png',
     baseStats: {
       maxHp: 108,
@@ -759,7 +759,7 @@ const RAW_CLASS_DEFINITIONS = [
     name: 'Guérisseur',
     fantasy: 'Lumière des ruines',
     intro: 'Il referme les plaies du groupe et ramène ceux qui tombent.',
-    portrait: WIZZARD_ASSET,
+    portrait: heroSprites('healer').idle,
     weapon: '/assets/Weapons/Wood/Wood.png',
     baseStats: {
       maxHp: 114,

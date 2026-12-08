@@ -382,7 +382,8 @@ test('l’escalier : comme avant au début, puis chaque carte un peu plus longue
 })
 
 test('un joueur très optimisé va plus vite, mais l’escalier monte aussi pour lui', () => {
-  const fights = basicFights({ seeds: [404, 505], profile: PROFILES.optimise })
+  // (trois campagnes par classe : avec deux, une seule carte chanceuse suffisait à fausser la marche)
+  const fights = basicFights({ seeds: [404, 505, 606], profile: PROFILES.optimise })
   const basic = fights.filter((fight) => !fight.boss && !fight.secret)
   const turns = perMap(basic.filter((fight) => fight.won), (fight) => fight.turns)
   assertRising(turns, 'tours du joueur optimisé', { slack: 0.4, overall: 2.5 })

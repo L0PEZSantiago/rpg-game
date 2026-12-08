@@ -22,6 +22,8 @@ const props = defineProps({
   rolling: { type: Boolean, default: false },
   pending: { type: Object, default: null },
   result: { type: Object, default: null },
+  /** Ce que dit le parieur : son défi, à la place d'une notice. */
+  line: { type: String, default: '' },
 })
 
 const emit = defineEmits(['roll', 'settled', 'claim', 'close'])
@@ -134,7 +136,7 @@ const sides = computed(() => {
 </script>
 
 <template>
-  <WinFrame :title="npcName" :icon="GLYPHS.dice" sub="Deux dés chacun : le plus haut total l’emporte." @close="emit('close')">
+  <WinFrame :title="npcName" :icon="GLYPHS.dice" :sub="line ? `« ${line} »` : ''" @close="emit('close')">
     <div class="duel rpg-well-dark" :class="{ 'is-rolling': tumbling, 'is-over': result }">
       <template v-for="(side, sideIndex) in sides" :key="side.id">
         <span v-if="sideIndex === 1" class="duel__vs" aria-hidden="true">VS</span>

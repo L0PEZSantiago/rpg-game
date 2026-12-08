@@ -390,6 +390,16 @@ export const BOSS_PATTERNS = {
         panels: 3,
       },
     ],
+    // Sa mort a sa scène, jouée chez tous ceux qui sont dans la salle : le dernier coup, les regards qui
+    // s'éteignent l'un après l'autre, la chute, le silence. `stand` : debout sous le coup ; `fall` : il s'effondre.
+    deathScene: {
+      title: 'Le gardien est tombé',
+      text: 'Les trois gueules se taisent. Les Enfers n’ont plus de maître.',
+      stand: { src: '/assets/sprites/cerberus/cerberus-cine-roar-3.png', w: 80, h: 84, ground: 78 },
+      closeUp: { src: '/assets/sprites/cerberus/cerberus-cine-eye-3.png', w: 96, h: 72, eyes: 34 },
+      fall: { src: '/assets/sprites/cerberus/cerberus-cine-fall.png', w: 64, h: 64, ground: 60 },
+      panels: 3,
+    },
     extraSkills: [
       // deuxième phase
       {

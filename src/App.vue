@@ -114,6 +114,7 @@ import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
+import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
 import { deviceId, localTransport, normalizeRoomCode, webrtcTransport } from './net/transports'
@@ -573,6 +574,24 @@ const partyView = computed(() => {
 
 /** Teinte de chaque allié sur la carte (le héros de l'appareil garde ses couleurs). */
 const ALLY_TINTS = ['hue-rotate(150deg) saturate(1.25)', 'hue-rotate(260deg) saturate(1.2)', 'hue-rotate(70deg) saturate(1.4)']
+
+/**
+ * Chaque classe a son personnage : deux joueurs se distinguent d'eux-mêmes. Une teinte ne sert plus
+ * qu'à départager deux joueurs de la même classe — le premier arrivé garde ses couleurs.
+ */
+function playerTint(pid) {
+  const players = run.value?.players ?? {}
+  const classId = players[pid]?.classId
+  const twins = (run.value?.playerOrder ?? []).filter((id) => players[id]?.classId === classId)
+  const rank = twins.indexOf(pid)
+  return rank > 0 ? ALLY_TINTS[(rank - 1) % ALLY_TINTS.length] : ''
+}
+
+/** Le personnage d'un joueur sur la carte (de face) : { idleSrc, walkSrc }. */
+function mapSpritesOf(pid) {
+  const sprites = heroSprites(run.value?.players?.[pid]?.classId)
+  return sprites ? { idleSrc: sprites.mapIdle, walkSrc: sprites.mapWalk } : { idleSrc: MAP_PLAYER_SPRITES.idle, walkSrc: MAP_PLAYER_SPRITES.walk }
+}
 /** Position affichée de chaque allié : elle glisse d'une case à l'autre comme celle du héros. */
 const allyVisuals = reactive({})
 
@@ -627,10 +646,10 @@ const caveAllies = computed(() => {
   const mapId = hero.value.mapId
   return run.value.playerOrder
     .filter((pid) => pid !== heroId.value)
-    .map((pid, index) => ({ pid, index, player: run.value.players[pid] }))
+    .map((pid) => ({ pid, player: run.value.players[pid] }))
     .filter(({ player }) => !player.away && player.phase !== 'hub' && player.mapId === mapId)
     .filter(({ player }) => isTileDiscovered(run.value, heroId.value, mapId, player.position.x, player.position.y))
-    .map(({ pid, index, player }) => ({
+    .map(({ pid, player }) => ({
       id: pid,
       name: player.name,
       x: allyVisuals[pid]?.x ?? player.position.x,
@@ -638,7 +657,8 @@ const caveAllies = computed(() => {
       walking: Boolean(allyVisuals[pid]?.walking),
       fighting: Boolean(combatOf(run.value, pid)),
       dead: Boolean(player.dead),
-      filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[index % ALLY_TINTS.length],
+      ...mapSpritesOf(pid),
+      filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(pid),
     }))
 })
 
@@ -808,6 +828,8 @@ const currentClass = computed(() => {
   return CLASS_DEFINITIONS.find((entry) => entry.id === hero.value.classId) ?? null
 })
 const playerPortrait = computed(() => currentClass.value?.portrait ?? CLASS_DEFINITIONS[0]?.portrait ?? '')
+/** Son visage, de face : pour le bandeau du haut. */
+const playerFacePortrait = computed(() => heroSprites(currentClass.value?.id)?.mapIdle ?? playerPortrait.value)
 const playerIdleSprite = computed(() => {
   const source = playerPortrait.value
   return spriteSetForSource(source).idle || source
@@ -1274,6 +1296,42 @@ watch(
       panels: art?.panels ?? 1,
       backdrop: combatBackdrop.value,
       group: (combat.participants?.length ?? 1) > 1,
+    }
+  },
+  { immediate: true },
+)
+
+/*
+ * La mort d'un boss qui a sa scène (Cerbère) : la carte la note (`bossFall`, voir noteBossFall dans le
+ * moteur) et tous ceux qui s'y trouvent la voient, qu'ils se soient battus ou non. Le combat est fini :
+ * la passer ne fait attendre personne. Elle ne se joue ni à l'ouverture d'une partie, ni pour celui qui
+ * arrive dans la salle après coup.
+ */
+watch(
+  () => `${hero.value?.phase === 'hub' ? '' : (hero.value?.mapId ?? '')}|${activeMapState.value?.bossFall?.seq ?? 0}`,
+  (key, before) => {
+    if (before === undefined) return
+    const [mapId, seq] = key.split('|')
+    if (!mapId || !Number(seq) || before.split('|')[0] !== mapId) return
+    const fallen = activeMapState.value.bossFall
+    const template = ENEMY_TEMPLATES[fallen.templateId]
+    const scene = template?.pattern?.deathScene
+    if (!scene) return
+    const last = Math.max(0, (template.pattern.phases?.length ?? 1) - 1)
+    bossCinematic.value = {
+      key: `fall:${key}`,
+      kind: 'death',
+      phase: last,
+      of: last + 1,
+      title: scene.title,
+      text: scene.text,
+      name: template.name,
+      stand: scene.stand,
+      fall: scene.fall,
+      closeUp: scene.closeUp,
+      panels: scene.panels ?? 1,
+      backdrop: combatBackdrop.value,
+      group: false,
     }
   },
   { immediate: true },
@@ -2551,7 +2609,6 @@ const combatGroupView = computed(() => {
   const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
   // qui les ennemis viseront ne se lit nulle part à l'avance : on le découvre quand ils frappent
   const ordered = [...view.participants].sort((a, b) => (party[a]?.joined ?? 0) - (party[b]?.joined ?? 0))
-  const others = run.value.playerOrder.filter((pid) => pid !== me)
   // tous les joueurs du combat, dessinés dans la scène : le héros de cet écran d'abord
   const fighters = [me, ...ordered.filter((pid) => pid !== me)].map((pid) => {
     const player = run.value.players[pid]
@@ -2563,7 +2620,7 @@ const combatGroupView = computed(() => {
       icon: `/assets/Icons/class_${player?.classId}.svg`,
       sprite: classIdleSprite(player?.classId),
       // un allié garde dans la scène la teinte qu'il a sur la carte
-      filter: pid === me ? '' : ALLY_TINTS[Math.max(0, others.indexOf(pid)) % ALLY_TINTS.length],
+      filter: playerTint(pid),
       hp: player?.hp ?? 0,
       maxHp: derivedStats(run.value, pid).maxHp,
       state,
@@ -2836,7 +2893,6 @@ const spectatorMap = computed(() => {
   const state = run.value.world.maps?.[ally.mapId]
   const map = currentMap(run.value, pid)
   if (ally.phase === 'hub' || !map || !state || !ally.position) return null
-  const others = run.value.playerOrder.filter((id) => id !== heroId.value)
   return {
     id: map.id,
     name: map.name,
@@ -2848,8 +2904,7 @@ const spectatorMap = computed(() => {
       x: ally.position.x,
       y: ally.position.y,
       walking: Boolean(allyVisuals[pid]?.walking),
-      idleSrc: MAP_PLAYER_SPRITES.idle,
-      walkSrc: MAP_PLAYER_SPRITES.walk,
+      ...mapSpritesOf(pid),
     },
     enemies: state.enemies
       .filter((enemy) => enemy.alive && enemyInSight(run.value, pid, enemy))
@@ -2870,7 +2925,8 @@ const spectatorMap = computed(() => {
         walking: Boolean(allyVisuals[id]?.walking),
         fighting: Boolean(combatOf(run.value, id)),
         dead: Boolean(player.dead),
-        filter: player.dead ? 'grayscale(1) brightness(0.55)' : ALLY_TINTS[Math.max(0, others.indexOf(id)) % ALLY_TINTS.length],
+        ...mapSpritesOf(id),
+        filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(id),
       })),
     hazards: hazardsOf(state),
     ...caveSkyOf(pid, map.id),
@@ -3013,8 +3069,11 @@ const playerEffectPills = computed(() => effectPills(heroCombat.value?.playerEff
 const enemyEffectPills = computed(() => effectPills(heroCombat.value?.enemyEffects))
 const combatSpriteScale = computed(() => {
   const playerIdle = combatSpriteSet.player.idle ?? ''
-  const playerScale = playerIdle.includes('/Body_A/Animations/') ? 1.34 : 1
-  const playerOccupied = Math.max(1, combatSpriteMeta.player.occupiedHeight)
+  const playerScale = playerIdle.includes('/Body_A/Animations/') || isHeroSprite(playerIdle) ? 1.34 : 1
+  // (un héros se mesure sans son chapeau ni sa ramure : un mage ne doit pas faire grandir les monstres)
+  const playerOccupied = isHeroSprite(playerIdle)
+    ? HERO_SPRITE_BODY.height * (Math.max(1, combatSpriteMeta.player.frameHeight) / HERO_SPRITE_BODY.frame)
+    : Math.max(1, combatSpriteMeta.player.occupiedHeight)
   const enemyOccupied = Math.max(1, combatSpriteMeta.enemy.occupiedHeight)
   const enemyAutoScale = (playerOccupied / enemyOccupied) * playerScale * 0.98
   const enemySource = combatSpriteMeta.enemy.src || combatEnemyVisual.value?.asset || ''
@@ -3271,6 +3330,11 @@ function spriteSetForSource(source) {
   if (!source) {
     return { idle: '', attack: '', cast: '', hit: '', death: '' }
   }
+  // un héros : les cinq planches de sa classe
+  const heroSet = heroSpritesFromSource(source)
+  if (heroSet) {
+    return { idle: heroSet.idle, attack: heroSet.attack, cast: heroSet.cast, hit: heroSet.hit, death: heroSet.death }
+  }
   if (source.includes('/Body_A/Animations/')) {
     return bodyASpriteSet()
   }
@@ -3310,8 +3374,15 @@ function setCombatSpriteSet(side, source) {
   setCombatSpriteSource(side, spriteSourceForSide(side))
 }
 
+/** Un héros joue son attaque ou son sort en entier : huit images, une toutes les 64 ms. */
+const HERO_ACTION_TICK_MS = 64
+const HERO_ACTION_MS = HERO_ACTION_TICK_MS * 8 - 12
+
 function spriteTickRate(side) {
   const state = actorStateRef(side).value
+  if (side === 'player' && (state === 'attack' || state === 'cast') && isHeroSprite(combatSpriteSet.player.idle)) {
+    return HERO_ACTION_TICK_MS
+  }
   if (state === 'attack' || state === 'cast' || state === 'hit') {
     return side === 'player' ? 88 : 96
   }
@@ -3711,7 +3782,10 @@ function inferSkillAnimationStyle(skill) {
 function animateCombatAction(side, style = 'physical', delayMs = 0) {
   const targetSide = side === 'player' ? 'enemy' : 'player'
   queueCombatFx(() => {
-    setActorState(side, 'attack', style === 'magic' ? 360 : 320)
+    // un héros a deux planches : son attaque (arme ou trait lancé), et son invocation pour les sorts
+    const heroActs = side === 'player' && isHeroSprite(combatSpriteSet.player.idle)
+    if (heroActs) setActorState(side, style === 'magic' ? 'cast' : 'attack', HERO_ACTION_MS)
+    else setActorState(side, 'attack', style === 'magic' ? 360 : 320)
 
     if (style === 'magic') {
       triggerProjectile(side, 80)
@@ -4279,8 +4353,7 @@ const cavePlayer = computed(() => ({
   x: mapPlayerVisual.x,
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
-  idleSrc: MAP_PLAYER_SPRITES.idle,
-  walkSrc: MAP_PLAYER_SPRITES.walk,
+  ...mapSpritesOf(heroId.value),
 }))
 
 /**
@@ -6320,7 +6393,7 @@ async function openNpcPanel() {
   const firstMeeting = !npcStateFor(npc, heroId.value).met
   void act('markNpcMet', npc.id)
   if (npc.role === 'challenger') {
-    challengeModal.value = { npcId: npc.id, npcName: npc.name, result: null }
+    challengeModal.value = { npcId: npc.id, npcName: npc.name, npcLine: npc.dialogue ?? '', result: null }
     await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
@@ -6335,7 +6408,7 @@ async function openNpcPanel() {
   if (npc.role === 'wandering_merchant') {
     // le stock est tiré par l'hôte, pour que tous voient le même
     await act('getWanderingMerchantStock', npc.id)
-    wanderingMerchantModal.value = { npcId: npc.id, npcName: npc.name, portrait: npc.portrait ?? '' }
+    wanderingMerchantModal.value = { npcId: npc.id, npcName: npc.name, npcLine: npc.dialogue ?? '', portrait: npc.portrait ?? '' }
     await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
@@ -6343,13 +6416,13 @@ async function openNpcPanel() {
   if (npc.role === 'spirit_socketer') {
     forgeSelectedItemId.value = null
     armedStoneId.value = null
-    spiritSocketerModal.value = { npcId: npc.id, npcName: npc.name }
+    spiritSocketerModal.value = { npcId: npc.id, npcName: npc.name, npcLine: npc.dialogue ?? '' }
     await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
   }
   if (npc.role === 'spirit_identifier') {
-    spiritIdentifierModal.value = { npcId: npc.id, npcName: npc.name }
+    spiritIdentifierModal.value = { npcId: npc.id, npcName: npc.name, npcLine: npc.dialogue ?? '' }
     await act('appendLog', `${npc.name}: ${npc.dialogue}`)
     persistRun()
     return
@@ -6447,6 +6520,7 @@ const twentyOneView = computed(() => {
   const game = hero.value.twentyOne?.npcId === modal.npcId ? hero.value.twentyOne : null
   return {
     npcName: modal.npcName,
+    line: npc?.dialogue ?? '',
     game,
     purse: npc?.purse ?? 0,
     stakes: npc ? twentyOneStakes(run.value, heroId.value, modal.npcId) : [],
@@ -6521,7 +6595,7 @@ function settleChallengeGame() {
   const modal = challengeModal.value
   if (!modal?.pending) return
   challengeRolling.value = false
-  challengeModal.value = { npcId: modal.npcId, npcName: modal.npcName, result: { ...modal.pending, claimed: false } }
+  challengeModal.value = { npcId: modal.npcId, npcName: modal.npcName, npcLine: modal.npcLine ?? '', result: { ...modal.pending, claimed: false } }
   playSfx(modal.pending.won ? 'sparkle' : 'deny')
 }
 
@@ -7214,7 +7288,7 @@ const npcServicesView = computed(() => {
   if (npc.role === 'hell_keeper') {
     // une énigme, une seule tentative pour tout le groupe ; la bonne réponse ouvre le portail des Enfers
     const riddle = heroRiddle(npc)
-    if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter son énigme', icon: GLYPHS.scroll, note: 'Une seule tentative, pour tout le groupe' }]
+    if (riddle && !riddle.locked) return [{ id: 'lore', label: 'Écouter son énigme', icon: GLYPHS.scroll }]
     return [{ id: 'keeper_done', label: riddle?.solved ? 'Le portail des Enfers est ouvert' : 'Il ne te connaît plus', icon: GLYPHS.lock, disabled: true }]
   }
   if (npc.role === 'lore' && !run.value.metadata?.isTutorial) {
@@ -7246,14 +7320,14 @@ const npcServicesView = computed(() => {
   const floorEvent = activeMapState.value?.event
   if (npc.role === 'prisoner') {
     const key = Boolean(floorEvent?.key)
-    return [{ id: 'free_prisoner', label: 'Ouvrir la cage', icon: '/assets/Icons/ui/key.png', disabled: !key, note: key ? 'Tu as la clé du geôlier' : 'Le geôlier a la clé', tip: key ? '' : 'Un des monstres de l’étage est le geôlier : il porte une clé au-dessus de la tête' }]
+    return [{ id: 'free_prisoner', label: 'Ouvrir la cage', icon: '/assets/Icons/ui/key.png', disabled: !key, tip: key ? '' : 'Un des monstres de l’étage est le geôlier : il porte une clé au-dessus de la tête' }]
   }
   if (npc.role === 'ritual') {
-    return [{ id: 'interrupt_ritual', label: 'Briser le cercle', icon: '/assets/Icons/event_ritual.svg', note: `${floorEvent?.stepsLeft ?? 0} pas avant qu’il s’achève` }]
+    return [{ id: 'interrupt_ritual', label: 'Briser le cercle', icon: '/assets/Icons/event_ritual.svg', note: `${floorEvent?.stepsLeft ?? 0} pas` }]
   }
   if (npc.role === 'defense_altar') {
     const wave = Math.min(floorEvent?.waves ?? 3, (floorEvent?.wave ?? 0) + 1)
-    return [{ id: 'defend_altar', label: `Défendre l’autel`, icon: '/assets/Icons/event_altar.svg', note: `Vague ${wave}/${floorEvent?.waves ?? 3} : un monstre surgira` }]
+    return [{ id: 'defend_altar', label: `Défendre l’autel`, icon: '/assets/Icons/event_altar.svg', note: `Vague ${wave}/${floorEvent?.waves ?? 3}` }]
   }
   if (npc.role === 'respec') {
     const left = passiveResetRemaining.value
@@ -7518,8 +7592,6 @@ const forgeUpgradeView = computed(() => {
     rate: cost.successRate ?? 1,
     affordable: Boolean(cost.canAfford),
     shard: (cost.successRate ?? 1) < 1 ? { cost: shardCost, stock, style: materialIconStyle('stability_shard'), enabled: stock >= shardCost } : null,
-    // les éclats de boss qu'un échec rendrait
-    bossShardsBack: cost.bossShardsBack ?? 0,
   }
 })
 
@@ -7553,10 +7625,8 @@ const forgeResultView = computed(() => {
     return { tone: 'good', text: 'Amélioration réussie !' }
   }
   if (result.newRarity !== undefined) return { tone: 'bad', text: 'Transcendance échouée', sub: 'La rareté est conservée.' }
-  // une amélioration ratée rend ses éclats de boss
-  const back = result.bossShardsBack > 0 ? ` ${result.bossShardsBack} éclat${result.bossShardsBack > 1 ? 's' : ''} de boss rendu${result.bossShardsBack > 1 ? 's' : ''}.` : ''
-  if (result.protectedByShard) return { tone: 'bad', text: 'Échec', sub: `L’éclat de stabilité a évité le recul.${back}` }
-  return { tone: 'bad', text: 'Échec', sub: `La pièce perd un niveau.${back}` }
+  if (result.protectedByShard) return { tone: 'bad', text: 'Échec', sub: 'L’éclat de stabilité a évité le recul.' }
+  return { tone: 'bad', text: 'Échec', sub: 'La pièce perd un niveau.' }
 })
 
 const benchAddSocketView = computed(() => {
@@ -8294,7 +8364,7 @@ onBeforeUnmount(() => {
 
     <HubScreen
       v-else-if="isInHub"
-      :sub="`Étape ${hero.mapIndex} terminée — prépare la suite`"
+      :sub="`Étape ${hero.mapIndex} terminée`"
       :gold="hero.gold"
       :tabs="HUB_TABS"
       :tab="hubTab"
@@ -8426,7 +8496,7 @@ onBeforeUnmount(() => {
         :gold="hero.gold"
         :low="!hero.dead && hero.hp <= stats.maxHp * 0.3"
         :torch-steps="torchStepsLeft(run, heroId)"
-        :portrait="playerPortrait"
+        :portrait="playerFacePortrait"
         :sprite-style="animatedSpriteStripStyle"
       >
         <RpgIconButton
@@ -8720,7 +8790,7 @@ onBeforeUnmount(() => {
 
       <RpgModal :open="Boolean(lootBagView)" title="Butin commun" width="560px" @close="lootBagId = null">
         <div v-if="lootBagView" class="gs-bag">
-          <p class="gs-bag__hint"><strong>{{ lootBagView.name }}</strong> — ce butin est commun : chacun prend ce qu’il veut, le reste attend les autres.</p>
+          <p class="gs-bag__hint"><strong>{{ lootBagView.name }}</strong></p>
           <div v-if="lootBagView.materials.length" class="gs-bag__mats">
             <span v-for="entry in lootBagView.materials" :key="entry.key" class="rpg-gain" v-tip="entry.label">
               <i class="material-icon" :style="entry.style"></i>×{{ entry.quantity }}
@@ -8742,7 +8812,6 @@ onBeforeUnmount(() => {
 
       <RpgModal :open="Boolean(tradeView)" :title="`Donner à ${tradeView?.name ?? ''}`" width="620px" @close="tradeWithId = null">
         <div v-if="tradeView" class="gs-bag gs-trade">
-          <p class="gs-bag__hint">Ce que tu donnes passe aussitôt dans son sac. Pour un échange, {{ tradeView.name }} te donne à son tour.</p>
           <div class="gs-trade__gold">
             <img src="/assets/Icons/gold_coin.png" alt="" />
             <input v-model.number="tradeGold" class="rpg-input" type="number" min="0" :max="tradeView.gold" inputmode="numeric" aria-label="Or à donner" />
@@ -9133,6 +9202,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win challenge-modal" @click.stop>
           <DiceDuel
             :npc-name="challengeModal.npcName"
+            :line="challengeModal.npcLine"
             :player-name="hero.name"
             :rolling="challengeRolling"
             :pending="challengeModal.pending"
@@ -9149,6 +9219,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win twentyone-modal" @click.stop>
           <TwentyOne
             :npc-name="twentyOneView.npcName"
+            :line="twentyOneView.line"
             :player-name="hero.name"
             :gold="hero.gold"
             :purse="twentyOneView.purse"
@@ -9172,7 +9243,7 @@ onBeforeUnmount(() => {
           <WinFrame
             :title="spiritSocketerModal.npcName"
             icon="/assets/Icons/spirit_stone.svg"
-            sub="Sertissage sur le terrain : +15 % de réussite par rapport au camp."
+            :sub="spiritSocketerModal.npcLine ? `« ${spiritSocketerModal.npcLine} »` : ''"
             @close="spiritSocketerModal = null"
           >
             <SocketBench
@@ -9195,7 +9266,7 @@ onBeforeUnmount(() => {
           <WinFrame
             :title="spiritIdentifierModal.npcName"
             icon="/assets/Icons/spirit_stone.svg"
-            sub="Révèle la nature d’une pierre d’esprit, contre de l’expérience."
+            :sub="spiritIdentifierModal.npcLine ? `« ${spiritIdentifierModal.npcLine} »` : ''"
             @close="spiritIdentifierModal = null"
           >
             <template #aside>
@@ -9219,7 +9290,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal wandering-merchant-modal" @click.stop>
           <MerchantPanel
             :name="wanderingMerchantModal.npcName"
-            tagline="Reliques uniques — pas de remboursement"
+            :tagline="wanderingMerchantModal.npcLine ? `« ${wanderingMerchantModal.npcLine} »` : ''"
             :gold="hero.gold"
             :stock="merchantStockView"
             @buy="buyFromWanderingMerchant"
@@ -9271,7 +9342,7 @@ onBeforeUnmount(() => {
         <article class="meta-modal rpg-win exit-choice-modal" @click.stop>
           <WinFrame
             :title="exitChoiceModal.group ? 'Partir avec le groupe' : exitChoiceModal.hell ? 'Portail des Enfers' : exitChoiceModal.portalType === 'secret' ? 'Zone secrète' : 'Zone terminée'"
-            :sub="exitChoiceModal.group ? 'Où emmènes-tu le groupe ? Ceux qui acceptent te suivent.' : exitChoiceModal.hell ? 'Ça sent le soufre. Trois gueules gardent ce qu’il y a dessous. Que fais-tu ?' : exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre. Que fais-tu ?' : 'Le boss est vaincu. Que fais-tu ?'"
+            :sub="exitChoiceModal.group ? '' : exitChoiceModal.hell ? 'Ça sent le soufre. Trois gueules gardent ce qu’il y a dessous.' : exitChoiceModal.portalType === 'secret' ? 'Un passage caché s’ouvre.' : 'Le boss est vaincu.'"
             :icon="GLYPHS.star"
             @close="exitChoiceModal = null"
           >
@@ -9280,30 +9351,26 @@ onBeforeUnmount(() => {
               <button type="button" class="rpg-choice rpg-choice--gold" @click="proposeGroupTravelAction('hub')">
                 <img :src="trimmedIcon('/assets/Icons/firecamp.png')" alt="" />
                 <strong>Tous au campement</strong>
-                <small>Se préparer ensemble ; chacun repart quand il veut</small>
               </button>
               <button type="button" class="rpg-choice" @click="proposeGroupTravelAction('next')">
                 <img src="/assets/Icons/sword.png" alt="" />
                 <strong>Partir directement</strong>
-                <small v-if="hubNextLevel">Tous vers {{ hubNextLevel.name }}, sans passer par le campement</small>
+                <small v-if="hubNextLevel">{{ hubNextLevel.name }}</small>
               </button>
               <button type="button" class="rpg-choice" @click="exitChoiceModal = { ...exitChoiceModal, group: false }">
                 <img :src="GLYPHS.boot" alt="" />
                 <strong>Retour</strong>
-                <small>Revenir aux autres choix</small>
               </button>
             </div>
             <div v-else class="rpg-choices">
               <button type="button" class="rpg-choice rpg-choice--gold" @click="chooseExitCampement">
                 <img :src="trimmedIcon('/assets/Icons/firecamp.png')" alt="" />
                 <strong>Aller au campement</strong>
-                <small>{{ exitChoiceModal.portalType === 'secret' ? 'Se préparer avant d’entrer, puis revenir ici' : 'Gérer l’inventaire, forger, se préparer' }}</small>
               </button>
               <button type="button" class="rpg-choice" @click="chooseExitNextLevel">
                 <img src="/assets/Icons/sword.png" alt="" />
                 <strong>{{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}</strong>
-                <small v-if="exitChoiceModal.portalType === 'secret'">{{ exitChoiceModal.hell ? 'Descendre affronter Cerbère maintenant' : 'Plonger dans la zone secrète maintenant' }}</small>
-                <small v-else-if="hubNextLevel">Partir vers {{ hubNextLevel.name }}</small>
+                <small v-if="exitChoiceModal.portalType !== 'secret' && hubNextLevel">{{ hubNextLevel.name }}</small>
               </button>
               <button
                 v-if="exitChoiceModal.portalType !== 'secret' && travelCompanions.length"
@@ -9313,12 +9380,11 @@ onBeforeUnmount(() => {
               >
                 <img src="/assets/Icons/coop.svg" alt="" />
                 <strong>Partir avec le groupe</strong>
-                <small>Proposer à {{ travelCompanions.map((player) => player.name).join(', ') }} de venir : au campement ou directement</small>
+                <small>{{ travelCompanions.map((player) => player.name).join(', ') }}</small>
               </button>
               <button type="button" class="rpg-choice" @click="exitChoiceModal = null">
                 <img :src="GLYPHS.boot" alt="" />
                 <strong>Rester ici</strong>
-                <small>Continuer à explorer la zone</small>
               </button>
             </div>
           </WinFrame>

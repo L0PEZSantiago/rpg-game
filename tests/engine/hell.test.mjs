@@ -423,8 +423,12 @@ test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune
     // il tombe
     const shards = [me.materials.boss_shard ?? 0, bo.materials.boss_shard ?? 0]
     const chests = hall.chests.length
+    assert.equal(hall.bossFall ?? null, null, 'tant qu’il est debout, rien n’est noté')
     kill(run, cerberus)
     assert.equal(hall.bossDefeated, true)
+    // la salle note sa chute : l'écran de chacun (Bo, qui regardait, compris) joue la scène de sa mort
+    assert.deepEqual(hall.bossFall, { seq: 1, templateId: 'boss_cerberus' })
+    assert.deepEqual(saved(run).world.maps[hellId].bossFall, hall.bossFall, 'l’invité la reçoit avec la carte')
     assert.equal(run.world.spawnCounters.hellDone, true)
     assert.deepEqual([me.materials.boss_shard, bo.materials.boss_shard], [shards[0] + 3, shards[1] + 3], 'trois éclats pour chaque joueur présent')
     assert.match(me.eventLog.join(' '), /Cerbère s’effondre, ses trois gueules enfin muettes/)
@@ -512,6 +516,7 @@ test('Cerbère : un seul coup ne le tue jamais, même à pleine puissance ; fuir
     // troisième phase : cette fois le coup l'achève
     overkill(battle)
     assert.equal(cerberus.alive, false, 'la troisième phase vidée, il tombe')
+    assert.deepEqual(hall.bossFall, { seq: 1, templateId: 'boss_cerberus' }, 'seul aussi, la salle note sa chute')
     assert.equal(hall.bossDefeated, true)
     assert.equal(engine.combatOf(run, 'p1'), null)
   })
@@ -635,5 +640,38 @@ test('la cinématique : chacun peut la passer, et le combat reprend quand tous c
     assert.deepEqual(engine.skipBossCinematic(run, 'p1'), { ok: true, waiting: 0 })
     assert.ok(timer().introUntil <= run.clock.t)
     assert.equal(battle.cinematic.done, true)
+  })
+})
+
+test('la scène de mort est celle de Cerbère : un boss ordinaire tombe sans que sa carte ne note rien', () => {
+  const { engine, data } = game
+  const cerberus = data.ENEMY_TEMPLATES.boss_cerberus.pattern
+  assert.deepEqual([cerberus.deathScene.title, cerberus.deathScene.panels], ['Le gardien est tombé', 3])
+  assert.ok(cerberus.deathScene.text.length > 20 && cerberus.deathScene.text.length < 120)
+  for (const template of Object.values(data.ENEMY_TEMPLATES)) {
+    if (template.id !== 'boss_cerberus') assert.equal(template.pattern?.deathScene ?? null, null, `${template.id} n’a pas de scène de mort`)
+  }
+  seeded(5, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    const mapId = data.MAP_ORDER[0]
+    const state = run.world.maps[mapId]
+    const boss = state.enemies.find((enemy) => enemy.isBoss)
+    engine.syncVitals(run, 'p1', true)
+    run.players.p1.position = { x: boss.x, y: boss.y + 1 }
+    engine.startCombat(run, 'p1', boss)
+    const battle = engine.combatOf(run, 'p1')
+    for (let guard = 0; guard < 40 && engine.combatOf(run, 'p1'); guard += 1) {
+      engine.syncVitals(run, 'p1', true)
+      battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+      if (battle.actor === 'enemy') {
+        engine.runEnemyTurn(run, 'p1')
+        continue
+      }
+      battle.enemyHp = 1
+      battle.playerAp = Math.max(battle.playerAp ?? 0, 4)
+      if (!engine.playerNormalAttack(run, 'p1')?.ok) engine.endPlayerTurn(run, 'p1')
+    }
+    assert.equal(boss.alive, false, 'le boss de la première carte est tombé')
+    assert.equal(state.bossFall ?? null, null)
   })
 })
