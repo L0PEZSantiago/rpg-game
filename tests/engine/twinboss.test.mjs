@@ -53,11 +53,14 @@ function defeat(run, pid, boss) {
   for (let guard = 0; guard < 300 && engine.combatOf(run, pid); guard += 1) {
     const battle = engine.combatOf(run, pid)
     engine.syncVitals(run, pid, true)
+    // (des héros de niveau 1 devant un boss de la quatrième carte : on le désarme, c'est sa mort qu'on veut voir)
+    battle.enemyStats = { ...battle.enemyStats, attack: 1 }
     if (battle.actor === 'enemy') {
       engine.runEnemyTurn(run, pid)
       continue
     }
     battle.enemyHp = 1
+    battle.enemyEffects = []
     for (const foe of battle.reinforcements ?? []) foe.enemyHp = 1
     const actor = battle.turnOf ?? pid
     const result = engine.playerNormalAttack(run, actor)

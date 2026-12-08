@@ -279,6 +279,9 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       const record = {
         mapIndex,
         secret,
+        modifiers: [...(run.world.maps[me.mapId]?.modifiers ?? [])],
+        elite: Boolean(enemy.elite),
+        asleep: Boolean(enemy.asleep),
         templateId: enemy.templateId,
         boss: Boolean(enemy.isBoss),
         level: me.level,
@@ -401,6 +404,17 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
     for (let mapIndex = 0; mapIndex < data.MAP_ORDER.length; mapIndex += 1) {
       const mapId = data.MAP_ORDER[mapIndex]
       if (mapIndex > 0) call('navigateToMap', mapId)
+      // étages sans modificateur, sauf si on les demande (`modificateurs: true`, ou une liste à imposer)
+      if (Array.isArray(options.modificateurs)) run.world.maps[mapId].modifiers = mapIndex > 0 ? [...options.modificateurs] : []
+      else if (!options.modificateurs) run.world.maps[mapId].modifiers = []
+      // … et sans événement (élite, dormeurs), sauf si on les demande (`evenements: true`)
+      if (!options.evenements) {
+        const floor = run.world.maps[mapId]
+        floor.event = null
+        floor.enemies = floor.enemies.filter((enemy) => !enemy.elite)
+        for (const enemy of floor.enemies) delete enemy.asleep
+        floor.npcs = floor.npcs.filter((npc) => !['prisoner', 'ritual', 'defense_altar'].includes(npc.role))
+      }
       if (options.niveau === 'carte') {
         const wanted = Number.parseInt(String(data.MAPS[mapId].levelRange ?? '1').split('-')[0], 10) || 1
         for (let guard = 0; guard < 80 && me.level < wanted; guard += 1) call('claimChallengeReward', 0, me.nextXp - me.xp)

@@ -110,7 +110,7 @@ import {
 } from './game/db'
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
-import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, floorCoopOf, floorEventOf, floorModifiersOf, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { MAP_ORDER } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -930,6 +930,10 @@ function npcStatus(npc) {
   if (npc.role === 'shrine') {
     return hero.value.lunarBlessingReceived ? 'done' : 'todo'
   }
+  // cage, cercle rituel, autel assiégé : à voir tant que l'événement de l'étage est en cours
+  if (npc.role === 'prisoner' || npc.role === 'ritual' || npc.role === 'defense_altar') {
+    return activeMapState.value?.event?.status === 'active' ? 'todo' : 'done'
+  }
   if (npc.role === 'gambler') {
     // tant qu'il a de quoi suivre une mise (ou qu'une partie est en cours avec lui)
     return gamblerCanPlay(npc) || hero.value.twentyOne?.npcId === npc.id ? 'todo' : 'done'
@@ -952,6 +956,8 @@ function npcStatus(npc) {
 const NPC_DONE_LINES = {
   challenger: (name) => `${name} a rangé ses dés : la partie est jouée.`,
   shrine: () => 'L’autel est apaisé : sa bénédiction est déjà en toi.',
+  defense_altar: () => 'L’autel est sauvé : sa flamme brûle, tranquille.',
+  ritual: () => 'Le cercle est éteint.',
   gambler: (name) => `${name} n’a plus un sou : il a rangé ses dés.`,
   lore: (name) => `${name} n’a plus rien à t’apprendre.`,
   quest: (name) => `${name} n’a plus de travail pour toi.`,
@@ -967,6 +973,9 @@ const NPC_RETURN_LINES = {
   lore: 'Te revoilà. Mon énigme t’attend toujours.',
   shrine: 'L’autel attend, silencieux.',
   runic_forge: 'Les runes se rallument à ton approche.',
+  prisoner: 'Alors, cette clé ? Le geôlier ne la lâchera pas vivant.',
+  ritual: 'L’orbe bat toujours. Le temps presse.',
+  defense_altar: 'La flamme tient encore. Ils reviendront.',
 }
 
 const npcGreeting = ref('')
@@ -977,6 +986,8 @@ function describeInteraction(choice) {
     const name = choice.entity.name
     // la forge runique est un établi, pas quelqu'un à qui parler
     if (choice.entity.role === 'runic_forge') return { type: 'runic_forge', name, label: 'Utiliser la forge runique' }
+    if (choice.entity.role === 'ritual' && choice.rank !== 4) return { type: 'npc', name, label: 'Examiner le cercle rituel' }
+    if (choice.entity.role === 'defense_altar' && choice.rank !== 4) return { type: 'npc', name, label: 'Examiner l’autel assiégé' }
     return choice.rank === 4
       ? { type: 'npc_done', name, label: `${name} : plus rien à faire`, done: true }
       : { type: 'npc', name, label: `Parler à ${name}` }
@@ -1091,6 +1102,18 @@ async function triggerInteraction(choice) {
         leverJustActivated.add(leverId)
         window.setTimeout(() => leverJustActivated.delete(leverId), 700)
         setInfo(`Levier ${result.step}/${result.total} — continuez la séquence.`)
+      } else if (result.coopOpened || result.coopWaiting) {
+        // un levier de réserve : il en faut deux, tirés par deux joueurs à quelques secondes d'écart
+        leverJustActivated.add(leverId)
+        window.setTimeout(() => leverJustActivated.delete(leverId), 700)
+        for (const pos of result.openedPositions ?? []) {
+          const key = `${pos.x},${pos.y}`
+          leverOpenedWalls.add(key)
+          window.setTimeout(() => leverOpenedWalls.delete(key), 1800)
+        }
+        setInfo(result.coopOpened
+          ? 'Les deux leviers ensemble : la herse de la réserve se lève !'
+          : result.alone ? 'Seul, impossible : il faut un joueur à chaque levier.' : 'Levier tiré : quelques secondes pour que l’autre le soit aussi !')
       } else {
         // Levier standard
         leverJustActivated.add(leverId)
@@ -1100,7 +1123,8 @@ async function triggerInteraction(choice) {
           leverOpenedWalls.add(key)
           window.setTimeout(() => leverOpenedWalls.delete(key), 1800)
         }
-        setInfo('Un passage secret s\'ouvre dans un grondement de pierre !')
+        setInfo(result.buried ? 'Quelque part, une dalle se soulève : un coffre enfoui !' : result.cache ? 'Quelque part, un pan de mur glisse : une cache secrète !' : 'Un passage secret s\'ouvre dans un grondement de pierre !')
+        if (result.cache) playSfx('grind')
       }
     } else {
       setInfo(result.reason ?? 'Impossible d\'actionner le levier.')
@@ -4097,11 +4121,94 @@ const cavePlayer = computed(() => ({
   walkSrc: MAP_PLAYER_SPRITES.walk,
 }))
 
-/** Halo de la torche : un peu plus large que la zone révélée par le moteur. */
+/**
+ * Les modificateurs de l'étage où se trouve le héros (brume épaisse, monstres enragés… voir
+ * FLOOR_MODIFIERS dans le moteur) : annoncés à l'arrivée, puis affichés en permanence sur le cadre de
+ * la carte ; un appui sur l'un d'eux redit ce qu'il change.
+ */
+const floorModifiersView = computed(() => (run.value && hero.value ? floorModifiersOf(run.value, hero.value.mapId) : []))
+const floorHas = (id) => floorModifiersView.value.some((entry) => entry.id === id)
+
+function explainFloorModifier(modifier) {
+  setInfo(`${modifier.name} : ${modifier.text}`)
+}
+
+/**
+ * L'événement facultatif de l'étage (élite errant, chasse au trésor, rituel… voir FLOOR_EVENTS dans
+ * le moteur) : annoncé à l'arrivée, puis affiché sur le cadre de la carte avec sa progression.
+ */
+const floorEventView = computed(() => (run.value && hero.value ? floorEventOf(run.value, hero.value.mapId) : null))
+
+function explainFloorEvent() {
+  const event = floorEventView.value
+  if (event) setInfo(`${event.name} : ${event.text}`)
+}
+
+// la progression change (un indice trouvé, la clé du geôlier, une vague repoussée…) : on le dit
+watch(
+  () => [hero.value?.mapId ?? null, floorEventView.value?.status ?? null, floorEventView.value?.progress ?? null],
+  ([mapId, status, progress], [oldMapId, oldStatus, oldProgress] = []) => {
+    const event = floorEventView.value
+    if (!event || mapId !== oldMapId || oldProgress == null || progress === oldProgress) return
+    // le rituel et la brume avancent à chaque pas : leur compteur est sur la carte, on ne le crie pas
+    if (status === oldStatus && (event.id === 'ritual' || event.id === 'mist')) return
+    setInfo(`${event.name} : ${progress}`)
+    if (status !== oldStatus) playSfx(status === 'done' ? 'sparkle' : 'deny')
+  },
+)
+
+/**
+ * Le défi à plusieurs de l'étage (la réserve et sa herse : dalle, deux leviers, porte à deux… voir
+ * COOP_CHALLENGES dans le moteur) : annoncé à l'arrivée, puis affiché sur le cadre de la carte.
+ */
+const floorCoopView = computed(() => (run.value && hero.value ? floorCoopOf(run.value, hero.value.mapId) : null))
+
+function explainFloorCoop() {
+  const coop = floorCoopView.value
+  if (coop) setInfo(`${coop.name} : ${coop.text}`)
+}
+
+// la herse se lève, retombe, un levier est tiré, le coffre est ouvert : on le dit à tous ceux de la carte
+watch(
+  () => [hero.value?.mapId ?? null, floorCoopView.value?.status ?? null, floorCoopView.value?.progress ?? null],
+  ([mapId, status, progress], [oldMapId, oldStatus, oldProgress] = []) => {
+    const coop = floorCoopView.value
+    if (!coop || mapId !== oldMapId || oldProgress == null || progress === oldProgress) return
+    setInfo(`${coop.name} : ${progress}`)
+    if (status !== oldStatus && status === 'done') playSfx('sparkle')
+  },
+)
+
+// un levier de réserve qui se relâche (le second n'a pas été tiré à temps) : il tressaute
+const coopLeversPulled = computed(() => {
+  const state = activeMapState.value
+  return (state?.coop?.levers ?? []).filter((lever) => state.levers?.[lever.id]).map((lever) => lever.id)
+})
+watch(coopLeversPulled, (pulled, before = []) => {
+  if (activeMapState.value?.coop?.open) return
+  for (const id of before) {
+    if (pulled.includes(id)) continue
+    leverJustReset.add(id)
+    window.setTimeout(() => leverJustReset.delete(id), 650)
+    playSfx('deny')
+  }
+})
+
+/** La brume qui avance sur l'étage : les colonnes qu'elle couvre, pour le dessin de la carte. */
+const caveMist = computed(() => {
+  const event = activeMapState.value?.event
+  if (event?.kind !== 'mist' || event.status === 'done' || !activeMap.value) return null
+  return { from: event.from, covered: event.covered, width: activeMapState.value.width ?? activeMap.value.width }
+})
+
+/** Halo de la torche : un peu plus large que la zone révélée par le moteur ; la nuit et la brume le resserrent. */
 const caveLightRadius = computed(() => {
   const boosted = (hero.value?.visionBoostSteps ?? 0) > 0
   if (run.value?.metadata?.difficulty === 'hardcore') return boosted ? 2.9 : 1.9
-  return boosted ? 4.1 : 3.1
+  let radius = boosted ? 4.1 : 3.1
+  if (!boosted && floorHas('night')) radius = 2.1
+  if (floorHas('thick_mist')) radius -= 1
+  return Math.max(1.9, radius)
 })
 
 const mapEnemyTokens = computed(() => {
@@ -4121,6 +4228,8 @@ const mapEnemyTokens = computed(() => {
       id: e.id,
       templateId: e.templateId,
       asset: ENEMY_TEMPLATES[e.templateId]?.asset ?? '',
+      // ce qu'on lit au-dessus de sa tête : un élite, un dormeur, le geôlier qui porte la clé
+      mark: e.elite ? 'elite' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : null,
       ...mapEnemyVisuals[e.id],
     }))
 })
@@ -4133,6 +4242,7 @@ const caveEnemies = computed(() =>
     x: token.visualX,
     y: token.visualY,
     walking: token.walking,
+    mark: token.mark,
   })),
 )
 
@@ -4343,6 +4453,9 @@ function buildMapCellSprite(cell) {
       className: `${isStaticPortrait ? 'entity-npc entity-shrine' : 'entity-npc'}${cell.npcMark === 'done' ? ' is-done' : ''}`,
     }
   }
+  if (cell.clue) {
+    return { src: '/assets/Icons/event_clue.svg', frames: 1, staticFit: true, className: 'entity-clue' }
+  }
   if (cell.lever) {
     const activated = cell.leverActivated
     const justAct = leverJustActivated.has(cell.lever.id)
@@ -4466,10 +4579,19 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         : null
       const chest = discovered ? mapState.chests.find((entry) => !entry.opened && entry.x === x && entry.y === y) : null
       const lootBag = discovered && (mapState.lootBags ?? []).some((bag) => bag.x === x && bag.y === y)
+      // un indice de la chasse au trésor, pas encore ramassé
+      const clue = discovered && mapState.event?.kind === 'treasure' ? (mapState.event.clues.find((entry) => !entry.found && entry.x === x && entry.y === y) ?? null) : null
       const trap = discovered ? mapState.traps?.find((entry) => !entry.triggered && entry.x === x && entry.y === y) : null
       // la case où tombe le mur d'une herse : 'armed' (pas encore tombé), 'closed', 'opening' (il tremble), 'spent'
       const gateTrap = discovered ? mapState.traps?.find((entry) => entry.type === 'gate' && entry.gate?.x === x && entry.gate?.y === y) : null
-      const gate = !gateTrap ? null : gateTrap.closed ? (gateTrap.opening ? 'opening' : 'closed') : gateTrap.triggered ? 'spent' : 'armed'
+      // la herse d'une réserve (défi à plusieurs) : baissée ('closed') ou levée ('spent')
+      const coop = mapState.coop ?? null
+      const coopGate = discovered && coop && coop.gate.x === x && coop.gate.y === y
+      const gate = coopGate ? (coop.open ? 'spent' : 'closed') : !gateTrap ? null : gateTrap.closed ? (gateTrap.opening ? 'opening' : 'closed') : gateTrap.triggered ? 'spent' : 'armed'
+      // sa dalle, bien visible celle-là : 'down' quand quelqu'un s'y tient
+      const coopPlate = discovered && coop?.plate && coop.plate.x === x && coop.plate.y === y
+        ? (Object.values(run.value.players).some((player) => !player.away && !player.dead && player.phase !== 'hub' && player.mapId === map.id && player.position?.x === x && player.position?.y === y) ? 'down' : 'up')
+        : null
       const isExit = discovered && mapState.exit?.x === x && mapState.exit?.y === y
       const hasPortal =
         discovered &&
@@ -4500,7 +4622,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         })
 
       const lever = discovered
-        ? (map?.levers ?? []).find((l) => l.x === x && l.y === y) ?? null
+        ? [...(map?.levers ?? []), ...(mapState.cacheLevers ?? []), ...(mapState.coop?.levers ?? [])].find((l) => l.x === x && l.y === y) ?? null
         : null
       const leverActivated = lever ? (mapState.levers?.[lever.id] ?? false) : false
       const justOpened = interactive && leverOpenedWalls.has(`${x},${y}`)
@@ -4517,10 +4639,12 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         targeted: interactive && targetedCellKey.value === toKey(x, y),
         resource,
         chest,
+        clue,
         trap,
         // jet de flammes : 'idle', 'warn' (il rougeoie) ou 'fire' ; dalle de herse ; mur de herse
         flame: trap?.type === 'flame' ? (trap.phase ?? 'idle') : null,
         plate: trap?.type === 'gate' || trap?.type === 'boulder',
+        coopPlate,
         gate,
         blocked: rawTile === GATE_TILE,
         isExit,
@@ -4558,6 +4682,8 @@ const trapSoundKey = computed(() => {
     if (trap.type === 'gate' && trap.closed) parts.push(`g:${trap.id}`)
     if (trap.type === 'boulder' && trap.boulder && !trap.boulder.falling) parts.push(`r:${trap.id}:${trap.boulder.x},${trap.boulder.y}`)
   }
+  const coop = activeMapState.value?.coop
+  if (coop) parts.push(coop.open ? 'c:open' : 'c:closed')
   return `${hero.value.mapId}|${parts.join(',')}`
 })
 
@@ -4571,6 +4697,9 @@ watch(trapSoundKey, (key, before) => {
   if (fresh.some((part) => part.startsWith('r:'))) playSfx('roll')
   // le mur qu'on vient de faire tomber soi-même a déjà fait son bruit (announceTrap)
   if (fresh.some((part) => part.startsWith('g:')) && !infoMessage.value.startsWith('Herse')) playSfx('slam')
+  // la herse d'une réserve : elle grince en se levant, claque en retombant (pas de bruit en arrivant sur la carte)
+  if (listBefore.includes('c:') && fresh.includes('c:open')) playSfx('grind')
+  if (listBefore.includes('c:') && fresh.includes('c:closed')) playSfx('slam')
 })
 
 function itemIcon(item) {
@@ -5820,6 +5949,9 @@ async function stepHero(dx, dy) {
     if (result.blockedExit) {
       setInfo(result.bossesLeft > 1 ? `Sortie verrouillée : ${result.bossesLeft} boss encore en vie.` : 'Sortie verrouillée : boss encore en vie.')
     }
+    if (result.coopOpened) {
+      setInfo('À deux, la porte de pierre cède : la réserve est ouverte !')
+    }
     if (result.trapEvent) {
       announceTrap(result.trapEvent)
     }
@@ -6345,6 +6477,27 @@ async function npcAction(action, payload = null) {
         npcDialogueText.value = `Les runes flamboient : ${result.recipe?.name ?? 'objet'} forgé.`
       }
     }
+  }
+
+  if (action === 'free_prisoner' || action === 'interrupt_ritual' || action === 'defend_altar') {
+    const call = { free_prisoner: 'freePrisoner', interrupt_ritual: 'interruptRitual', defend_altar: 'defendAltar' }[action]
+    const result = await act(call, currentNpc.value.id)
+    if (!result?.ok) {
+      setInfo(result?.reason ?? 'Impossible.')
+      playSfx('deny')
+    } else {
+      // la fenêtre se referme : le combat de la vague commence, le cercle a disparu, le prisonnier ouvre son étal
+      npcOpen.value = false
+      if (action === 'interrupt_ritual') {
+        setInfo(`Rituel interrompu : +${result.gold} or.`)
+        playSfx('crash')
+      } else if (action === 'free_prisoner') {
+        setInfo(`Prisonnier libéré : +${result.gold} or. Son étal t’est ouvert.`)
+        playSfx('sparkle')
+      }
+    }
+    persistRun()
+    return
   }
 
   if (action === 'shrine') {
@@ -6875,6 +7028,19 @@ const npcServicesView = computed(() => {
     if (player.lunarBlessingReceived) return []
     return [{ id: 'shrine', label: 'Se recueillir', icon: '/assets/Icons/lunar_altar.svg' }]
   }
+  // les objets des événements d'étage : une cage, un cercle rituel, un autel
+  const floorEvent = activeMapState.value?.event
+  if (npc.role === 'prisoner') {
+    const key = Boolean(floorEvent?.key)
+    return [{ id: 'free_prisoner', label: 'Ouvrir la cage', icon: '/assets/Icons/ui/key.png', disabled: !key, note: key ? 'Tu as la clé du geôlier' : 'Le geôlier a la clé', tip: key ? '' : 'Un des monstres de l’étage est le geôlier : il porte une clé au-dessus de la tête' }]
+  }
+  if (npc.role === 'ritual') {
+    return [{ id: 'interrupt_ritual', label: 'Briser le cercle', icon: '/assets/Icons/event_ritual.svg', note: `${floorEvent?.stepsLeft ?? 0} pas avant qu’il s’achève` }]
+  }
+  if (npc.role === 'defense_altar') {
+    const wave = Math.min(floorEvent?.waves ?? 3, (floorEvent?.wave ?? 0) + 1)
+    return [{ id: 'defend_altar', label: `Défendre l’autel`, icon: '/assets/Icons/event_altar.svg', note: `Vague ${wave}/${floorEvent?.waves ?? 3} : un monstre surgira` }]
+  }
   if (npc.role === 'respec') {
     const left = passiveResetRemaining.value
     return [{
@@ -7214,7 +7380,7 @@ const combatEnemyView = computed(() => {
     hasMana: combatEnemyHasMana.value,
     ap: view?.enemyAp ?? 0,
     maxAp: view?.enemyStats?.ap ?? 0,
-    effects: enemyEffectPills.value,
+    effects: [...(view && !view.enemyIsBoss && floorHas('enraged') ? [{ id: 'floor-enraged', label: 'Enragé', cls: 'eff-debuff', turns: 0 }] : []), ...enemyEffectPills.value],
     auras: auraKindsOf(heroCombat.value?.enemyEffects),
   }
 })
@@ -8061,6 +8227,12 @@ onBeforeUnmount(() => {
         <div v-if="locationToast && !activeCombatView" class="location-toast" :class="{ 'location-toast--notice': locationToastNotice }" aria-live="polite">
           <span class="location-toast-label">{{ locationToastLabel }}</span>
           <strong class="location-toast-name">{{ locationToast }}</strong>
+          <!-- en arrivant : les règles spéciales de l'étage -->
+          <span v-if="!locationToastNotice && (floorModifiersView.length || floorEventView?.status === 'active' || floorCoopView?.status === 'active')" class="location-toast-mods">
+            <b v-for="modifier in floorModifiersView" :key="modifier.id" :class="{ 'is-hard': modifier.hard }">{{ modifier.name }}</b>
+            <b v-if="floorEventView?.status === 'active'" class="is-event">{{ floorEventView.name }}</b>
+            <b v-if="floorCoopView?.status === 'active'" class="is-coop">{{ floorCoopView.name }}</b>
+          </span>
         </div>
       </Transition>
 
@@ -8071,6 +8243,47 @@ onBeforeUnmount(() => {
             <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
               Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
             </span>
+            <div v-if="floorModifiersView.length || floorEventView || floorCoopView" class="gs-map__mods" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+              <button
+                v-for="modifier in floorModifiersView"
+                :key="modifier.id"
+                type="button"
+                class="gs-mod rpg-chip"
+                :class="{ 'is-hard': modifier.hard }"
+                v-tip="modifier.text"
+                :aria-label="`${modifier.name} : ${modifier.text}`"
+                data-sfx="tick"
+                @click="explainFloorModifier(modifier)"
+              >
+                {{ modifier.name }}
+              </button>
+              <!-- l'événement facultatif de l'étage, et où l'on en est -->
+              <button
+                v-if="floorEventView"
+                type="button"
+                class="gs-mod gs-mod--event rpg-chip"
+                :class="`is-${floorEventView.status}`"
+                v-tip="floorEventView.text"
+                :aria-label="`Événement facultatif — ${floorEventView.name} : ${floorEventView.progress}`"
+                data-sfx="tick"
+                @click="explainFloorEvent"
+              >
+                <img :src="floorEventView.status === 'done' ? GLYPHS.check : GLYPHS.star" alt="" />{{ floorEventView.name }}<small>{{ floorEventView.progress }}</small>
+              </button>
+              <!-- le défi à plusieurs : la réserve et sa herse -->
+              <button
+                v-if="floorCoopView"
+                type="button"
+                class="gs-mod gs-mod--event gs-mod--coop rpg-chip"
+                :class="`is-${floorCoopView.status}`"
+                v-tip="floorCoopView.text"
+                :aria-label="`Défi à plusieurs — ${floorCoopView.name} : ${floorCoopView.progress}`"
+                data-sfx="tick"
+                @click="explainFloorCoop"
+              >
+                <img :src="floorCoopView.status === 'done' ? GLYPHS.check : GLYPHS.lock" alt="" />{{ floorCoopView.name }}<small>{{ floorCoopView.progress }}</small>
+              </button>
+            </div>
             <span
               v-if="mapPartView"
               v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
@@ -8089,6 +8302,7 @@ onBeforeUnmount(() => {
             :enemies="caveEnemies"
             :allies="caveAllies"
             :hazards="caveHazards"
+            :mist="caveMist"
             :light-radius="caveLightRadius"
             :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
             :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
@@ -10425,6 +10639,27 @@ img[data-rarity="mythic"] {
   font-weight: 700;
   color: #f0c67a;
   letter-spacing: 0.02em;
+}
+.location-toast-mods {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px 12px;
+  margin-top: 4px;
+  font-size: 0.86rem;
+}
+.location-toast-mods b {
+  color: #a6e3a1;
+  font-weight: 700;
+}
+.location-toast-mods b.is-hard {
+  color: #ff9d8a;
+}
+.location-toast-mods b.is-coop {
+  color: #9fd6ff;
+}
+.location-toast-mods b.is-event {
+  color: #ffd75a;
 }
 .location-toast-enter-active {
   transition: opacity 0.35s ease, transform 0.35s ease;

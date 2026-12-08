@@ -101,6 +101,9 @@ export const GUEST_ACTIONS = new Set([
   'cancelGroupTravel',
   'giveToAlly',
   'sendChat',
+  'freePrisoner',
+  'interruptRitual',
+  'defendAltar',
 ])
 
 /** Ce qui désigne une chose de la carte voyage par ses coordonnées : l'hôte retrouve la sienne. */

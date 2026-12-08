@@ -74,6 +74,74 @@
 }
 
 /* Carte en deux parties : deux pastilles, celle où l'on se trouve est allumée */
+/* les règles spéciales de l'étage : posées en haut à gauche de la carte, une par ligne */
+.gs-map__mods {
+  position: absolute;
+  top: calc(var(--px) * 3);
+  left: calc(var(--px) * 3);
+  z-index: 2;
+  display: grid;
+  justify-items: start;
+  gap: calc(var(--px-ui) * 2);
+  pointer-events: none;
+}
+
+.gs .gs-mod.rpg-chip {
+  margin: 0;
+  border: 0;
+  color: #a6e3a1;
+  font: 700 0.84rem/1.2 var(--font-ui);
+  cursor: pointer;
+  pointer-events: auto;
+  opacity: 0.94;
+}
+
+.gs .gs-mod.rpg-chip.is-hard {
+  color: #ff9d8a;
+}
+
+/* l'événement facultatif : son nom en or, sa progression à la suite */
+.gs .gs-mod.gs-mod--event.rpg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  color: #ffd75a;
+}
+
+.gs .gs-mod--event img {
+  width: 1em;
+  height: 1em;
+  image-rendering: pixelated;
+}
+
+.gs .gs-mod--event small {
+  color: var(--text);
+  font: 600 0.84rem/1.2 var(--font-ui);
+}
+
+.gs .gs-mod--event small::before {
+  content: '· ';
+}
+
+/* le défi à plusieurs : en bleu, pour ne pas le confondre avec l'événement */
+.gs .gs-mod.gs-mod--coop.rpg-chip {
+  color: #9fd6ff;
+}
+
+.gs .gs-mod.gs-mod--event.rpg-chip.is-done {
+  color: #a6e3a1;
+}
+
+.gs .gs-mod.gs-mod--event.rpg-chip.is-failed {
+  color: var(--text-faint);
+}
+
+.gs .gs-mod.rpg-chip:hover,
+.gs .gs-mod.rpg-chip:focus-visible {
+  opacity: 1;
+  filter: brightness(1.15);
+}
+
 .gs-map__part.rpg-chip {
   position: absolute;
   top: calc(var(--px) * -7);

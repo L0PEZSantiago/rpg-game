@@ -139,6 +139,10 @@ export function basicStatsByMap({ engine, data, difficulty, samples = 12 }) {
       try {
         const run = engine.createRun({ name: 'Essai', classId: 'warrior', difficulty })
         if (index > 0) engine.navigateToMap(run, 'p1', mapId)
+        // l'escalier se mesure sur un étage sans modificateur (pas de monstres enragés)
+        run.world.maps[mapId].modifiers = []
+        run.world.maps[mapId].enemies = run.world.maps[mapId].enemies.filter((enemy) => !enemy.elite)
+        run.world.maps[mapId].event = null
         for (const enemy of run.world.maps[mapId].enemies.filter((entry) => !entry.isBoss)) {
           engine.syncVitals(run, 'p1', true)
           engine.startCombat(run, 'p1', enemy)

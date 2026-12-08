@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -79,7 +79,8 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         const run = soloOn(mapId)
         const before = saved(run.world.maps[mapId])
         engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
-        const state = run.world.maps[mapId]
+        // (la réserve d'un défi à plusieurs — une herse, parfois un mur, un coffre — a ses tests : coopchallenge.test.mjs)
+        const state = withoutCoop(run.world.maps[mapId])
         const label = `${mapId}, graine ${seed}`
 
         assert.equal(state.width, VIEW * 2, `${label} : deux écrans de large`)
@@ -231,7 +232,7 @@ test('une partie par joueur présent : trois à trois, quatre à quatre, chacune
           const before = saved(run.world.maps[mapId])
           // chacun rejoint Ana, là où elle est
           engine.addPlayer(run, { name, classId, join: 'p1' })
-          const state = run.world.maps[mapId]
+          const state = withoutCoop(run.world.maps[mapId])
           const parts = index + 2
           assert.equal(state.width, VIEW * parts, `${label} : ${parts} parties à ${parts} joueurs`)
           assert.ok(state.tiles.every((row) => typeof row === 'string' && row.length === VIEW * parts), `${label} : lignes de même largeur`)

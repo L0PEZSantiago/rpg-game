@@ -29,6 +29,8 @@ const props = defineProps({
   allies: { type: Array, default: () => [] },
   /** Ce qui bouge tout seul sur la carte, hors monstres : [{ kind: 'boulder', id, x, y, dx, dy, falling }]. */
   hazards: { type: Array, default: () => [] },
+  /** La brume qui avance : { from: 'left' | 'right', covered: colonnes couvertes, width: largeur de la carte } ou null. */
+  mist: { type: Object, default: null },
   /** Rayon du halo de la torche, en cases. */
   lightRadius: { type: Number, default: 2.8 },
   torchLit: { type: Boolean, default: false },
@@ -93,6 +95,19 @@ const viewAllies = computed(() => {
     sait ainsi qu'un rocher sorti de l'écran roule encore, et ne le fait pas voler en éclats au bord. */
 const viewHazards = computed(() => (origin.value ? props.hazards.map((hazard) => ({ ...hazard, x: hazard.x - origin.value })) : props.hazards))
 
+/** Les colonnes de la partie montrée que la brume couvre (indices de 0 à la largeur de la vue). */
+const viewMist = computed(() => {
+  const mist = props.mist
+  if (!mist || !(mist.covered > 0)) return null
+  const from = origin.value ?? 0
+  const columns = []
+  for (let col = 0; col < span.value; col += 1) {
+    const x = col + from
+    if (mist.from === 'right' ? x >= mist.width - mist.covered : x < mist.covered) columns.push(col)
+  }
+  return columns.length ? { columns, from: mist.from } : null
+})
+
 function fit() {
   const root = rootRef.value
   if (!root || !renderer) return
@@ -111,6 +126,7 @@ function loop(now) {
       enemies: viewEnemies.value,
       allies: viewAllies.value,
       hazards: viewHazards.value,
+      mist: viewMist.value,
       lightRadius: props.lightRadius,
       torchLit: props.torchLit,
       reducedMotion: Boolean(reducedMotion?.matches),

@@ -55,6 +55,13 @@ const SPRITE_FILTERS = {
 const MARK_TODO = ['.ooo.', 'ohhmo', 'ohmmo', 'ohmmo', 'ohmmo', '.omo.', '.ooo.', 'ohmmo', '.ooo.']
 const MARK_DONE = ['.......oo', '......ohmo', '.....ohmo.', 'oo..ohmo..', 'ohmoohmo..', '.ohmhmo...', '..ohmo....', '...oo.....'].map((row) => row.padEnd(10, '.'))
 
+/** Ce qu'un monstre porte au-dessus de la tête : une couronne (élite), un « Z » (il dort), une clé (le geôlier). */
+const ENEMY_MARKS = {
+  elite: { rows: ['y..y..y', 'yy.y.yy', 'yyyyyyy', 'rrrrrrr'], colors: { y: '#ffd75a', r: '#d9302a' } },
+  asleep: { rows: ['zzzzz', '...z.', '..z..', '.z...', 'zzzzz'], colors: { z: '#e6ecff' } },
+  jailer: { rows: ['.kk....', 'k..kkkk', 'k..k.k.', '.kk....'], colors: { k: '#ffd75a' } },
+}
+
 /** Pièges : durées des transitions, en millisecondes. */
 const FLAME_RISE_MS = 150
 const FLAME_FALL_MS = 220
@@ -318,7 +325,9 @@ export function createCaveRenderer(canvas) {
         const frames = Math.max(1, actor.frames ?? 4)
         const frame = Math.floor(now / (actor.walking ? 50 : 240))
         const size = tile * 1.2
-        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size })
+        // un dormeur est assombri et ne s'anime pas
+        stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : {})
+        if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: top + tile - size, phase: actor.x * 3 + actor.y })
       }
     }
   }
@@ -332,6 +341,27 @@ export function createCaveRenderer(canvas) {
         ctx.beginPath()
         ctx.ellipse(item.x, item.y, item.rx, item.ry, 0, 0, Math.PI * 2)
         ctx.fill()
+        continue
+      }
+      if (item.mark) {
+        // la marque au-dessus d'un monstre : toujours bien lisible, même hors du halo de la torche
+        const mark = ENEMY_MARKS[item.mark]
+        const unit = Math.max(1, Math.round(tile / ART))
+        const wide = mark.rows[0].length * unit
+        const bob = Math.round(Math.sin(performance.now() / 320 + item.phase) * unit * 1.5)
+        const gx = Math.round(item.x - wide / 2)
+        const gy = Math.round(item.y - mark.rows.length * unit - unit) + bob
+        ctx.globalAlpha = 1
+        ctx.fillStyle = 'rgba(10, 6, 14, 0.75)'
+        ctx.fillRect(gx - unit, gy - unit, wide + unit * 2, mark.rows.length * unit + unit * 2)
+        for (let j = 0; j < mark.rows.length; j += 1) {
+          for (let i = 0; i < mark.rows[j].length; i += 1) {
+            const color = mark.colors[mark.rows[j][i]]
+            if (!color) continue
+            ctx.fillStyle = color
+            ctx.fillRect(gx + i * unit, gy + j * unit, unit, unit)
+          }
+        }
         continue
       }
       ctx.globalAlpha = (item.alpha ?? 1) * alphaScale
@@ -396,6 +426,7 @@ export function createCaveRenderer(canvas) {
       else if (cell.hasBackPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.back, 0.7 * pulse)
       else if (cell.hasCampPortal) glow(cx, cy, unit * 1.9, PORTAL_LIGHTS.camp, 0.7 * pulse)
       else if (cell.chest || cell.chestFxFrame != null) glow(cx, cy, unit * 1.2, [255, 205, 110], 0.45)
+      else if (cell.clue) glow(cx, cy, unit * 1.3, [255, 226, 150], 0.5 * pulse)
       else if (cell.npc?.role === 'runic_forge') {
         // la forge runique : la lueur bleutée des runes qui pulse, et la braise du foyer
         glow(cx, cy, unit * 2.1, [120, 235, 228], 0.5 * pulse)
@@ -486,6 +517,36 @@ export function createCaveRenderer(canvas) {
       ctx.fillRect(sx > 0 ? cx : cx - len, sy > 0 ? cy : cy - px, len, px)
       ctx.fillRect(sx > 0 ? cx : cx - px, sy > 0 ? cy : cy - len, px, len)
     }
+  }
+
+  /** La brume qui avance : un voile pâle sur les colonnes qu'elle a prises, plus dense vers son front. */
+  function drawMist(scene, now) {
+    const mist = scene.mist
+    if (!mist?.columns?.length) return
+    const px = Math.max(1, Math.round(tile / ART))
+    const drift = scene.reducedMotion ? 0 : now / 1400
+    const front = mist.from === 'right' ? Math.min(...mist.columns) : Math.max(...mist.columns)
+    ctx.globalCompositeOperation = 'source-over'
+    for (const col of mist.columns) {
+      const edge = col === front
+      for (let row = 0; row < rows; row += 1) {
+        const x = col * tile
+        const y = row * tile
+        ctx.globalAlpha = 1
+        ctx.fillStyle = edge ? 'rgba(196, 188, 226, 0.2)' : 'rgba(176, 168, 210, 0.3)'
+        ctx.fillRect(x, y, tile, tile)
+        // des volutes qui dérivent lentement
+        for (let n = 0; n < 3; n += 1) {
+          const seed = hash2(col, row, 11 + n)
+          const wave = (seed + drift * (0.6 + n * 0.25)) % 1
+          const bx = Math.round(x + wave * tile)
+          const by = Math.round(y + hash2(col, row, 31 + n) * (tile - px * 3))
+          ctx.fillStyle = `rgba(232, 226, 250, ${0.1 + 0.16 * Math.sin(wave * Math.PI)})`
+          ctx.fillRect(bx - px * 3, by, px * 6, px * 2)
+        }
+      }
+    }
+    ctx.globalAlpha = 1
   }
 
   function drawMarkers(scene, now) {
@@ -704,6 +765,24 @@ export function createCaveRenderer(canvas) {
         art(x, y, 4, 7, 1, 5, seam)
         art(x, y, 11, 7, 1, 5, seam)
       }
+      if (cell.coopPlate) {
+        // la dalle d'une réserve (défi à plusieurs) : elle, on doit la voir — une plaque de bronze sertie
+        // dans la pierre, deux empreintes gravées ; elle s'enfonce et luit quand quelqu'un s'y tient
+        const down = cell.coopPlate === 'down'
+        const top = down ? 6 : 5
+        art(x, y, 2, 4, 12, 11, 'rgba(0, 0, 0, 0.34)')
+        art(x, y, 3, top, 10, 14 - top, down ? '#7c5f2c' : '#9a773a')
+        art(x, y, 3, top, 10, 1, down ? '#a8823f' : '#d2a85a')
+        art(x, y, 3, 13, 10, 1, '#4f3b1a')
+        if (!down) art(x, y, 3, 14, 10, 1, '#2c2010')
+        // deux empreintes de pas
+        const glow = scene.reducedMotion ? 0.85 : 0.65 + 0.35 * Math.sin(now / 260)
+        const mark = down ? `rgba(150, 226, 255, ${glow})` : '#5b4420'
+        for (const ax of [5, 9]) {
+          art(x, y, ax, top + 2, 2, 3, mark)
+          art(x, y, ax, top + 6, 2, 1, mark)
+        }
+      }
     }
   }
 
@@ -718,11 +797,13 @@ export function createCaveRenderer(canvas) {
       let lift = 0
       let opacity = 1
       if (down) {
-        if (entry.prev === 'armed' && !quick && age < GATE_DROP_MS) {
+        // (la herse d'une réserve retombe aussi après s'être levée : 'spent' → 'closed')
+        const fell = entry.prev === 'armed' || entry.prev === 'spent'
+        if (fell && !quick && age < GATE_DROP_MS) {
           const t = age / GATE_DROP_MS
           lift = (1 - t * t) * tile
           opacity = Math.min(1, t * 3)
-        } else if (entry.prev === 'armed' && !entry.done) {
+        } else if (fell && !entry.done) {
           // il touche le sol : la poussière vole, l'écran tremble
           entry.done = true
           if (!quick) {
@@ -999,6 +1080,7 @@ export function createCaveRenderer(canvas) {
     drawGates(scene, now, 0.5)
     drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
+    drawMist(scene, now)
     drawMarkers(scene, now)
     drawAllyNames(scene)
     if (withParticles) {

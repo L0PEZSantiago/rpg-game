@@ -166,7 +166,7 @@ test('deux personnages sur deux étages : le boss vaincu ouvre le passage à tou
     assert.equal(engine.currentMap(run, bo).id, second)
     assert.equal(engine.nextLevelInfo(run, ana).mapId, second)
     assert.equal(engine.nextLevelInfo(run, bo).mapId, data.MAP_ORDER[2])
-    assert.ok(boSheet.eventLog[0].includes(data.MAPS[second].name), 'le voyage est raconté dans le journal de Bo')
+    assert.ok(boSheet.eventLog.slice(0, 5).some((line) => line.includes(`Arrivée dans ${data.MAPS[second].name}`)), 'le voyage est raconté dans le journal de Bo')
     assert.ok(!anaSheet.eventLog.some((line) => line.includes(`Arrivée dans ${data.MAPS[second].name}`)), '… pas dans celui d’Ana')
 
     // Ana peut suivre plus tard par le même portail
@@ -199,6 +199,7 @@ test('deux combats en même temps, chacun sur son étage', () => {
     // Ana joue son combat jusqu'au bout : celui de Bo n'en sait rien
     const boFightBefore = saved(boFight)
     const boBefore = saved(boSheet)
+    const anaLogBefore = engine.playerOf(run, ana).eventLog.length
     winFight(run, ana)
     assert.deepEqual(saved(engine.combatOf(run, bo)), boFightBefore, 'le combat de Bo est intact')
     assert.deepEqual(saved(boSheet), boBefore, 'la fiche de Bo est intacte')
@@ -210,7 +211,7 @@ test('deux combats en même temps, chacun sur son étage', () => {
     assert.ok(anaSheet.xp > 0 || anaSheet.level > 1, 'Ana gagne de l’expérience')
     assert.equal(boSheet.xp, 0)
     assert.equal(boSheet.pendingLootModal, null)
-    assert.ok(anaSheet.eventLog.length > boSheet.eventLog.length)
+    assert.ok(anaSheet.eventLog.length > anaLogBefore, 'son journal raconte sa victoire')
 
     // Bo est toujours bloqué par son propre combat, Ana est libre
     assert.equal(engine.attemptMove(run, bo, 1, 0).ok, false)
@@ -227,6 +228,8 @@ test('l’échelle des ennemis suit l’étage de celui qui se bat', () => {
     const [first, second] = data.MAP_ORDER
     run.world.maps[first].bossDefeated = true
     takeExit(run, bo)
+    // étages sans modificateur : c'est l'échelle de base qu'on mesure
+    for (const state of Object.values(run.world.maps)) state.modifiers = []
 
     // le même monstre, posé une fois à chaque étage
     const template = run.world.maps[first].enemies.find((enemy) => enemy.alive && !enemy.isBoss)

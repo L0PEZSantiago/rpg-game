@@ -70,6 +70,46 @@ export function farness(game, run, mapId, from, cell) {
   return { steps: mine ?? -1, longest, share: mine === undefined || !longest ? 0 : mine / longest }
 }
 
+/**
+ * Retire les modificateurs et les événements des étages déjà créés (brume, monstres enragés, élite…) :
+ * pour mesurer les règles de base. Ils ont leurs tests à eux (floors.test.mjs, events.test.mjs).
+ */
+export function plainFloors(run) {
+  for (const state of Object.values(run.world?.maps ?? {})) plainFloor(state)
+  return run
+}
+
+/**
+ * Retire le défi à plusieurs d'un étage (voir COOP_CHALLENGES) : la herse et le mur ajoutés redeviennent
+ * du sol, le coffre du groupe et les leviers disparaissent.
+ */
+export function withoutCoop(state) {
+  const coop = state?.coop
+  if (!coop) return state
+  for (const cell of [coop.gate, ...(coop.walls ?? [])]) {
+    const row = state.tiles[cell.y]
+    state.tiles[cell.y] = row.slice(0, cell.x) + '.' + row.slice(cell.x + 1)
+  }
+  state.chests = (state.chests ?? []).filter((chest) => chest.id !== coop.chestId)
+  for (const lever of coop.levers ?? []) delete state.levers?.[lever.id]
+  state.coop = null
+  return state
+}
+
+/** Un étage ramené aux règles de base : ni modificateur, ni événement (élite retiré, dormeurs réveillés), ni défi à plusieurs. */
+export function plainFloor(state) {
+  withoutCoop(state)
+  state.modifiers = []
+  state.event = null
+  state.enemies = (state.enemies ?? []).filter((enemy) => !enemy.elite && !enemy.wave)
+  for (const enemy of state.enemies) {
+    delete enemy.asleep
+    delete enemy.jailer
+  }
+  state.npcs = (state.npcs ?? []).filter((npc) => !['prisoner', 'ritual', 'defense_altar'].includes(npc.role))
+  return state
+}
+
 /** Copie d'une campagne telle qu'elle serait écrite dans la sauvegarde. */
 export const saved = (run) => JSON.parse(JSON.stringify(run))
 

@@ -318,8 +318,12 @@ test('les ennemis tombent un à un ; la victoire rapporte à chacun, et le butin
     // le renfort tombe : le combat continue contre l'autre
     engine.selectCombatTarget(run, 'p1', second.id)
     const secondFoe = combat.enemyRefId === second.id ? combat : combat.reinforcements.find((foe) => foe.enemyRefId === second.id)
-    secondFoe.enemyHp = 1
-    engine.playerNormalAttack(run, 'p1')
+    // (un coup peut être esquivé : on frappe jusqu'à ce qu'il tombe)
+    for (let guard = 0; guard < 8 && second.alive; guard += 1) {
+      secondFoe.enemyHp = 1
+      combat.playerAp = 6
+      engine.playerNormalAttack(run, 'p1')
+    }
     assert.equal(second.alive, false)
     assert.ok(run.combats.includes(combat), 'le combat continue')
     assert.equal(engine.isGroupCombat(combat), true, 'toujours à deux joueurs')

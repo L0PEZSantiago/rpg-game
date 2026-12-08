@@ -59,7 +59,9 @@ test('pièges : posés sur du sol libre, jamais sur un portail, un PNJ, un coffr
         if (mapId !== data.MAP_ORDER[0]) engine.navigateToMap(run, 'p1', mapId)
         const state = run.world.maps[mapId]
         const map = engine.mapOf(run, mapId)
-        seen.maps += 1
+        // les fréquences se comptent hors « sol piégé », qui pose tous les pièges d'office (voir floors.test.mjs)
+        const plain = !state.modifiers.includes('trapped')
+        if (plain) seen.maps += 1
         const taken = new Set()
         const claim = (cell, what) => {
           const key = `${cell.x},${cell.y}`
@@ -76,21 +78,22 @@ test('pièges : posés sur du sol libre, jamais sur un portail, un PNJ, un coffr
         for (const trap of state.traps) claim(trap, `le piège ${trap.type}`)
         for (const trap of gates) claim(trap.gate, 'le mur de la herse')
         if (flames.length) {
-          seen.flame += 1
-          if (flames.every((trap) => isCorridor(data, map, state.tiles, trap.x, trap.y))) seen.flameInCorridor += 1
+          if (plain) seen.flame += 1
+          if (plain && flames.every((trap) => isCorridor(data, map, state.tiles, trap.x, trap.y))) seen.flameInCorridor += 1
           // une file : des cases voisines, alignées
           const xs = new Set(flames.map((trap) => trap.x))
           const ys = new Set(flames.map((trap) => trap.y))
           assert.ok(xs.size === 1 || ys.size === 1, `${mapId} : les jets sont alignés`)
           for (const trap of flames) assert.ok(['idle', 'warn', 'fire'].includes(trap.phase) && Number.isFinite(trap.offset))
         }
-        if (gates.length) seen.gate += 1
+        if (gates.length && plain) seen.gate += 1
       }
       assert.deepEqual(campaignProblems(engine, run), [])
     })
   }
   const share = (count) => count / seen.maps
-  assert.ok(share(seen.flame) > 0.35 && share(seen.flame) < 0.75, `des jets de flammes sur ${Math.round(share(seen.flame) * 100)} % des cartes`)
+  // (une carte sans aucun piège reçoit des jets d'office : un peu plus de la moitié des cartes en ont)
+  assert.ok(share(seen.flame) > 0.4 && share(seen.flame) < 0.85, `des jets de flammes sur ${Math.round(share(seen.flame) * 100)} % des cartes`)
   assert.ok(share(seen.gate) > 0.08 && share(seen.gate) < 0.5, `une herse sur ${Math.round(share(seen.gate) * 100)} % des cartes`)
   assert.ok(seen.flameInCorridor > seen.flame * 0.5, `jets dans un couloir : ${seen.flameInCorridor} cartes sur ${seen.flame}`)
 })
@@ -420,12 +423,13 @@ test('rocher : la dalle à trois ou quatre cases de la voûte d’où il tombe, 
     for (let seed = 1; seed <= 20; seed += 1) {
       seeded(seed, () => {
         const { state, map } = heroOn(mapId)
-        maps += 1
+        const plain = !state.modifiers.includes('trapped')
+        if (plain) maps += 1
         const traps = state.traps.filter((entry) => entry.type === 'boulder')
         assert.ok(traps.length <= 1, `${mapId} : un rocher au plus`)
         const trap = traps[0]
         if (!trap) return
-        checked += 1
+        if (plain) checked += 1
         const distance = Math.abs(trap.x - trap.from.x) + Math.abs(trap.y - trap.from.y)
         assert.ok(distance === 3 || distance === 4, `${mapId} : dalle à ${distance} cases`)
         assert.ok(trap.x === trap.from.x || trap.y === trap.from.y, 'sur la même ligne')
