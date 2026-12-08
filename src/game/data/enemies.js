@@ -571,12 +571,12 @@ const RAW_ENEMY_TEMPLATES = {
     asset: '/assets/sprites/cerberus/cerberus-idle.png',
     giant: true,
     level: 12,
-    maxHp: 640,
+    maxHp: 300,
     maxMana: 220,
-    attack: 33,
+    attack: 26,
     defense: 20,
     speed: 15,
-    ap: 8,
+    ap: 7,
     mp: 4,
     xpReward: 980,
     goldReward: 460,
@@ -589,11 +589,11 @@ const RAW_ENEMY_TEMPLATES = {
         apCost: 4,
         manaCost: 0,
         effect: 'dot',
-        power: 1.5,
+        power: 0.6,
         cooldown: 1,
         dotKind: 'bleed',
         dotTurns: 2,
-        impactPower: 1.5,
+        impactPower: 1.1,
       },
       {
         id: 'cerberus_breath',
@@ -601,11 +601,11 @@ const RAW_ENEMY_TEMPLATES = {
         apCost: 4,
         manaCost: 16,
         effect: 'dot',
-        power: 1.1,
+        power: 0.5,
         cooldown: 2,
         dotKind: 'burn',
         dotTurns: 3,
-        impactPower: 1.1,
+        impactPower: 0.8,
       },
       {
         id: 'cerberus_howl',
@@ -1794,7 +1794,14 @@ export const ENEMY_TEMPLATES = Object.fromEntries(
           ...ENEMY_SKILL_STATUS_AUGMENTS[skill.id],
         })),
         pattern: BOSS_PATTERNS[templateId]
-          ? { phases: BOSS_PATTERNS[templateId].phases, enrage: BOSS_PATTERNS[templateId].enrage ?? null }
+          ? {
+              phases: BOSS_PATTERNS[templateId].phases,
+              enrage: BOSS_PATTERNS[templateId].enrage ?? null,
+              // boss à paliers (Cerbère) : seuils de vie, noms et allures de ses phases
+              gates: BOSS_PATTERNS[templateId].gates ?? null,
+              phaseNames: BOSS_PATTERNS[templateId].phaseNames ?? null,
+              phaseAssets: BOSS_PATTERNS[templateId].phaseAssets ?? null,
+            }
           : null,
       },
     ]

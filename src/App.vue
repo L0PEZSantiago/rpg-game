@@ -1208,12 +1208,64 @@ async function triggerInteraction(choice) {
   }
 }
 
+/** L'image d'un monstre : la sienne, ou celle de sa phase pour un boss qui change d'allure (Cerbère). */
+function enemyAssetFor(templateId, phase = 0) {
+  const template = ENEMY_TEMPLATES[templateId]
+  return template?.pattern?.phaseAssets?.[phase] ?? template?.asset ?? ''
+}
+
 const combatEnemy = computed(() => {
   if (!heroCombat.value) {
     return null
   }
-  return ENEMY_TEMPLATES[heroCombat.value.enemyTemplateId] ?? null
+  const template = ENEMY_TEMPLATES[heroCombat.value.enemyTemplateId] ?? null
+  // (un boss à phases porte l'allure de sa phase)
+  return template?.pattern?.phaseAssets ? { ...template, asset: enemyAssetFor(template.id, heroCombat.value.patternPhase ?? 0) } : template
 })
+
+/*
+ * La cinématique d'un boss qui change de phase (voir gateBossPhase dans le moteur) : tous ceux qui se
+ * battent contre lui, ou qui sont sur sa carte, la voient ; chacun peut la passer de son côté.
+ */
+const bossCinematic = ref(null)
+let bossCinematicTimer = null
+const bossSceneCombat = computed(() => heroCombat.value ?? run.value?.combats?.find((combat) => combat.mapId === hero.value?.mapId && hero.value?.phase !== 'hub') ?? null)
+
+function skipBossCinematic() {
+  window.clearTimeout(bossCinematicTimer)
+  bossCinematic.value = null
+}
+
+watch(
+  () => {
+    const combat = bossSceneCombat.value
+    return combat?.cinematic ? `${combat.id}:${combat.cinematic.seq}` : ''
+  },
+  (key, before) => {
+    // (à l'ouverture de la partie, une cinématique déjà passée ne se rejoue pas)
+    if (!key || before === undefined) return
+    const scene = bossSceneCombat.value.cinematic
+    bossCinematic.value = {
+      phase: scene.phase,
+      of: scene.of,
+      title: scene.title,
+      text: scene.text,
+      name: ENEMY_TEMPLATES[scene.templateId]?.name ?? '',
+      asset: enemyAssetFor(scene.templateId, scene.phase),
+    }
+    playSfx('fx-roar')
+    playSfx('rumble')
+    window.clearTimeout(bossCinematicTimer)
+    bossCinematicTimer = window.setTimeout(() => {
+      bossCinematic.value = null
+    }, gameEngine.BOSS_CINEMATIC_MS)
+  },
+  { immediate: true },
+)
+
+/** Le décor du combat : volcanique dans la Salle des Enfers, de plus en plus embrasé avec les phases du boss. */
+const combatBackdrop = computed(() => (activeMap.value?.isHell ? 'volcano' : ''))
+const combatBackdropPhase = computed(() => bossSceneCombat.value?.patternPhase ?? run.value?.world?.maps?.[hero.value?.mapId]?.enemies?.find((enemy) => enemy.isBoss)?.phase ?? 0)
 const characterStatRows = computed(() => {
   if (!run.value || !stats.value) {
     return []
@@ -2510,11 +2562,12 @@ const combatGroupView = computed(() => {
       id: foe.enemyRefId,
       name: foe.enemyName,
       rank: foeRanks[foe.enemyRefId] ?? 0,
-      sprite: spriteSetForSource(template?.asset ?? '').idle || (template?.asset ?? ''),
+      sprite: spriteSetForSource(enemyAssetFor(foe.enemyTemplateId, foe.patternPhase ?? 0)).idle || enemyAssetFor(foe.enemyTemplateId, foe.patternPhase ?? 0),
       filter: template?.spriteFilter ?? '',
       hp: foe.enemyHp,
       maxHp: foe.enemyStats?.maxHp ?? 1,
       boss: Boolean(foe.enemyIsBoss),
+      giant: Boolean(template?.giant),
       selected: foe.enemyRefId === view.enemyRefId,
       auras: auraKindsOf(foe.enemyEffects),
       ...markView(`foe:${foe.enemyRefId}`),
@@ -2947,9 +3000,9 @@ const combatSpriteScale = computed(() => {
   const enemySource = combatSpriteMeta.enemy.src || combatEnemyVisual.value?.asset || ''
   const enemyMaxScale = enemySource.includes('/sprites/spider/') ? 1.42 : 1
   const enemyMinScale = enemySource.includes('/sprites/spider/') ? 0.92 : 0.58
-  // Cerbère est un géant : presque deux fois la taille du héros
+  // Cerbère est un géant : presque deux fois la taille du héros, et il grandit encore à chaque phase
   const enemyScale = enemySource.includes('/sprites/cerberus/')
-    ? Math.max(1.3, Math.min(2.3, enemyAutoScale * 1.8))
+    ? Math.max(1.3, Math.min(2.6, enemyAutoScale * (1.8 + 0.14 * (heroCombat.value?.patternPhase ?? 0))))
     : Math.max(enemyMinScale, Math.min(enemyMaxScale, enemyAutoScale))
   return {
     player: playerScale,
@@ -3049,7 +3102,7 @@ function spriteFrameCountForSource(source, fallback = 4) {
   if (source.includes('/sprites/spider/spider-death.png')) {
     return 4
   }
-  if (source.includes('/sprites/cerberus/cerberus-idle.png')) {
+  if (source.includes('/sprites/cerberus/')) {
     return 6
   }
   return fallback
@@ -3332,10 +3385,19 @@ function battleAuraBoxStyle(side) {
   // jamais trop étroite ni trop basse : une bulle doit pouvoir entourer un monstre large comme un héros mince
   const wide = Math.max(meta.occupiedWidth, meta.occupiedHeight * 0.95)
   const tall = Math.max(meta.occupiedHeight, meta.occupiedWidth * 0.7)
-  return {
-    width: `${Math.min(190, (wide / Math.max(1, meta.frameWidth)) * scale * 125)}%`,
+  const width = Math.min(190, (wide / Math.max(1, meta.frameWidth)) * scale * 125)
+  const box = {
+    width: `${width}%`,
     height: `${Math.min(160, (tall / Math.max(1, meta.frameHeight)) * scale * 110)}%`,
   }
+  // sur téléphone, un géant (Cerbère) touche le bord de l'écran : ses signes de hausse et de baisse,
+  // dessinés dans son dos, seraient coupés. Ils se font plus petits et se rapprochent de lui.
+  if (compactLayout.value && width > 135) {
+    box['--aura-stat'] = '12cqw'
+    box['--aura-back'] = '29%'
+    box['--aura-stat-lift'] = '-10%'
+  }
+  return box
 }
 
 function battleSpriteStripStyle(side) {
@@ -4336,7 +4398,7 @@ const mapEnemyTokens = computed(() => {
     .map((e) => ({
       id: e.id,
       templateId: e.templateId,
-      asset: ENEMY_TEMPLATES[e.templateId]?.asset ?? '',
+      asset: enemyAssetFor(e.templateId, e.phase ?? 0),
       // ce qu'on lit au-dessus de sa tête : un élite, un dormeur, le geôlier qui porte la clé
       mark: e.elite ? 'elite' : e.stealth ? 'stealth' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : null,
       ...mapEnemyVisuals[e.id],
@@ -8864,6 +8926,18 @@ onBeforeUnmount(() => {
         </template>
       </RpgModal>
 
+      <!-- un boss change de phase : une courte cinématique, que chacun peut passer -->
+      <Transition name="boss-cine">
+        <div v-if="bossCinematic && run" class="boss-cine" :data-phase="bossCinematic.phase" role="dialog" aria-modal="true" :aria-label="`${bossCinematic.name} : ${bossCinematic.title}`" @click="skipBossCinematic" @keydown.esc="skipBossCinematic">
+          <p class="boss-cine__kicker">Phase {{ bossCinematic.phase + 1 }} sur {{ bossCinematic.of }}</p>
+          <div class="boss-cine__beast" :style="{ backgroundImage: `url('${bossCinematic.asset}')` }" aria-hidden="true"></div>
+          <h2 class="boss-cine__title">{{ bossCinematic.title }}</h2>
+          <p class="boss-cine__text">{{ bossCinematic.text }}</p>
+          <p class="boss-cine__regen">{{ bossCinematic.name.split(',')[0] }} retrouve toute sa vie.</p>
+          <button type="button" class="boss-cine__skip" data-sfx="tick" @click.stop="skipBossCinematic">Passer</button>
+        </div>
+      </Transition>
+
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
         <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
           <article class="combat-intro-modal" :class="{ 'is-boss': heroCombat.enemyIsBoss }">
@@ -8896,6 +8970,8 @@ onBeforeUnmount(() => {
           :log="combatLogView"
           :highlight="tutorialHighlight ?? ''"
           :scene-style="combatSceneStyle"
+          :backdrop="combatBackdrop"
+          :backdrop-phase="combatBackdropPhase"
           :fx="combatFx"
           :sprite-strip="(source) => animatedSpriteStripStyle(source, 4, 1)"
           :sprite-fit="(source, flip) => avatarFitStyle(source, { flip, fill: 0.92 })"
@@ -10837,6 +10913,161 @@ img[data-rarity="mythic"] {
 .location-toast-mods b.is-hard {
   color: #ff9d8a;
 }
+/* ── cinématique d'un boss qui change de phase ── */
+.boss-cine {
+  position: fixed;
+  inset: 0;
+  z-index: 400;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.7rem;
+  padding: 1.5rem;
+  text-align: center;
+  cursor: pointer;
+  background: radial-gradient(circle at 50% 52%, rgba(128, 26, 10, 0.95), rgba(10, 3, 3, 0.98) 72%);
+  animation: boss-cine-shake 0.55s 0.1s;
+}
+
+.boss-cine[data-phase='2'] {
+  background: radial-gradient(circle at 50% 52%, rgba(214, 78, 14, 0.96), rgba(14, 3, 2, 0.98) 74%);
+}
+
+.boss-cine__kicker {
+  margin: 0;
+  color: #ffc24a;
+  font: 700 1rem/1.2 var(--font-ui);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.boss-cine__beast {
+  width: min(62vw, 46vh, 400px);
+  aspect-ratio: 1;
+  background-repeat: no-repeat;
+  background-size: 600% 100%;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 28px rgba(255, 120, 40, 0.85));
+  animation: boss-cine-sprite 0.9s steps(6) infinite, boss-cine-rise 1.2s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.boss-cine__title {
+  margin: 0;
+  color: #fff3b0;
+  font: 700 clamp(1.7rem, 6vw, 3rem)/1.1 var(--font-title, var(--font-ui));
+  text-shadow: 0 0 18px rgba(255, 110, 30, 0.9), 0 3px 0 #3a0d08;
+  animation: boss-cine-title 0.7s 0.25s both;
+}
+
+.boss-cine__text {
+  max-width: 34rem;
+  margin: 0;
+  color: #f4dcc0;
+  font: 500 1.05rem/1.45 var(--font-ui);
+}
+
+.boss-cine__regen {
+  margin: 0;
+  color: #a6e3a1;
+  font: 700 0.95rem/1.3 var(--font-ui);
+}
+
+.boss-cine__skip {
+  margin-top: 0.4rem;
+  min-height: 2.6rem;
+  padding: 0.45rem 1.4rem;
+  border: 2px solid #ffc24a;
+  border-radius: 4px;
+  background: rgba(20, 6, 4, 0.75);
+  color: #fff3b0;
+  font: 700 1rem/1 var(--font-ui);
+  cursor: pointer;
+}
+
+.boss-cine__skip:hover,
+.boss-cine__skip:focus-visible {
+  background: #5a1a0c;
+}
+
+.boss-cine-enter-active,
+.boss-cine-leave-active {
+  transition: opacity 0.3s ease;
+}
+
+.boss-cine-enter-from,
+.boss-cine-leave-to {
+  opacity: 0;
+}
+
+@keyframes boss-cine-sprite {
+  from { background-position: 0 0; }
+  to { background-position: 120% 0; }
+}
+
+@keyframes boss-cine-rise {
+  from { transform: translateY(18%) scale(0.6); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+
+@keyframes boss-cine-title {
+  from { transform: scale(1.5); opacity: 0; letter-spacing: 0.3em; }
+  to { transform: none; opacity: 1; letter-spacing: normal; }
+}
+
+@keyframes boss-cine-shake {
+  0%, 100% { transform: none; }
+  20% { transform: translate(-6px, 3px); }
+  40% { transform: translate(5px, -4px); }
+  60% { transform: translate(-4px, -2px); }
+  80% { transform: translate(3px, 2px); }
+}
+
+/* écran bas (téléphone couché) : la bête à gauche, le texte à droite — tout tient sans défiler */
+@media (max-height: 520px) {
+  .boss-cine {
+    grid-template-columns: auto minmax(0, 26rem);
+    grid-template-areas: 'beast kicker' 'beast title' 'beast text' 'beast regen' 'beast skip';
+    align-items: center;
+    gap: 0.4rem 1.5rem;
+    padding: 0.8rem 1.2rem;
+  }
+
+  .boss-cine__beast {
+    grid-area: beast;
+    width: min(70vh, 38vw);
+  }
+
+  .boss-cine__kicker {
+    grid-area: kicker;
+  }
+
+  .boss-cine__title {
+    grid-area: title;
+    font-size: clamp(1.5rem, 8vh, 2.2rem);
+  }
+
+  .boss-cine__text {
+    grid-area: text;
+  }
+
+  .boss-cine__regen {
+    grid-area: regen;
+  }
+
+  .boss-cine__skip {
+    grid-area: skip;
+    margin-top: 0.2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .boss-cine,
+  .boss-cine__beast,
+  .boss-cine__title {
+    animation: none;
+  }
+}
+
 .location-toast-mods b.is-coop {
   color: #9fd6ff;
 }

@@ -6,6 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { PROFILES, mean, playCampaign } from './sim/balance-lib.mjs'
 
 const game = useGame()
 const AROUND = [[1, 0], [-1, 0], [0, 1], [0, -1]]
@@ -122,14 +123,30 @@ test('la carte, les énigmes et Cerbère sont bien formés', async () => {
   assert.deepEqual([cerberus.isBoss, cerberus.giant, cerberus.asset], [true, true, '/assets/sprites/cerberus/cerberus-idle.png'])
   const pattern = BOSS_PATTERNS.boss_cerberus
   const known = new Set([...cerberus.skills, ...pattern.extraSkills].map((skill) => skill.id))
-  assert.deepEqual(pattern.phases.map((phase) => phase.hpBelow), [1, 0.66, 0.33], 'une phase par tête')
-  for (const phase of pattern.phases) {
-    assert.ok(phase.rotation.length >= 3)
+  // trois phases « à paliers » : sous 30 % de sa vie la deuxième s'ouvre, sous 20 % la troisième
+  assert.deepEqual(pattern.gates, [0.3, 0.2])
+  assert.equal(pattern.phases.length, 3)
+  assert.deepEqual(pattern.phaseNames, ['Le Gardien', 'La Meute enragée', 'Le Brasier des Enfers'])
+  assert.equal(new Set(pattern.phaseAssets).size, 3, 'une allure par phase')
+  assert.ok(pattern.phaseAssets.every((asset) => /^\/assets\/sprites\/cerberus\/cerberus-[a-z0-9]+\.png$/.test(asset)))
+  assert.equal(pattern.phaseAssets[0], cerberus.asset)
+  assert.deepEqual([cerberus.pattern.gates, cerberus.pattern.phaseNames.length, cerberus.pattern.phaseAssets.length], [[0.3, 0.2], 3, 3], 'le moteur et l’écran les reçoivent')
+  const before = new Set()
+  pattern.phases.forEach((phase, index) => {
+    assert.ok(phase.rotation.length >= 4, `phase ${index + 1} : au moins quatre coups`)
     for (const id of phase.rotation) assert.ok(known.has(id), `${id} existe`)
-  }
+    // chaque phase apporte de nouvelles attaques
+    const fresh = phase.rotation.filter((id) => !before.has(id))
+    assert.ok(new Set(fresh).size >= 2, `phase ${index + 1} : au moins deux attaques nouvelles (${[...new Set(fresh)].join(', ')})`)
+    for (const id of phase.rotation) before.add(id)
+    if (index > 0) assert.ok(phase.onEnter.text && phase.onEnter.cleanse && phase.onEnter.buff.value > 0, `phase ${index + 1} : annoncée, plus dangereuse`)
+  })
+  assert.equal(before.size, known.size, 'toutes ses attaques servent')
   assert.ok(pattern.phases[1].onEnter.text.includes('deuxième tête') && pattern.phases[2].onEnter.text.includes('troisième tête'))
-  assert.ok(pattern.extraSkills.some((skill) => skill.telegraph), 'une attaque annoncée')
-  assert.ok(pattern.enrage.turn >= 14)
+  for (const index of [1, 2]) {
+    assert.ok(pattern.phases[index].rotation.some((id) => [...cerberus.skills, ...pattern.extraSkills].find((skill) => skill.id === id)?.telegraph), `phase ${index + 1} : une attaque annoncée`)
+  }
+  assert.ok(pattern.enrage.turn >= 30, 'trois barres de vie : la colère vient tard')
   assert.deepEqual([engine.HELL_RULES.keeperChance, engine.HELL_RULES.keeperChanceStep, engine.HELL_RULES.levelBonus, engine.HELL_RULES.shards], [0.35, 0.2, 2, 3])
 })
 
@@ -269,7 +286,33 @@ test('la Salle des Enfers : Cerbère seul, calibré au-dessus de la carte d’o�
   assert.deepEqual(campaignProblems(engine, duo.run), [])
 })
 
-test('Cerbère : une tête s’éveille à chaque tiers de sa vie ; vaincu, il laisse éclats et coffre, et ne revient pas', () => {
+test('la Salle des Enfers se retrouve après une sauvegarde, et sur l’appareil d’un invité', () => {
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  engine.navigateToMap(run, 'p1', data.MAP_ORDER[3])
+  const hellId = engine.generateHellHall(run, 'p1')
+  engine.navigateToMap(run, 'p1', hellId)
+  const map = saved(data.MAPS[hellId])
+  const snapshot = saved(run)
+
+  // l'appareil d'un invité a son propre registre de cartes : la copie de la campagne suffit à y inscrire la salle
+  delete data.MAPS[hellId]
+  const mirror = saved(run)
+  assert.equal(engine.mapOf(mirror, hellId), null, 'inconnue tant qu’elle n’est pas inscrite')
+  assert.equal(engine.adoptGeneratedMaps(mirror), 1, 'la salle est reconnue comme une carte générée')
+  assert.equal(engine.mapOf(mirror, hellId).name, map.name)
+
+  // une sauvegarde faite dans la salle la retrouve en la rouvrant
+  delete data.MAPS[hellId]
+  const loaded = engine.hydrateRun(snapshot)
+  assert.deepEqual(Object.keys(loaded.world.generatedMaps), [hellId], 'la salle est gardée')
+  assert.deepEqual(data.MAPS[hellId], map, 'elle est de retour au registre')
+  assert.equal(loaded.players.p1.mapId, hellId)
+  assert.ok(loaded.world.maps[hellId].enemies.some((enemy) => enemy.templateId === 'boss_cerberus' && enemy.alive), 'Cerbère y est toujours')
+  assert.deepEqual(campaignProblems(engine, loaded), [])
+})
+
+test('Cerbère : trois phases à paliers — il retrouve toute sa vie à chacune et ne peut pas mourir avant la dernière', () => {
   const { engine } = game
   withKeeper(({ run, origin, state, keeper, zone }) => {
     answer(run, 'p1', state, keeper, true)
@@ -280,31 +323,101 @@ test('Cerbère : une tête s’éveille à chaque tiers de sa vie ; vaincu, il l
     const me = run.players.p1
     const bo = run.players.p2
 
-    // les têtes : on fait jouer Cerbère en le blessant par paliers
+    // le combat
     engine.syncVitals(run, 'p1', true)
     engine.startCombat(run, 'p1', cerberus)
     const battle = engine.combatOf(run, 'p1')
+    // (l'horloge du monde prend ce combat en compte : elle tient son minuteur)
+    engine.tickWorld(run, 50)
+    const max = battle.enemyStats.maxHp
     const said = () => me.eventLog.join(' ')
+    /** Les héros des essais sont de niveau 1 : on les soigne et on désarme Cerbère, c'est sa vie qu'on regarde. */
+    const safe = () => {
+      for (const id of run.playerOrder) engine.syncVitals(run, id, true)
+      battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+    }
+    /** Un coup d'un joueur sur Cerbère (on laisse passer ses tours à lui). */
+    const hit = () => {
+      for (let guard = 0; guard < 16 && engine.combatOf(run, 'p1'); guard += 1) {
+        safe()
+        if (battle.actor === 'enemy') {
+          engine.runEnemyTurn(run, 'p1')
+          continue
+        }
+        const actor = battle.turnOf ?? 'p1'
+        battle.playerAp = Math.max(battle.playerAp ?? 0, 4)
+        if (engine.playerNormalAttack(run, actor)?.ok) return
+        engine.endPlayerTurn(run, actor)
+      }
+    }
+    /** Cerbère joue quelques tours (les joueurs passent le leur). */
     const letHimPlay = (turns) => {
       for (let guard = 0; guard < turns * 3 && engine.combatOf(run, 'p1'); guard += 1) {
-        engine.syncVitals(run, 'p1', true)
-        battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+        safe()
         if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
         else engine.endPlayerTurn(run, battle.turnOf ?? 'p1')
       }
     }
-    letHimPlay(3)
-    assert.ok(!/deuxième tête/.test(said()))
-    battle.enemyHp = Math.floor(battle.enemyStats.maxHp * 0.6)
-    letHimPlay(2)
+    assert.deepEqual([battle.patternPhase ?? 0, battle.cinematic ?? null, cerberus.phase ?? 0], [0, null, 0])
+
+    // première phase : au-dessus de 30 %, rien ne se passe
+    battle.enemyHp = Math.ceil(max * 0.45)
+    hit()
+    assert.equal(battle.patternPhase ?? 0, 0, 'au-dessus du seuil : toujours la première phase')
+    assert.ok(battle.enemyHp < max * 0.5)
+    // sous 30 % : la deuxième s'ouvre, toute sa vie revient, ses maux s'effacent
+    battle.enemyHp = Math.floor(max * 0.3)
+    battle.enemyEffects.push({ id: 'poison_essai', type: 'dot', value: 5, turns: 3 }, { id: 'malus_essai', type: 'debuff', stat: 'attackPercent', value: 0.2, turns: 3 })
+    battle.enemyCharge = { skillId: 'cerberus_bite', mult: 1.5, text: 'essai' }
+    battle.patternStep = 2
+    // (le sablier du tour des joueurs, comme dans un combat à plusieurs)
+    run.clock.combats[battle.id].phaseEndsAt = run.clock.t + 30000
+    hit()
+    assert.equal(battle.patternPhase, 1, 'sous 30 % : deuxième phase')
+    assert.equal(battle.patternStep, 0, 'son répertoire repart du début')
+    assert.equal(battle.enemyHp, max, 'il retrouve toute sa vie')
+    assert.ok(!battle.enemyEffects.some((effect) => effect.type === 'dot' || effect.type === 'debuff'), 'ses maux sont effacés')
+    assert.ok(battle.enemyEffects.some((effect) => effect.type === 'buff' && effect.stat === 'attackPercent'), 'et il frappe plus fort')
+    assert.equal(battle.enemyCharge, null, 'son attaque annoncée est oubliée')
+    assert.deepEqual(battle.cinematic, { seq: 1, templateId: 'boss_cerberus', phase: 1, of: 3, title: 'La Meute enragée', text: 'La deuxième tête de Cerbère s’éveille : ses plaies se referment, ses chaînes rougeoient.' })
     assert.match(said(), /La deuxième tête de Cerbère s’éveille/)
-    assert.ok(!/troisième tête/.test(said()))
-    battle.enemyHp = Math.floor(battle.enemyStats.maxHp * 0.3)
-    letHimPlay(2)
+    assert.match(bo.eventLog.join(' '), /La deuxième tête de Cerbère s’éveille/, 'Bo le lit aussi')
+    assert.deepEqual([cerberus.phase, cerberus.alive], [1, true], 'la carte s’en souvient')
+    // le combat attend la fin de la cinématique
+    assert.equal(engine.BOSS_CINEMATIC_MS, 4200)
+    const timer = run.clock.combats[battle.id]
+    assert.ok(timer && timer.introUntil >= run.clock.t + 4000, 'Cerbère ne rejoue pas avant la fin de la cinématique')
+    assert.equal(timer.phaseEndsAt, run.clock.t + 30000 + engine.BOSS_CINEMATIC_MS, 'le sablier des joueurs est rallongé d’autant')
+    // ce que voit un invité (une copie de la campagne) : la même cinématique, la même phase
+    const mirror = saved(run)
+    assert.deepEqual(engine.combatViewOf(mirror, 'p1').cinematic, battle.cinematic)
+    assert.equal(engine.combatViewOf(mirror, 'p1').patternPhase, 1)
+    // … et Bo, qui est dans la salle sans se battre, la trouve dans le combat de sa carte
+    assert.deepEqual(mirror.combats.find((combat) => combat.mapId === mirror.players.p2.mapId).cinematic, battle.cinematic)
+    // il se sert de ses nouvelles attaques
+    letHimPlay(6)
+    assert.match(said(), /Bond du gardien|Chaînes ardentes|Brasier des trois gueules|trois gueules de Cerbère s’ouvrent/, 'les attaques de la deuxième phase')
+
+    // deuxième phase : son seuil est 20 % — à 25 % rien ne se passe
+    battle.enemyHp = Math.ceil(max * 0.2) + 60
+    hit()
+    assert.equal(battle.patternPhase, 1, 'au-dessus de 20 % : toujours la deuxième')
+    // un coup qui l'aurait tué n'y suffit pas : la troisième phase s'ouvre à la place
+    battle.enemyHp = 1
+    hit()
+    assert.ok(engine.combatOf(run, 'p1'), 'le combat continue')
+    assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, 2, max], 'coup mortel : il ne meurt pas, troisième phase, toute sa vie')
+    assert.deepEqual([battle.cinematic.seq, battle.cinematic.phase, battle.cinematic.title], [2, 2, 'Le Brasier des Enfers'])
     assert.match(said(), /La troisième tête se dresse/)
-    letHimPlay(8)
-    assert.match(said(), /Les trois gueules de Cerbère s’ouvrent ensemble/, 'le brasier est annoncé')
-    assert.ok(engine.combatOf(run, 'p1'), 'le combat dure')
+    assert.equal(cerberus.phase, 2)
+    assert.equal(hall.bossDefeated, false)
+    letHimPlay(6)
+    assert.match(said(), /même proie|Pluie de cendres|Curée/, 'les attaques de la troisième phase')
+    // dernière phase : plus de palier, sous 20 % il ne se relève plus
+    battle.enemyHp = Math.floor(max * 0.15)
+    hit()
+    assert.deepEqual([battle.patternPhase, battle.cinematic.seq], [2, 2], 'plus de phase après la troisième')
+    assert.ok(battle.enemyHp < max * 0.2)
 
     // il tombe
     const shards = [me.materials.boss_shard ?? 0, bo.materials.boss_shard ?? 0]
@@ -333,4 +446,94 @@ test('Cerbère : une tête s’éveille à chaque tiers de sa vie ; vaincu, il l
     for (let n = 0; n < 12; n += 1) assert.equal(zone().keeper, null, 'plus de Passeur une fois Cerbère vaincu')
     assert.deepEqual(campaignProblems(engine, run), [])
   }, { players: 2 })
+})
+
+test('Cerbère : un seul coup ne le tue jamais, même à pleine puissance ; fuir puis revenir le retrouve dans sa phase', () => {
+  const { engine } = game
+  withKeeper(({ run, state, keeper }) => {
+    answer(run, 'p1', state, keeper, true)
+    const hellId = state.secretPortal.targetMapId
+    engine.navigateToMap(run, 'p1', hellId)
+    const hall = run.world.maps[hellId]
+    const cerberus = hall.enemies[0]
+    const me = run.players.p1
+    const fight = () => {
+      engine.syncVitals(run, 'p1', true)
+      me.position = { x: cerberus.x, y: cerberus.y + 1 }
+      engine.startCombat(run, 'p1', cerberus)
+      return engine.combatOf(run, 'p1')
+    }
+    /** Un coup d'Ana qui retire toute la vie qu'il reste à Cerbère, et plus. */
+    const overkill = (battle) => {
+      for (let guard = 0; guard < 12 && engine.combatOf(run, 'p1'); guard += 1) {
+        engine.syncVitals(run, 'p1', true)
+        battle.enemyStats = { ...battle.enemyStats, attack: 1, defense: 0 }
+        if (battle.actor === 'enemy') {
+          engine.runEnemyTurn(run, 'p1')
+          continue
+        }
+        battle.playerAp = Math.max(battle.playerAp ?? 0, 4)
+        battle.enemyEffects = battle.enemyEffects.filter((effect) => effect.type !== 'shield' && effect.type !== 'guard')
+        battle.playerEffects.push({ id: `force_${guard}`, type: 'buff', stat: 'attackPercent', value: 500, turns: 1 })
+        if (engine.playerNormalAttack(run, 'p1')?.ok) return
+        engine.endPlayerTurn(run, 'p1')
+      }
+    }
+    // (un combat précédent l'avait laissé à moitié mort)
+    cerberus.currentHp = Math.floor(cerberus.currentHp / 2)
+    let battle = fight()
+    const max = battle.enemyStats.maxHp
+    assert.ok(battle.enemyHp < max * 0.6 && battle.enemyHp > max * 0.4)
+    // un coup colossal : la deuxième phase s'ouvre au lieu de la mort
+    overkill(battle)
+    assert.ok(engine.combatOf(run, 'p1') && cerberus.alive, 'il est toujours debout')
+    assert.deepEqual([battle.patternPhase, battle.enemyHp, battle.cinematic.seq], [1, max, 1])
+
+    // on quitte le combat (fuite) : à la reprise il est dans sa deuxième phase, avec toute sa vie
+    run.combats.length = 0
+    battle = fight()
+    assert.deepEqual([battle.patternPhase, battle.enemyHp], [1, max], 'il reprend dans sa deuxième phase')
+    assert.equal(battle.cinematic ?? null, null, 'la cinématique ne se rejoue pas')
+    // un poison qui l'achèverait pendant son propre tour : la troisième phase s'ouvre, là encore
+    for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1') && battle.patternPhase === 1; guard += 1) {
+      engine.syncVitals(run, 'p1', true)
+      battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+      battle.enemyHp = 3
+      battle.enemyEffects = [{ id: `poison_${guard}`, type: 'dot', kind: 'poison', value: 40, turns: 2 }]
+      if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
+      else engine.endPlayerTurn(run, 'p1')
+    }
+    assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, 2, max])
+    assert.equal(battle.cinematic.seq, 1, 'une cinématique pour cette phase')
+    // la sauvegarde garde sa phase
+    const loaded = engine.hydrateRun(saved(run))
+    assert.equal(loaded.world.maps[hellId].enemies[0].phase, 2)
+    // troisième phase : cette fois le coup l'achève
+    overkill(battle)
+    assert.equal(cerberus.alive, false, 'la troisième phase vidée, il tombe')
+    assert.equal(hall.bossDefeated, true)
+    assert.equal(engine.combatOf(run, 'p1'), null)
+  })
+})
+
+test('Cerbère se joue en trois phases : un héros bien équipé les voit toutes et peut le vaincre, sans que ce soit donné', () => {
+  const { engine, data } = game
+  // le joueur automatique « optimisé » (il fouille tout, zones secrètes comprises) trouve la Salle des Enfers depuis la cinquième carte
+  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
+  const fights = []
+  for (const classId of classes) {
+    for (const seed of [11, 22]) {
+      const result = playCampaign({ engine, data, classId, seed: seed + classes.indexOf(classId) * 17, profile: PROFILES.optimise, options: { enfers: [4] } })
+      fights.push(...result.fights.filter((fight) => fight.templateId === 'boss_cerberus'))
+    }
+  }
+  assert.equal(fights.length, classes.length * 2)
+  const won = fights.filter((fight) => fight.won)
+  const lastPhase = fights.filter((fight) => fight.phase === 2)
+  assert.ok(lastPhase.length >= fights.length * 0.6, `${lastPhase.length}/${fights.length} voient la troisième phase`)
+  assert.ok(won.length >= fights.length * 0.4, `${won.length}/${fights.length} le battent : pas impossible`)
+  assert.ok(won.length < fights.length, `${won.length}/${fights.length} le battent : pas donné`)
+  // trois barres de vie à vider : un combat long, mais pas interminable
+  const turns = mean(won.map((fight) => fight.turns))
+  assert.ok(turns >= 9 && turns <= 20, `${turns.toFixed(1)} tours en moyenne pour le vaincre`)
 })

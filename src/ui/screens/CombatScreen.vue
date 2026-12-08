@@ -46,6 +46,10 @@ const props = defineProps({
   log: { type: Array, default: () => [] },
   highlight: { type: String, default: '' },
   sceneStyle: { type: Object, default: null },
+  /** Un décor à part : 'volcano' (la Salle des Enfers). Vide : le mur de pierre habituel. */
+  backdrop: { type: String, default: '' },
+  /** La phase du boss (0, 1, 2) : le décor volcanique s'embrase avec lui. */
+  backdropPhase: { type: Number, default: 0 },
   /**
    * Combat à plusieurs (null en duel). La scène montre alors tous les combattants :
    *   phase     : 'mine' | 'allies' | 'enemies' | 'down'      detail : une phrase sur ce qu'on attend
@@ -273,7 +277,16 @@ watch(itemCount, (count) => {
 
 <template>
   <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group) }" :data-actor="actor || 'player'">
-    <section class="cb__stage" :style="sceneStyle">
+    <section class="cb__stage" :class="{ 'cb__stage--volcano': backdrop === 'volcano' }" :style="backdrop === 'volcano' ? null : sceneStyle">
+      <!-- la Salle des Enfers : un ciel de cendres, des volcans, un sol de basalte fendu de lave -->
+      <div v-if="backdrop === 'volcano'" class="cb__volcano" :data-phase="backdropPhase" aria-hidden="true">
+        <i class="cb__volcano-plume"></i>
+        <i class="cb__volcano-ridge"></i>
+        <i class="cb__volcano-flows"></i>
+        <i class="cb__volcano-burst"></i>
+        <i class="cb__volcano-lava"></i>
+        <i v-for="n in 8 + backdropPhase * 5" :key="n" class="cb__ember" :style="{ left: `${(n * 37) % 100}%`, animationDelay: `${(n * 0.43) % 4}s`, animationDuration: `${3.2 + ((n * 7) % 5) * 0.5}s` }"></i>
+      </div>
       <div class="cb__plate cb__plate--player" :class="{ 'is-active': actor === 'player' }">
         <strong class="cb__name">
           {{ player.name }}
@@ -402,7 +415,7 @@ watch(itemCount, (count) => {
             type="button"
             role="radio"
             class="ps__actor ps__actor--foe"
-            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
+            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-giant': foe.giant, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
             :aria-checked="foe.selected"
             :aria-label="foe.selected ? `${foe.name}${foe.rank ? ` ${foe.rank}` : ''}, ta cible` : `Viser ${foe.name}${foe.rank ? ` ${foe.rank}` : ''}`"
             v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
@@ -901,6 +914,18 @@ watch(itemCount, (count) => {
   max-width: 100%;
   aspect-ratio: 1;
   transition: transform 200ms steps(4);
+}
+
+/* un géant (Cerbère) dépasse tout le monde : il grandit par le haut, les pieds au même endroit */
+.ps__actor--foe.is-giant .ps__sprite-box {
+  scale: var(--ps-giant, 1.32);
+  transform-origin: 50% 100%;
+}
+
+/* (ses cornes passent derrière la plaque de l'ennemi, qui reste lisible en entier) */
+.cb.is-group .cb__plate--enemy {
+  position: relative;
+  z-index: 1;
 }
 
 /* l'ombre au sol ; elle devient un halo sous celui dont c'est le tour */
@@ -1627,6 +1652,203 @@ watch(itemCount, (count) => {
   box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900), inset 0 0 60px rgba(0, 0, 0, 0.7);
   isolation: isolate;
   --cb-floor: 60%;
+}
+
+/* ── décor volcanique (Salle des Enfers) : il s'embrase avec les phases du boss ── */
+.cb__stage--volcano {
+  background-color: #120505;
+}
+
+.cb__stage--volcano::before {
+  display: none;
+}
+
+.cb__stage--volcano .cb__torch {
+  display: none;
+}
+
+.cb__volcano {
+  /* phase 1 : le volcan dort. `--heat` règle les lueurs, `--river` le lac de lave au pied des volcans. */
+  --heat: 0.45;
+  --river: 0;
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  overflow: hidden;
+  pointer-events: none;
+  /* le ciel de cendres, puis le sol de basalte sous la ligne d'horizon */
+  background:
+    linear-gradient(180deg, transparent 0 var(--cb-floor), #24100b var(--cb-floor), #150806 calc(var(--cb-floor) + 22%), #0b0403 100%),
+    linear-gradient(180deg, #070203 0%, #1a0606 34%, #40110a 50%, #7c2d0f var(--cb-floor));
+}
+
+/* phases 2 et 3 : un ciel et un sol plus ardents viennent recouvrir les précédents, en fondu */
+.cb__volcano::before,
+.cb__volcano::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+
+.cb__volcano::before {
+  background:
+    linear-gradient(180deg, transparent 0 var(--cb-floor), #4a1a0c var(--cb-floor), #29100a calc(var(--cb-floor) + 22%), #130605 100%),
+    linear-gradient(180deg, #190405 0%, #650f09 30%, #b9300e 48%, #ec701c var(--cb-floor));
+}
+
+.cb__volcano::after {
+  background:
+    linear-gradient(180deg, transparent 0 var(--cb-floor), #7c2b0c var(--cb-floor), #3f1608 calc(var(--cb-floor) + 22%), #1c0905 100%),
+    linear-gradient(180deg, #450906 0%, #ad250a 26%, #ee6614 44%, #ffc64a var(--cb-floor));
+}
+
+.cb__volcano[data-phase='1'] {
+  --heat: 0.8;
+  --river: 0.3;
+}
+
+.cb__volcano[data-phase='2'] {
+  --heat: 1.15;
+  --river: 1;
+}
+
+.cb__volcano[data-phase='1']::before,
+.cb__volcano[data-phase='2']::before,
+.cb__volcano[data-phase='2']::after {
+  opacity: 1;
+}
+
+/* la lueur du cratère, et son panache */
+.cb__volcano-plume {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  z-index: 1;
+  width: 70%;
+  height: var(--cb-floor);
+  transform: translateX(-50%);
+  background:
+    radial-gradient(ellipse 34% 60% at 50% 100%, rgba(255, 170, 60, calc(0.7 * var(--heat))), transparent 70%),
+    radial-gradient(ellipse 60% 90% at 50% 100%, rgba(210, 56, 16, calc(0.5 * var(--heat))), transparent 72%);
+  animation: cb-volcano-breathe 3.4s ease-in-out infinite;
+}
+
+/* les volcans : une crête noire en gros pixels, posée sur l'horizon */
+.cb__volcano-ridge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--cb-floor) - 34%);
+  z-index: 2;
+  height: 34%;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 40' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Cpath fill='%23160706' d='M0 40V30h6v-4h6v-4h6v-4h4v-4h6v4h4v4h6v4h6v4h8v-6h6v-6h6v-6h6v-6h4V6h4V2h4v4h2v-4h4v4h4v6h4v6h6v6h6v6h6v6h8v-6h6v-4h6v-4h4v-4h6v4h4v4h6v4h6v4h10v6z'/%3E%3Cpath fill='%23ff8a2e' d='M70 6h4v4h-4zM76 4h2v6h-2z'/%3E%3Cpath fill='%23d9482a' d='M72 10h4v6h-2v6h-2zM20 14h2v4h-2zM128 18h2v4h-2z'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+  image-rendering: pixelated;
+}
+
+/* phase 2 : la lave déborde du cratère et dévale le grand volcan */
+.cb__volcano-flows {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--cb-floor) - 34%);
+  z-index: 3;
+  height: 34%;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 40' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Cpath fill='%23e2501e' d='M74 6h4v6h-4zM70 12h4v6h-4zM66 18h4v6h-4zM62 24h4v6h-4zM58 30h4v10h-4zM86 6h4v6h-4zM90 12h4v6h-4zM94 18h4v6h-4zM98 24h4v6h-4zM102 30h4v10h-4zM80 8h4v10h-4zM82 18h4v8h-4zM80 26h4v14h-4z'/%3E%3Cpath fill='%23ffc24a' d='M75 6h2v6h-2zM71 12h2v6h-2zM67 18h2v6h-2zM63 24h2v6h-2zM59 30h2v10h-2zM87 6h2v6h-2zM91 12h2v6h-2zM95 18h2v6h-2zM99 24h2v6h-2zM103 30h2v10h-2zM81 8h2v10h-2zM83 18h2v8h-2zM81 26h2v14h-2z'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+
+/* phase 3 : l'éruption — une gerbe au-dessus du cratère, et les deux petits volcans qui s'y mettent */
+.cb__volcano-burst {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(var(--cb-floor) - 56.1%);
+  z-index: 3;
+  height: 56.1%;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 160 66' preserveAspectRatio='none' shape-rendering='crispEdges'%3E%3Cpath fill='%23d9482a' d='M78 12h10v16h-10zM74 14h2v4h-2zM68 20h2v4h-2zM92 12h2v4h-2zM98 18h2v4h-2zM64 28h2v2h-2zM102 26h2v2h-2zM24 40h2v6h-2zM22 46h2v6h-2zM20 52h2v8h-2zM140 44h2v6h-2zM142 50h2v6h-2zM144 56h2v8h-2z'/%3E%3Cpath fill='%23ff8a2e' d='M80 8h6v20h-6zM76 6h2v4h-2zM88 4h2v4h-2zM70 12h2v2h-2zM96 10h2v2h-2z'/%3E%3Cpath fill='%23ffd257' d='M82 4h2v24h-2zM79 1h2v2h-2zM86 0h2v2h-2zM66 16h2v2h-2zM100 14h2v2h-2z'/%3E%3C/svg%3E") center bottom / 100% 100% no-repeat;
+  image-rendering: pixelated;
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+
+.cb__volcano[data-phase='1'] .cb__volcano-flows,
+.cb__volcano[data-phase='2'] .cb__volcano-flows {
+  opacity: 1;
+}
+
+.cb__volcano[data-phase='2'] .cb__volcano-burst {
+  opacity: 1;
+  animation: cb-volcano-burst 0.9s steps(1) infinite;
+}
+
+/* les coulées de lave qui fendent le sol */
+.cb__volcano-lava {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: var(--cb-floor);
+  bottom: 0;
+  z-index: 1;
+  background:
+    /* le lac de lave au pied des volcans : absent tant que le boss dort */
+    linear-gradient(180deg, rgba(255, 214, 110, calc(0.95 * var(--river))) 0, rgba(255, 140, 34, calc(0.9 * var(--river))) 7%, rgba(214, 62, 16, calc(0.6 * var(--river))) 15%, transparent 24%),
+    radial-gradient(ellipse 30% 26% at 22% 38%, rgba(255, 140, 40, calc(0.55 * var(--heat))), transparent 70%),
+    radial-gradient(ellipse 26% 22% at 78% 64%, rgba(255, 120, 30, calc(0.5 * var(--heat))), transparent 70%),
+    repeating-linear-gradient(100deg, transparent 0 46px, rgba(255, 110, 30, calc(0.34 * var(--heat))) 46px 49px, transparent 49px 120px),
+    repeating-linear-gradient(8deg, transparent 0 30px, rgba(60, 14, 6, 0.6) 30px 33px, transparent 33px 76px);
+  animation: cb-volcano-breathe 2.6s ease-in-out infinite;
+}
+
+.cb__ember {
+  position: absolute;
+  bottom: 4%;
+  z-index: 4;
+  width: calc(var(--px-ui) * 2);
+  height: calc(var(--px-ui) * 2);
+  background: #ffc24a;
+  box-shadow: 0 0 6px #ff8a2e;
+  opacity: 0;
+  animation: cb-ember-rise 4s linear infinite;
+}
+
+@keyframes cb-volcano-breathe {
+  0%, 100% { opacity: 0.82; }
+  50% { opacity: 1; }
+}
+
+@keyframes cb-volcano-burst {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(calc(var(--px-ui) * -1)); }
+}
+
+@keyframes cb-ember-rise {
+  0% { transform: translate(0, 0); opacity: 0; }
+  12% { opacity: 0.95; }
+  100% { transform: translate(calc(var(--px-ui) * 14), -78vh); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cb__volcano-plume,
+  .cb__volcano-lava,
+  .cb__volcano[data-phase='2'] .cb__volcano-burst {
+    animation: none;
+  }
+
+  .cb__volcano::before,
+  .cb__volcano::after,
+  .cb__volcano-flows,
+  .cb__volcano-burst {
+    transition: none;
+  }
+
+  .cb__ember {
+    display: none;
+  }
 }
 
 /* décor : mur de pierre, sol de terre battue, lueur des torches */
@@ -2891,6 +3113,17 @@ watch(itemCount, (count) => {
     --foe: 56px;
   }
 
+  /* un géant seul en face du groupe (Cerbère) : dessiné en grand, sa plaque à côté de lui */
+  .ps__side--foes[data-count='1']:has(.is-giant) {
+    --foe: var(--foe-giant, 164px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* (ici c'est sa case qui est grande : pas besoin de l'agrandir en plus) */
+  .ps .ps__side--foes .ps__actor.is-giant .ps__sprite-box {
+    scale: none;
+  }
+
   .ps .ps__side--foes .ps__actor {
     --ps-actor: var(--foe);
     grid-template-columns: var(--foe) minmax(0, 1fr);
@@ -3232,6 +3465,10 @@ watch(itemCount, (count) => {
     --foe: 50px;
   }
 
+  .ps__side--foes {
+    --foe-giant: 124px;
+  }
+
   .ps .ps__side--foes:not([data-count='1']):not([data-count='2']) .ps__name {
     -webkit-line-clamp: 1;
   }
@@ -3331,6 +3568,7 @@ watch(itemCount, (count) => {
   .ps__side--foes,
   .ps__side--foes[data-count='2'] {
     --foe: 34px;
+    --foe-giant: 84px;
   }
 
   .ps .ps__side--foes .ps__name {
@@ -3344,6 +3582,12 @@ watch(itemCount, (count) => {
 
 /* téléphone couché : à trois et plus par camp, deux rangs — les plaques gardent une largeur lisible */
 @media (max-height: 520px) and (min-width: 600px) {
+  /* le géant est contre le bord droit de la scène : il grandit vers la gauche et vers le haut */
+  .ps__actor--foe.is-giant .ps__sprite-box {
+    --ps-giant: 1.26;
+    transform-origin: 100% 100%;
+  }
+
   .ps__side {
     --ps-max: 108px;
   }

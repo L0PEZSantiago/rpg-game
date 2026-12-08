@@ -163,6 +163,9 @@ export function testTools(engine) {
         { id: 'forge', label: 'Forge runique', hint: 'Un étage avec une forge runique, toi à côté.' },
         { id: 'keeper', label: 'Le Passeur', hint: 'Une zone secrète où le Passeur attend avec son énigme.' },
         { id: 'hell', label: 'Salle des Enfers', hint: 'Droit chez Cerbère.' },
+        { id: 'hell:2', label: 'Cerbère : vers la phase 2', hint: 'Cerbère à bout de souffle : ton premier coup ouvre sa deuxième phase (cinématique).' },
+        { id: 'hell:3', label: 'Cerbère : vers la phase 3', hint: 'Cerbère dans sa deuxième phase, à bout de souffle : ton premier coup ouvre la troisième.' },
+        { id: 'hell:end', label: 'Cerbère : la fin', hint: 'Cerbère dans sa dernière phase, à bout de souffle : un coup et il tombe.' },
         { id: 'next', label: 'Carte suivante', hint: 'Passe à la carte suivante du parcours.' },
       ],
     },
@@ -305,13 +308,24 @@ export function runTestTool(ctx, id) {
     return fail('Le Passeur ne s’est pas montré : réessaie.')
   }
 
-  if (id === 'hell') {
+  if (family === 'hell') {
+    // 'hell' tout court : Cerbère intact ; 'hell:2', 'hell:3', 'hell:end' : au bord de sa phase suivante
+    const step = name === undefined ? null : { 2: 0, 3: 1, end: 2 }[name]
+    if (step === undefined) return fail('Outil inconnu.')
     if (MAPS[me.mapId]?.isSecret || MAPS[me.mapId]?.isSecretRoom) engine.navigateToMap(run, pid, 'return')
     const group = movers(engine, run, pid)
     const hall = engine.generateHellHall(run, pid)
     for (const player of group) engine.navigateToMap(run, player.id, hall)
     revealAll(ctx)
-    return ok('Salle des Enfers : Cerbère garde la sortie. Le portail derrière toi permet de rebrousser chemin.')
+    const cerberus = run.world.maps[hall].enemies.find((enemy) => enemy.isBoss)
+    if (step === null || !cerberus) {
+      return ok('Salle des Enfers : Cerbère garde la sortie. Le portail derrière toi permet de rebrousser chemin.')
+    }
+    cerberus.phase = step
+    cerberus.currentHp = 1
+    return ok(step === 2
+      ? 'Salle des Enfers : Cerbère est dans sa dernière phase, à bout de souffle. Un coup et il tombe.'
+      : `Salle des Enfers : Cerbère est à bout de souffle. Ton premier coup ouvre sa phase ${step + 2}.`)
   }
 
   if (id === 'next') {

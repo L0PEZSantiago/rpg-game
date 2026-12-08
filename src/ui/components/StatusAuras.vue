@@ -514,31 +514,33 @@ const ART = {
 }
 
 /* ── hausses et baisses : épée (attaque) ou armure (défense), flèche verte qui monte ou rouge qui descend ── */
+/* Trois réglages, que la boîte du combattant peut changer (un géant au bord d'un petit écran) :
+   --aura-stat : la largeur du signe ; --aura-back : sa distance au milieu, vers le dos ; --aura-stat-lift : plus haut ou plus bas. */
 .aura__stat {
-  left: calc(50% - var(--aura-front) * 40% - 9.5cqw);
-  width: 19cqw;
-  height: 33cqw;
+  left: calc(50% - var(--aura-front) * var(--aura-back, 40%) - var(--aura-stat, 19cqw) / 2);
+  width: var(--aura-stat, 19cqw);
+  height: calc(var(--aura-stat, 19cqw) * 1.74);
 }
 
 /* les hausses en haut du dos, les baisses plus bas ; la défense à côté de l'attaque */
-.aura__stat--atk-up { top: 14%; }
-.aura__stat--def-up { top: 14%; left: calc(50% - var(--aura-front) * 19% - 9.5cqw); }
-.aura__stat--atk-down { top: 54%; }
-.aura__stat--def-down { top: 54%; left: calc(50% - var(--aura-front) * 19% - 9.5cqw); }
+.aura__stat--atk-up { top: calc(14% + var(--aura-stat-lift, 0%)); }
+.aura__stat--def-up { top: calc(14% + var(--aura-stat-lift, 0%)); left: calc(50% - var(--aura-front) * (var(--aura-back, 40%) - 21%) - var(--aura-stat, 19cqw) / 2); }
+.aura__stat--atk-down { top: calc(54% + var(--aura-stat-lift, 0%)); }
+.aura__stat--def-down { top: calc(54% + var(--aura-stat-lift, 0%)); left: calc(50% - var(--aura-front) * (var(--aura-back, 40%) - 21%) - var(--aura-stat, 19cqw) / 2); }
 
 .aura__stat b {
   bottom: 0;
   left: 0;
-  width: 19cqw;
-  height: 19cqw;
+  width: var(--aura-stat, 19cqw);
+  height: var(--aura-stat, 19cqw);
   filter: drop-shadow(0 0 1cqw rgba(0, 0, 0, 0.95));
 }
 
 .aura__stat s {
   top: 0;
-  left: 3cqw;
-  width: 13cqw;
-  height: 13cqw;
+  left: calc(var(--aura-stat, 19cqw) * 0.16);
+  width: calc(var(--aura-stat, 19cqw) * 0.68);
+  height: calc(var(--aura-stat, 19cqw) * 0.68);
   filter: drop-shadow(0 0 0.8cqw rgba(0, 0, 0, 0.95));
   animation: aura-rise 0.9s steps(4) infinite;
 }

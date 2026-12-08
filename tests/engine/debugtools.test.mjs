@@ -84,9 +84,37 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           const keeper = state.npcs.find((npc) => npc.role === 'hell_keeper')
           assert.ok(data.MAPS[me.mapId].isSecret && keeper && near(me.position, keeper) <= 3, label)
           assert.ok(engine.getNpcRiddle(run, 'p1', keeper.id), 'son énigme attend')
-        } else if (tool.id === 'hell') {
+        } else if (tool.id.startsWith('hell')) {
           assert.equal(data.MAPS[me.mapId].isHell, true, label)
-          assert.equal(state.enemies[0].templateId, 'boss_cerberus')
+          const cerberus = state.enemies[0]
+          assert.equal(cerberus.templateId, 'boss_cerberus')
+          // 'hell' : intact ; les autres : au bord de la phase suivante (ou de la fin)
+          const step = { hell: null, 'hell:2': 0, 'hell:3': 1, 'hell:end': 2 }[tool.id]
+          assert.notEqual(step, undefined, label)
+          if (step === null) {
+            assert.deepEqual([cerberus.phase ?? 0, cerberus.currentHp], [0, data.ENEMY_TEMPLATES.boss_cerberus.maxHp], label)
+          } else {
+            assert.equal(cerberus.phase, step, label)
+            me.position = { x: cerberus.x, y: cerberus.y + 1 }
+            engine.syncVitals(run, 'p1', true)
+            engine.startCombat(run, 'p1', cerberus)
+            const battle = engine.combatOf(run, 'p1')
+            assert.equal(battle.patternPhase, step, label)
+            assert.ok(battle.enemyHp <= battle.enemyStats.maxHp * 0.1, `${label} : presque plus de vie`)
+            // un coup (ou son propre tour) et la suite arrive : la phase suivante, ou sa chute à la dernière
+            for (let guard = 0; guard < 12 && engine.combatOf(run, 'p1') && (battle.patternPhase ?? 0) === step; guard += 1) {
+              engine.syncVitals(run, 'p1', true)
+              battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+              if (battle.actor === 'enemy') engine.runEnemyTurn(run, 'p1')
+              else if (!engine.playerNormalAttack(run, 'p1')?.ok) engine.endPlayerTurn(run, 'p1')
+            }
+            if (step === 2) {
+              assert.equal(cerberus.alive, false, `${label} : il tombe`)
+            } else {
+              assert.deepEqual([cerberus.alive, battle.patternPhase, battle.enemyHp], [true, step + 1, battle.enemyStats.maxHp], label)
+              run.combats.length = 0
+            }
+          }
         } else if (tool.id === 'next') {
           assert.equal(me.mapId, data.MAP_ORDER[3], label)
         } else if (tool.id === 'clear') {

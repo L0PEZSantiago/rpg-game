@@ -299,6 +299,8 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         rested: before.rested,
         potions: before.potions,
         manaAtStart: stats.maxMana ? me.mana / stats.maxMana : 1,
+        // la phase la plus avancée qu'a atteinte un boss à paliers (Cerbère) : 0, 1 ou 2
+        phase: battle.patternPhase ?? 0,
       }
       const manaStart = me.mana
       const hpStart = me.hp
@@ -307,6 +309,7 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       for (let guard = 0; guard < 4000; guard += 1) {
         battle = engine.combatOf(run, PID)
         if (!battle) break
+        record.phase = Math.max(record.phase, battle.patternPhase ?? 0)
         if (battle.actor === 'enemy') {
           turnOpen = false
           record.enemyTurns += 1
@@ -432,6 +435,16 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       }
       clearZone(mapId, mapIndex, false)
       if (run.gameOver) break
+      if (options.enfers?.includes(mapIndex)) {
+        // la Salle des Enfers, comme après avoir résolu l'énigme du Passeur depuis cette carte
+        const hallId = call('generateHellHall')
+        call('navigateToMap', hallId)
+        if (me.mapId === hallId) {
+          clearZone(hallId, mapIndex, true)
+          call('navigateToMap', 'return')
+        }
+        if (me.mapId !== mapId) call('navigateToMap', mapId)
+      }
     }
     return { fights, level: me.level, deaths: me.deaths }
   } finally {

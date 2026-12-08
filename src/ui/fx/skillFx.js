@@ -1215,6 +1215,55 @@ const FX = {
       }
     },
   },
+  /** Cerbère — chaînes ardentes : des maillons rougis s'enroulent autour de la cible. */
+  hellChains: {
+    ms: 950,
+    draw(ctx, k, g, s) {
+      for (const box of g.to) {
+        const c = chest(box)
+        for (let i = 0; i < 3; i += 1) {
+          ring(ctx, g, k, 0.08 * i, 0.55 + 0.12 * i, at(box, 0.5, 0.35 + i * 0.2), { rx: box.w * 0.46, ry: box.h * 0.07, color: i === 1 ? FIRE[2] : STEEL[2], size: 2, from: 0.85, n: 22 })
+        }
+        flash(ctx, g, k, 0.3, 0.6, c, [255, 150, 70], 0.5)
+        burst(ctx, g, s, k, 0.35, 0.9, c, { n: 10, colors: [FIRE[1], FIRE[2], STEEL[1]], reach: 0.35, size: 2, gravity: 0.4 })
+      }
+    },
+  },
+  /** Cerbère — pluie de cendres : des braises tombent de la voûte, la fumée aveugle. */
+  ashRain: {
+    ms: 1100,
+    draw(ctx, k, g, s) {
+      for (const box of g.to) {
+        streaks(ctx, g, s, k, 0, 0.85, box, { n: 14, colors: [FIRE[2], '#8a8580', FIRE[3], '#5a5550'], up: false, long: 0.32 })
+        puffs(ctx, g, s, k, 0.3, 1, head(box), { n: 9, colors: ['#6a6460', '#4a4542', '#8a8580'], reach: 0.4, size: 5, hi: '#b0a8a0' })
+        burst(ctx, g, s, k, 0.45, 0.95, feet(box), { n: 10, colors: FIRE, reach: 0.4, size: 2, gravity: -0.2 })
+        glow(ctx, chest(box).x, chest(box).y, g.L * 0.5, [255, 120, 50], 0.35 * bell(span(k, 0.2, 0.9)))
+      }
+    },
+  },
+  /** Cerbère — trois gueules, une proie : les trois mâchoires se referment en même temps. */
+  hellMaw: {
+    ms: 950,
+    draw(ctx, k, g, s) {
+      for (const box of g.to) {
+        const c = chest(box)
+        const t = span(k, 0.05, 0.4)
+        if (t > 0) {
+          const gap = (1 - Math.min(1, t * 1.6)) * g.L * 0.3
+          const fade = 1 - span(k, 0.6, 0.9)
+          for (const lift of [-0.26, 0, 0.26]) {
+            for (let j = -3; j <= 3; j += 1) {
+              cell(ctx, g, c.x + j * g.u * 3, c.y + box.h * lift - gap - g.u * 2, BONEWHITE[0], 2, fade)
+              cell(ctx, g, c.x + j * g.u * 3 + g.u, c.y + box.h * lift + gap + g.u * 2, BONEWHITE[0], 2, fade)
+            }
+          }
+        }
+        flash(ctx, g, k, 0.3, 0.6, c, [255, 220, 200], 0.7)
+        burst(ctx, g, s, k, 0.32, 0.9, c, { n: 18, colors: BLOOD, reach: 0.55, size: 2, gravity: 0.5 })
+        ring(ctx, g, k, 0.3, 0.75, c, { rx: box.w * 0.55, ry: box.h * 0.45, color: BLOOD[1], size: 2, n: 24 })
+      }
+    },
+  },
 }
 
 /** Les noms des animations disponibles, et leur durée en millisecondes. */
@@ -1275,6 +1324,9 @@ export const BOSS_FX = Object.freeze({
   cerberus_howl: spec('hellHowl', 'fx-dread'),
   cerberus_pounce: spec('stunHit', 'fx-charge', 'foe', 'attack'),
   cerberus_frenzy: spec('roar', 'fx-roar', 'self'),
+  cerberus_chains: spec('hellChains', 'fx-clang'),
+  cerberus_ashfall: spec('ashRain', 'fx-fire'),
+  cerberus_maw: spec('hellMaw', 'fx-rip', 'foe', 'attack'),
 })
 
 const GENERIC = Object.freeze({

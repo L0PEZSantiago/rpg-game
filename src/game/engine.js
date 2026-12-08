@@ -59,6 +59,8 @@ import {
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
 const MAX_LOG_ENTRIES = 120
+/** Le temps que dure la cinématique d'un boss qui change de phase : le combat attend qu'elle soit passée (millisecondes). */
+export const BOSS_CINEMATIC_MS = 4200
 const MAX_EVENT_LENGTH = 170
 const CHEST_ICON = '/assets/Environment/Props/Static/Resources.png'
 const COMBAT_NORMAL_ATTACK_COST = 2
@@ -862,6 +864,8 @@ function addFoe(run, pid, combat, enemy) {
     enemyCooldowns: {},
     enemyAp: 0,
     enrageDelay: enemy.isBoss ? tuning.hp : 1,
+    // un boss à paliers reprend à la phase où on l'a laissé
+    patternPhase: enemy.phase ?? 0,
     foeSlot: Math.max(...slots) + 1,
   }
   combat.reinforcements ??= []
@@ -4090,7 +4094,7 @@ function migrateLegacySnapshot(run) {
 /** Les cartes écrites dans le jeu : une sauvegarde ne peut pas les redéfinir. */
 const STATIC_MAP_IDS = new Set(Object.keys(MAPS))
 /** La forme des identifiants que le jeu donne aux cartes qu'il génère (salles et donjons secrets). */
-const GENERATED_MAP_ID = /^secret_(?:room|dungeon)_gen_[a-z0-9_]{1,80}$/
+const GENERATED_MAP_ID = /^(?:secret_(?:room|dungeon)|hell_hall)_gen_[a-z0-9_]{1,80}$/
 
 /**
  * Inscrit au registre des cartes celles que la campagne a générées. Une sauvegarde peut venir
@@ -7328,7 +7332,7 @@ function startTurnNow(run, pid) {
     const enemySelfDmg = Math.max(1, Math.floor((battle.enemyStats.attack ?? 5) * 0.4))
     battle.enemyHp = clamp(battle.enemyHp - enemySelfDmg, 0, battle.enemyStats.maxHp)
     appendLog(run, pid, `${battle.enemyName} cède à la peur et se blesse (${enemySelfDmg} dégâts) !`)
-    if (battle.enemyHp <= 0) {
+    if (enemyDown(run, pid)) {
       finishCombatVictory(run, pid)
       return
     }
@@ -7342,7 +7346,7 @@ function startTurnNow(run, pid) {
     const result = takeDamage(battle.enemyHp, battle.enemyEffects, dotDamage, battle.enemyStats, { ignoreAvoidance: true })
     battle.enemyHp = result.hp
     appendLog(run, pid, `Le dot ronge ${battle.enemyName} (${result.damage}).`)
-    if (battle.enemyHp <= 0) {
+    if (enemyDown(run, pid)) {
       finishCombatVictory(run, pid)
     }
   }
@@ -7863,7 +7867,7 @@ function applySkillNow(run, pid, side, skill) {
 
   appendLog(run, pid, text)
 
-  if (battle.enemyHp <= 0) {
+  if (enemyDown(run, pid)) {
     finishCombatVictory(run, pid)
     return { ok: true, finished: true }
   }
@@ -8021,7 +8025,7 @@ function normalAttackNow(run, pid, side) {
     appendLog(run, pid, text)
   }
 
-  if (battle.enemyHp <= 0) {
+  if (enemyDown(run, pid)) {
     finishCombatVictory(run, pid)
     return { ok: true, finished: true }
   }
@@ -8329,6 +8333,8 @@ export function startCombat(run, pid, enemy) {
     bonusTurnUsed: false,
     // un boss aux points de vie relevés perd patience d'autant plus tard
     enrageDelay: enemy.isBoss ? tuning.hp : 1,
+    // un boss à paliers reprend à la phase où on l'a laissé
+    patternPhase: enemy.phase ?? 0,
     // un monstre furtif frappe le premier, sauf si une torche le trahit
     actor: enemy.asleep ? 'player' : ambush ? 'enemy' : playerStats.speed + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
@@ -8534,18 +8540,85 @@ function enterBossPhase(run, pid, phase) {
   }
 }
 
+/**
+ * Un boss « à paliers » (Cerbère) ne tombe pas tant qu'il lui reste une phase. Quand sa vie passe sous
+ * le seuil de la phase en cours — ou qu'un coup l'aurait tué — la suivante s'ouvre : il retrouve toute
+ * sa vie et son mana, ses maux s'effacent, son attaque annoncée est oubliée. Le combat le dit à tous
+ * (`combat.cinematic`, que l'écran joue) et attend la fin de la cinématique. Rend true si une phase
+ * vient de s'ouvrir.
+ */
+function gateBossPhase(run, pid) {
+  const battle = combatOf(run, pid)
+  const pattern = battle ? ENEMY_TEMPLATES[battle.enemyTemplateId]?.pattern : null
+  if (!pattern?.gates) {
+    return false
+  }
+  const phase = battle.patternPhase ?? 0
+  const gate = pattern.gates[phase]
+  if (gate == null || battle.enemyHp > battle.enemyStats.maxHp * gate) {
+    return false
+  }
+  const next = phase + 1
+  battle.patternPhase = next
+  battle.patternStep = 0
+  battle.enemyCharge = null
+  battle.enemyCooldowns = {}
+  battle.enemyHp = battle.enemyStats.maxHp
+  battle.enemyMana = battle.enemyStats.maxMana ?? battle.enemyMana
+  enterBossPhase(run, pid, pattern.phases[next])
+  // ceux qui sont sur la carte sans être dans le combat le lisent aussi
+  for (const player of playersOnMap(run, battle.mapId)) {
+    if (!battle.participants.includes(player.id)) writeLog(run, player.id, `${battle.enemyName} : ${pattern.phases[next].onEnter?.text ?? ''}`)
+  }
+  // l'ennemi de la carte s'en souvient : fuir puis revenir ne le ramène pas à sa première phase
+  const onMap = run.world.maps?.[battle.mapId]?.enemies.find((enemy) => enemy.id === battle.enemyRefId)
+  if (onMap) {
+    onMap.phase = next
+    onMap.currentHp = ENEMY_TEMPLATES[battle.enemyTemplateId].maxHp
+  }
+  battle.cinematic = {
+    seq: (battle.cinematic?.seq ?? 0) + 1,
+    templateId: battle.enemyTemplateId,
+    phase: next,
+    of: pattern.phases.length,
+    title: pattern.phaseNames?.[next] ?? '',
+    text: pattern.phases[next].onEnter?.text ?? '',
+  }
+  const timer = clockOf(run).combats[battle.id]
+  if (timer) {
+    timer.introUntil = clockOf(run).t + BOSS_CINEMATIC_MS
+    if (timer.phaseEndsAt != null) timer.phaseEndsAt += BOSS_CINEMATIC_MS
+    timer.enemyActsAt = null
+  }
+  return true
+}
+
+/** Vrai si l'ennemi du combat de `pid` est vraiment à terre : un boss à paliers ouvre sa phase suivante au lieu de tomber. */
+function enemyDown(run, pid) {
+  const battle = combatOf(run, pid)
+  if (gateBossPhase(run, pid)) {
+    return false
+  }
+  return battle.enemyHp <= 0
+}
+
 function updateBossPattern(run, pid, pattern) {
   const battle = combatOf(run, pid)
-  const ratio = battle.enemyHp / Math.max(1, battle.enemyStats.maxHp)
-  let target = 0
-  pattern.phases.forEach((phase, index) => {
-    if (ratio <= phase.hpBelow) target = index
-  })
   battle.patternPhase ??= 0
-  while (battle.patternPhase < target) {
-    battle.patternPhase += 1
-    battle.patternStep = 0
-    enterBossPhase(run, pid, pattern.phases[battle.patternPhase])
+  if (pattern.gates) {
+    // (un palier franchi par un contrecoup pendant son propre tour s'ouvre ici)
+    gateBossPhase(run, pid)
+  } else {
+    const ratio = battle.enemyHp / Math.max(1, battle.enemyStats.maxHp)
+    let target = 0
+    pattern.phases.forEach((phase, index) => {
+      if (ratio <= phase.hpBelow) target = index
+    })
+    while (battle.patternPhase < target) {
+      battle.patternPhase += 1
+      battle.patternStep = 0
+      enterBossPhase(run, pid, pattern.phases[battle.patternPhase])
+    }
   }
   if (pattern.enrage && !battle.enraged && (battle.turn ?? 1) >= Math.round(pattern.enrage.turn * (battle.enrageDelay ?? 1))) {
     battle.enraged = true
