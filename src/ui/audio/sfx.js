@@ -14,6 +14,8 @@ import { reactive, watch } from 'vue'
 const STORAGE_KEY = 'voile-brise.audio'
 
 function loadPrefs() {
+  // hors navigateur (tests du moteur) : pas de réglage enregistré à lire
+  if (typeof window === 'undefined') return { sfx: true, music: true }
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
     return { sfx: saved.sfx !== false, music: saved.music !== false }
@@ -187,7 +189,274 @@ const RECIPES = {
   sparkle: () => {
     ;[783.99, 987.77, 1174.66, 1567.98].forEach((freq, index) => tone({ from: freq, at: index * 0.055, dur: 0.2, gain: 0.06 }))
   },
+
+  /* ── compétences en combat : un bruitage par animation (voir ui/fx/skillFx.js) ── */
+  /** éclair runique : un claquement électrique, puis les runes qui tintent */
+  'fx-zap': () => {
+    noise({ from: 5200, to: 1800, dur: 0.12, gain: 0.09, q: 2.5 })
+    tone({ type: 'sawtooth', from: 1400, to: 320, dur: 0.16, gain: 0.07 })
+    tone({ type: 'square', from: 2200, to: 900, at: 0.05, dur: 0.09, gain: 0.03 })
+    tone({ from: 660, to: 990, at: 0.26, dur: 0.22, gain: 0.05 })
+  },
+  /** téléportation : une montée qui file, puis un « pop » */
+  'fx-warp': () => {
+    tone({ type: 'sine', from: 220, to: 1760, dur: 0.45, gain: 0.09 })
+    noise({ from: 600, to: 5200, dur: 0.45, gain: 0.05, q: 1.5 })
+    tone({ from: 1320, to: 660, at: 0.5, dur: 0.2, gain: 0.07 })
+  },
+  /** boule de feu : le souffle, l'explosion, le crépitement */
+  'fx-fire': () => {
+    noise({ from: 500, to: 1800, dur: 0.32, gain: 0.08, q: 0.8 })
+    noise({ from: 2400, to: 300, at: 0.34, dur: 0.4, gain: 0.14, q: 0.6 })
+    tone({ type: 'sine', from: 140, to: 50, at: 0.34, dur: 0.3, gain: 0.2 })
+    noise({ from: 3400, to: 1200, at: 0.55, dur: 0.3, gain: 0.04, q: 2 })
+  },
+  /** sommeil : une berceuse qui descend */
+  'fx-sleep': () => {
+    ;[880, 698.46, 587.33, 440].forEach((freq, index) => tone({ type: 'sine', from: freq, at: index * 0.16, dur: 0.4, gain: 0.07 }))
+    noise({ from: 900, to: 400, dur: 0.7, gain: 0.02, q: 0.6 })
+  },
+  /** épines : trois sifflements secs, trois chocs */
+  'fx-thorn': () => {
+    for (let i = 0; i < 3; i += 1) {
+      noise({ from: 2600, to: 4200, at: i * 0.07, dur: 0.05, gain: 0.06, q: 3 })
+      tone({ from: 300, to: 160, at: 0.24 + i * 0.07, dur: 0.06, gain: 0.08 })
+    }
+  },
+  /** soin de la nature : un arpège qui monte, un bruissement de feuilles */
+  'fx-grow': () => {
+    ;[392, 493.88, 587.33, 783.99].forEach((freq, index) => tone({ from: freq, at: index * 0.09, dur: 0.3, gain: 0.07 }))
+    noise({ from: 1800, to: 3600, dur: 0.5, gain: 0.03, q: 1.2 })
+  },
+  /** écorce : le bois qui craque, puis deux coups sourds */
+  'fx-bark': () => {
+    tone({ type: 'sawtooth', from: 90, to: 140, dur: 0.3, gain: 0.07 })
+    noise({ from: 700, to: 300, dur: 0.3, gain: 0.07, q: 3 })
+    for (const at of [0.34, 0.46]) {
+      tone({ type: 'sine', from: 180, to: 90, at, dur: 0.09, gain: 0.2 })
+      noise({ from: 1200, at, dur: 0.04, gain: 0.06 })
+    }
+  },
+  /** pourriture : des bulles qui crèvent, un sifflement */
+  'fx-rot': () => {
+    for (let i = 0; i < 6; i += 1) tone({ type: 'sine', from: 180 + i * 35, to: 420 + i * 40, at: i * 0.11 + Math.random() * 0.03, dur: 0.07, gain: 0.08 })
+    noise({ from: 1500, to: 600, dur: 0.7, gain: 0.04, q: 0.8 })
+  },
+  /** estoc : un sifflement bref, une pointe d'acier */
+  'fx-stab': () => {
+    noise({ from: 1200, to: 5200, dur: 0.1, gain: 0.08, q: 2.5 })
+    tone({ type: 'square', from: 2400, to: 1600, at: 0.14, dur: 0.05, gain: 0.05 })
+    noise({ from: 4200, at: 0.14, dur: 0.05, gain: 0.08, q: 3 })
+  },
+  /** pas de l'ombre : un souffle qui s'éteint */
+  'fx-fade': () => {
+    noise({ from: 2800, to: 300, dur: 0.5, gain: 0.08, q: 1.2 })
+    tone({ type: 'sine', from: 320, to: 110, dur: 0.45, gain: 0.07 })
+  },
+  /** entailles : deux coups de lame, puis le sang */
+  'fx-rip': () => {
+    noise({ from: 1500, to: 5000, dur: 0.09, gain: 0.09, q: 2 })
+    noise({ from: 1500, to: 5000, at: 0.14, dur: 0.09, gain: 0.09, q: 2 })
+    noise({ from: 700, to: 200, at: 0.26, dur: 0.18, gain: 0.1, q: 0.7 })
+  },
+  /** éventail de lames : cinq sifflements, cinq tintements */
+  'fx-knives': () => {
+    for (let i = 0; i < 5; i += 1) {
+      noise({ from: 3000, to: 6000, at: i * 0.06, dur: 0.05, gain: 0.05, q: 4 })
+      tone({ type: 'square', from: 2000 + i * 120, at: 0.32 + i * 0.06, dur: 0.04, gain: 0.035 })
+    }
+  },
+  /** entaille lourde : la lame fend l'air, frappe, l'acier résonne */
+  'fx-slash': () => {
+    noise({ from: 500, to: 3200, dur: 0.16, gain: 0.12, q: 1.2 })
+    tone({ type: 'sine', from: 130, to: 60, at: 0.14, dur: 0.2, gain: 0.2 })
+    tone({ from: 1480, at: 0.15, dur: 0.3, gain: 0.05 })
+    noise({ from: 3800, at: 0.14, dur: 0.06, gain: 0.08 })
+  },
+  /** bouclier planté au sol : le choc sourd, le métal qui sonne */
+  'fx-clang': () => {
+    noise({ from: 400, to: 1200, dur: 0.22, gain: 0.05 })
+    tone({ type: 'sine', from: 110, to: 50, at: 0.26, dur: 0.22, gain: 0.25 })
+    tone({ type: 'square', from: 620, at: 0.26, dur: 0.35, gain: 0.04 })
+    tone({ from: 930, at: 0.26, dur: 0.45, gain: 0.06 })
+    noise({ from: 3000, at: 0.26, dur: 0.05, gain: 0.08 })
+  },
+  /** charge : les pas qui martèlent, le choc, les étoiles */
+  'fx-charge': () => {
+    for (let i = 0; i < 4; i += 1) tone({ type: 'sine', from: 90, to: 60, at: i * 0.07, dur: 0.06, gain: 0.14 })
+    noise({ from: 300, to: 1500, dur: 0.3, gain: 0.07, q: 0.8 })
+    tone({ type: 'sine', from: 150, to: 40, at: 0.33, dur: 0.3, gain: 0.3 })
+    noise({ from: 1800, to: 300, at: 0.33, dur: 0.25, gain: 0.14, q: 0.7 })
+    tone({ from: 1568, at: 0.5, dur: 0.12, gain: 0.04 })
+    tone({ from: 2093, at: 0.58, dur: 0.14, gain: 0.04 })
+  },
+  /** cri de ralliement : la voix qui monte, puis le cor */
+  'fx-shout': () => {
+    tone({ type: 'sawtooth', from: 180, to: 330, dur: 0.35, gain: 0.09 })
+    tone({ type: 'sawtooth', from: 270, to: 495, dur: 0.35, gain: 0.05 })
+    noise({ from: 900, to: 1800, dur: 0.35, gain: 0.05, q: 1 })
+    tone({ from: 392, at: 0.4, dur: 0.3, gain: 0.07 })
+    tone({ from: 523.25, at: 0.4, dur: 0.3, gain: 0.06 })
+  },
+  /** tir perçant : la corde, le sifflement, la flèche qui se plante */
+  'fx-arrow': () => {
+    tone({ from: 220, to: 330, dur: 0.07, gain: 0.1 })
+    noise({ from: 2500, to: 6000, at: 0.03, dur: 0.12, gain: 0.07, q: 3 })
+    tone({ type: 'sine', from: 240, to: 110, at: 0.2, dur: 0.08, gain: 0.18 })
+    noise({ from: 1500, at: 0.2, dur: 0.04, gain: 0.07 })
+  },
+  /** flèche vénéneuse : la corde, puis une éclaboussure qui siffle */
+  'fx-venom': () => {
+    tone({ from: 200, to: 300, dur: 0.07, gain: 0.1 })
+    noise({ from: 2000, to: 4500, at: 0.03, dur: 0.16, gain: 0.06, q: 2.5 })
+    noise({ from: 900, to: 250, at: 0.3, dur: 0.16, gain: 0.1, q: 0.8 })
+    noise({ from: 4200, to: 2600, at: 0.4, dur: 0.3, gain: 0.03, q: 2 })
+  },
+  /** barrage de flèches : le sifflement de la volée, puis les flèches qui se plantent une à une */
+  'fx-volley': () => {
+    noise({ from: 5200, to: 2400, dur: 0.4, gain: 0.05, q: 3 })
+    for (let i = 0; i < 8; i += 1) {
+      const at = 0.28 + i * 0.07 + Math.random() * 0.03
+      tone({ type: 'sine', from: 260 - i * 8, to: 120, at, dur: 0.06, gain: 0.12 })
+      noise({ from: 1700, at, dur: 0.03, gain: 0.05 })
+    }
+  },
+  /** mise en joue : le viseur qui se règle, puis une note claire */
+  'fx-aim': () => {
+    for (let i = 0; i < 4; i += 1) tone({ type: 'square', from: 900 + i * 220, at: i * 0.11, dur: 0.03, gain: 0.04 })
+    tone({ from: 1975.5, at: 0.5, dur: 0.3, gain: 0.07 })
+    tone({ from: 2637, at: 0.52, dur: 0.3, gain: 0.04 })
+  },
+  /** piques osseuses : le sol qui gronde, les os qui claquent */
+  'fx-bones': () => {
+    noise({ from: 200, to: 500, dur: 0.35, gain: 0.1, q: 0.7 })
+    for (let i = 0; i < 6; i += 1) {
+      const at = 0.05 + i * 0.07
+      noise({ from: 2600 + Math.random() * 1200, at, dur: 0.03, gain: 0.09, q: 4 })
+      tone({ type: 'square', from: 520 + Math.random() * 200, to: 300, at, dur: 0.03, gain: 0.04 })
+    }
+  },
+  /** drain vital : une aspiration qui enfle, puis la vie qui revient */
+  'fx-drain': () => {
+    noise({ from: 300, to: 2400, dur: 0.6, gain: 0.07, q: 1.5 })
+    tone({ type: 'sine', from: 90, to: 180, dur: 0.6, gain: 0.12 })
+    tone({ type: 'sawtooth', from: 220, to: 440, at: 0.5, dur: 0.3, gain: 0.04 })
+    tone({ from: 587.33, at: 0.72, dur: 0.22, gain: 0.05 })
+  },
+  /** serment des morts : un chœur grave, un murmure */
+  'fx-oath': () => {
+    for (const freq of [98, 146.83, 196]) tone({ type: 'sawtooth', from: freq, to: freq * 1.02, dur: 0.75, gain: 0.04 })
+    noise({ from: 2400, to: 1200, dur: 0.7, gain: 0.03, q: 2 })
+    tone({ type: 'sine', from: 65, dur: 0.7, gain: 0.14 })
+  },
+  /** peste : un bourdonnement de mouches sur une note grave */
+  'fx-plague': () => {
+    tone({ type: 'sawtooth', from: 210, to: 190, dur: 0.8, gain: 0.03 })
+    tone({ type: 'square', from: 420, to: 380, dur: 0.8, gain: 0.015 })
+    noise({ from: 3800, to: 2200, dur: 0.8, gain: 0.03, q: 5 })
+    tone({ type: 'sine', from: 70, to: 55, dur: 0.8, gain: 0.12 })
+  },
+  /** vive harmonie : un accord majeur égrené au luth */
+  'fx-chord': () => {
+    ;[523.25, 659.25, 783.99, 1046.5].forEach((freq, index) => tone({ from: freq, at: index * 0.08, dur: 0.35, gain: 0.08 }))
+    tone({ type: 'sine', from: 261.63, dur: 0.5, gain: 0.07 })
+  },
+  /** discordance : des notes qui se heurtent, puis le vacarme qui retombe */
+  'fx-discord': () => {
+    tone({ type: 'sawtooth', from: 440, dur: 0.5, gain: 0.05 })
+    tone({ type: 'sawtooth', from: 466.16, dur: 0.5, gain: 0.05 })
+    tone({ type: 'square', from: 622.25, dur: 0.5, gain: 0.03 })
+    tone({ type: 'sawtooth', from: 880, to: 830, at: 0.1, dur: 0.4, gain: 0.03 })
+    noise({ from: 2600, to: 900, at: 0.45, dur: 0.25, gain: 0.06 })
+  },
+  /** note acérée : une corde aiguë, puis le tranchant */
+  'fx-note': () => {
+    tone({ from: 1318.5, dur: 0.25, gain: 0.1 })
+    tone({ from: 2637, dur: 0.12, gain: 0.04 })
+    noise({ from: 2000, to: 5200, at: 0.24, dur: 0.1, gain: 0.08, q: 2 })
+  },
+  /** marche héroïque : trois coups de tambour, deux notes de fanfare */
+  'fx-drums': () => {
+    for (let beat = 0; beat < 3; beat += 1) {
+      tone({ type: 'sine', from: 150, to: 60, at: beat * 0.25, dur: 0.16, gain: 0.28 })
+      noise({ from: 900, to: 300, at: beat * 0.25, dur: 0.08, gain: 0.08 })
+    }
+    tone({ from: 392, at: 0.6, dur: 0.14, gain: 0.07 })
+    tone({ from: 523.25, at: 0.72, dur: 0.3, gain: 0.08 })
+  },
+  /** main secourable : un carillon chaud qui monte */
+  'fx-mend': () => {
+    ;[523.25, 659.25, 783.99].forEach((freq, index) => tone({ type: 'sine', from: freq, at: index * 0.1, dur: 0.5, gain: 0.08 }))
+    tone({ from: 1046.5, at: 0.34, dur: 0.5, gain: 0.07 })
+    noise({ from: 4200, to: 6500, at: 0.1, dur: 0.5, gain: 0.02, q: 3 })
+  },
+  /** châtiment : la foudre de lumière, une cloche claire */
+  'fx-smite': () => {
+    noise({ from: 6000, to: 800, dur: 0.18, gain: 0.14, q: 0.8 })
+    tone({ type: 'sine', from: 160, to: 45, at: 0.02, dur: 0.35, gain: 0.26 })
+    tone({ from: 1568, at: 0.05, dur: 0.5, gain: 0.07 })
+    tone({ from: 2349.3, at: 0.05, dur: 0.4, gain: 0.04 })
+  },
+  /** égide : une nappe qui scintille, un tintement */
+  'fx-aegis': () => {
+    for (const freq of [392, 587.33, 783.99]) tone({ type: 'sine', from: freq, to: freq * 1.01, dur: 0.7, gain: 0.05 })
+    noise({ from: 3000, to: 6000, dur: 0.6, gain: 0.02, q: 3 })
+    tone({ from: 1174.66, at: 0.5, dur: 0.4, gain: 0.07 })
+  },
+  /** cercle de soins : un grand arpège qui s'ouvre */
+  'fx-circle': () => {
+    ;[392, 493.88, 587.33, 783.99, 987.77].forEach((freq, index) => tone({ type: index % 2 ? 'sine' : 'triangle', from: freq, at: index * 0.09, dur: 0.45, gain: 0.07 }))
+    noise({ from: 3600, to: 6500, dur: 0.8, gain: 0.02, q: 3 })
+    tone({ type: 'sine', from: 196, dur: 0.8, gain: 0.07 })
+  },
+  /** coup de griffes d'un monstre : trois déchirures */
+  'fx-claw': () => {
+    for (let i = 0; i < 3; i += 1) noise({ from: 1800, to: 4200, at: i * 0.045, dur: 0.07, gain: 0.08, q: 2 })
+    tone({ type: 'sine', from: 170, to: 80, at: 0.12, dur: 0.12, gain: 0.16 })
+  },
+  /** sort d'ombre : un souffle grave, un éclat étouffé */
+  'fx-dark': () => {
+    tone({ type: 'sawtooth', from: 160, to: 80, dur: 0.3, gain: 0.07 })
+    noise({ from: 700, to: 1600, dur: 0.3, gain: 0.06, q: 1 })
+    tone({ type: 'sine', from: 120, to: 40, at: 0.3, dur: 0.28, gain: 0.22 })
+    noise({ from: 1400, to: 300, at: 0.3, dur: 0.22, gain: 0.09, q: 0.8 })
+  },
+  /** rugissement d'un monstre qui se renforce */
+  'fx-roar': () => {
+    tone({ type: 'sawtooth', from: 110, to: 70, dur: 0.6, gain: 0.1 })
+    tone({ type: 'sawtooth', from: 165, to: 95, dur: 0.6, gain: 0.05 })
+    noise({ from: 500, to: 1400, dur: 0.6, gain: 0.08, q: 0.7 })
+  },
+  /** crachat de venin : le jet, l'éclaboussure */
+  'fx-spit': () => {
+    noise({ from: 2200, to: 900, dur: 0.1, gain: 0.08, q: 1.5 })
+    tone({ type: 'sine', from: 600, to: 250, dur: 0.1, gain: 0.06 })
+    noise({ from: 900, to: 250, at: 0.3, dur: 0.16, gain: 0.1, q: 0.8 })
+  },
+  /** bouclier magique : un bourdon qui monte, un tintement de verre */
+  'fx-shield': () => {
+    tone({ type: 'sine', from: 220, to: 440, dur: 0.4, gain: 0.08 })
+    tone({ from: 330, to: 660, dur: 0.4, gain: 0.04 })
+    tone({ from: 1318.5, at: 0.42, dur: 0.4, gain: 0.07 })
+    tone({ from: 1975.5, at: 0.44, dur: 0.3, gain: 0.03 })
+  },
+  /** malédiction : trois notes mineures qui tombent, un sifflement */
+  'fx-hex': () => {
+    ;[622.25, 587.33, 466.16].forEach((freq, index) => tone({ from: freq, to: freq * 0.97, at: index * 0.14, dur: 0.3, gain: 0.06 }))
+    noise({ from: 3000, to: 1200, at: 0.35, dur: 0.4, gain: 0.04, q: 2 })
+    tone({ type: 'sine', from: 80, dur: 0.6, gain: 0.1 })
+  },
+  /** terreur : un grondement qui enfle, un cri lointain */
+  'fx-dread': () => {
+    tone({ type: 'sine', from: 60, to: 90, dur: 0.7, gain: 0.18 })
+    tone({ type: 'sawtooth', from: 880, to: 620, at: 0.15, dur: 0.5, gain: 0.03 })
+    tone({ type: 'sawtooth', from: 932, to: 640, at: 0.15, dur: 0.5, gain: 0.03 })
+    noise({ from: 1200, to: 500, dur: 0.7, gain: 0.05, q: 1 })
+  },
 }
+
+/** Les noms de tous les bruitages (pour vérifier qu'une animation en demande un qui existe). */
+export const SFX_NAMES = Object.freeze(Object.keys(RECIPES))
 
 const lastPlayed = new Map()
 

@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import ItemSlot from '../components/ItemSlot.vue'
 import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
+import StatusAuras from '../components/StatusAuras.vue'
 import { playSfx } from '../audio/sfx'
+import { createFxPlayer } from '../fx/skillFx'
 import { GLYPHS } from '../icons/glyphs'
 import { trimmedIcon } from '../icons/trimIcon'
 
@@ -51,15 +53,22 @@ const props = defineProps({
    *   order     : [{ key, name, icon, me, foes?, state }]      l'ordre de jeu du tour, les ennemis en dernier
    *   fighters  : [{ pid, me, name, sprite, filter, hp, maxHp, turn,
    *                 state: 'play' | 'wait' | 'done' | 'late' | 'down' | 'idle', stateLabel,
-   *                 flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }] }]   le héros d'abord
+   *                 flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }],
+   *                 auras: états dessinés autour de lui (voir StatusAuras) }]              le héros d'abord
    *   foes      : [{ id, name, rank (numéro si plusieurs ont ce nom, sinon 0), sprite, filter, hp, maxHp, boss,
-   *                 selected, flash, acting, popups }]
+   *                 selected, flash, acting, popups, auras }]
    *   banner    : { id, tone: 'self' | 'ally' | 'enemy' | 'tick', actor, label, hitsMe,
    *                 targets: [{ name, amount, kind, note, mine }] } | null   l'action en cours
    *   canRevive : le héros peut relever un allié à terre
    * Rien n'y dit à l'avance qui les ennemis viseront.
    */
   group: { type: Object, default: null },
+  /**
+   * L'animation de compétence à jouer : { id, name, from, to: [clés] } (voir fx/skillFx.js). Une clé
+   * désigne un combattant de la scène par son attribut `data-fx` : 'player' / 'enemy' en duel,
+   * 'member:<pid>' / 'foe:<id>' à plusieurs. Chaque nouvel `id` lance l'animation une fois.
+   */
+  fx: { type: Object, default: null },
   /** (source) => style qui anime la planche de sprites ; (source, retourné) => style qui la cadre. */
   spriteStrip: { type: Function, default: () => ({}) },
   spriteFit: { type: Function, default: () => ({}) },
@@ -87,6 +96,60 @@ watch(
   },
 )
 onBeforeUnmount(() => clearTimeout(heraldTimer))
+
+/*
+ * Les animations de compétences se dessinent sur un canevas posé sur toute la scène : il ne prend
+ * aucune place et ne déplace rien. On retient la dernière boîte connue de chaque combattant, pour
+ * qu'un coup fatal s'anime encore sur l'ennemi qui vient de quitter la scène.
+ */
+const fxCanvas = ref(null)
+const lastBoxes = new Map()
+let fxPlayer = null
+const stillMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+
+function fxBox(key) {
+  const canvas = fxCanvas.value
+  const el = [...(root.value?.querySelectorAll('[data-fx]') ?? [])].find((node) => node.dataset.fx === key)
+  if (el && canvas) {
+    const rect = el.getBoundingClientRect()
+    const stage = canvas.getBoundingClientRect()
+    if (rect.width > 4 && rect.height > 4) {
+      const box = { x: rect.left - stage.left, y: rect.top - stage.top, w: rect.width, h: rect.height }
+      lastBoxes.set(key, box)
+      return box
+    }
+  }
+  return lastBoxes.get(key) ?? null
+}
+
+/** Avant que la scène change (un ennemi vaincu la quitte) : on note où chacun se tenait. */
+function rememberBoxes() {
+  for (const node of root.value?.querySelectorAll('[data-fx]') ?? []) fxBox(node.dataset.fx)
+}
+
+watch(
+  () => (props.group ? [...props.group.fighters.map((fighter) => fighter.pid), ...props.group.foes.map((foe) => foe.id)].join('|') : ''),
+  rememberBoxes,
+  { flush: 'pre' },
+)
+
+watch(
+  () => props.fx?.id ?? 0,
+  (id) => {
+    const fx = props.fx
+    if (!id || !fx || stillMotion) return
+    nextTick(() => {
+      if (!fxCanvas.value) return
+      const from = fxBox(fx.from)
+      const to = (fx.to ?? []).map(fxBox).filter(Boolean)
+      if (!from) return
+      fxPlayer ??= createFxPlayer(fxCanvas.value)
+      fxPlayer.play(fx.name, { from, to: to.length ? to : [from], dir: fx.from === 'enemy' || String(fx.from).startsWith('foe:') ? -1 : 1 })
+    })
+  },
+)
+
+onBeforeUnmount(() => fxPlayer?.clear())
 
 const coarse = typeof matchMedia === 'function' && matchMedia('(hover: none)').matches
 const root = ref(null)
@@ -305,10 +368,11 @@ watch(itemCount, (count) => {
             <span class="ps__pops" aria-hidden="true">
               <b v-for="popup in fighter.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
             </span>
-            <span class="ps__sprite-box">
+            <span class="ps__sprite-box" :data-fx="`member:${fighter.pid}`" :data-auras="(fighter.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(fighter.sprite, false)">
                 <img :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
               </span>
+              <StatusAuras :kinds="fighter.auras ?? []" facing="right" />
             </span>
             <span class="ps__plate">
               <span class="ps__name"><b>{{ fighter.name }}</b></span>
@@ -348,10 +412,11 @@ watch(itemCount, (count) => {
             <span class="ps__pops" aria-hidden="true">
               <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
             </span>
-            <span class="ps__sprite-box">
+            <span class="ps__sprite-box" :data-fx="`foe:${foe.id}`" :data-auras="(foe.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(foe.sprite, true)">
                 <img :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
               </span>
+              <StatusAuras :kinds="foe.auras ?? []" facing="left" />
             </span>
             <span class="ps__plate">
               <span class="ps__name">
@@ -373,6 +438,9 @@ watch(itemCount, (count) => {
           <p v-if="herald" :key="herald.id" class="cb__herald" :class="`is-${herald.tone}`" aria-hidden="true">{{ herald.text }}</p>
         </Transition>
       </div>
+
+      <!-- les animations de compétences, par-dessus toute la scène -->
+      <canvas ref="fxCanvas" class="cb__fx" aria-hidden="true"></canvas>
 
       <!-- combat à plusieurs : l'action en cours, dite en clair (qui, quoi, sur qui, combien) -->
       <p
@@ -1792,6 +1860,49 @@ watch(itemCount, (count) => {
   height: calc(var(--px-ui) * 9);
   flex: none;
   image-rendering: pixelated;
+}
+
+/* ── animations de compétences : un canevas par-dessus la scène, qui ne prend aucune place ── */
+.cb__fx {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+/* ── ce qu'un état fait au corps du combattant (le dessin de l'état lui-même : voir StatusAuras) ── */
+.ps__sprite-box[data-auras~='fear'] .ps__sprite,
+[data-auras~='fear'] > .battle-sprite-frame {
+  animation: cb-tremble 0.16s steps(2) infinite;
+}
+
+.ps__sprite-box[data-auras~='stun'] .ps__sprite,
+[data-auras~='stun'] > .battle-sprite-frame {
+  animation: cb-daze 1.5s ease-in-out infinite;
+}
+
+.ps__sprite-box[data-auras~='sleep'] .ps__sprite img,
+[data-auras~='sleep'] > .battle-sprite-frame > img {
+  filter: brightness(0.72) saturate(0.7);
+}
+
+@keyframes cb-tremble {
+  0% { translate: -1.6% 0; }
+  100% { translate: 1.6% 0; }
+}
+
+@keyframes cb-daze {
+  0%, 100% { translate: -1.5% 0; }
+  50% { translate: 1.5% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ps__sprite-box[data-auras] .ps__sprite,
+  [data-auras] > .battle-sprite-frame {
+    animation: none;
+  }
 }
 
 /* ── acteurs ── */

@@ -36,6 +36,9 @@ import SpectatorPanel from './ui/screens/SpectatorPanel.vue'
 import ChatWidget from './ui/screens/ChatWidget.vue'
 import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
+import StatusAuras from './ui/components/StatusAuras.vue'
+import { auraKindsOf } from './ui/fx/statusAuras'
+import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
 import QuestJournal from './ui/screens/QuestJournal.vue'
 import ForgeBench from './ui/components/ForgeBench.vue'
@@ -2020,6 +2023,61 @@ const combatPopups = reactive({
   player: [],
   enemy: [],
 })
+/*
+ * L'animation de compétence que la scène doit jouer (voir ui/fx/skillFx.js) : chaque compétence a
+ * la sienne, avec son bruitage. `from` et `to` désignent les combattants de la scène : 'player' /
+ * 'enemy' en duel, 'member:<pid>' / 'foe:<id>' à plusieurs.
+ */
+const combatFx = ref(null)
+let combatFxSeq = 0
+
+function emitCombatFx(spec, from, to) {
+  combatFxSeq += 1
+  combatFx.value = { id: combatFxSeq, name: spec.fx, from, to }
+  playSfx(spec.sound)
+}
+
+/** Duel : `side` lance une compétence — sa posture, son animation, son bruitage. */
+function playSkillFx(side, spec, delayMs = 0) {
+  const other = side === 'player' ? 'enemy' : 'player'
+  queueCombatFx(() => {
+    setActorState(side, spec.stance === 'attack' ? 'attack' : 'cast', spec.stance === 'attack' ? 320 : 430)
+    emitCombatFx(spec, side, spec.aim === 'foe' || spec.aim === 'both' ? [other] : [side])
+  }, delayMs)
+}
+
+/** La compétence `name` d'un joueur du groupe (d'après sa classe) ou d'un ennemi de la scène. */
+function groupSkillByName(view, side, id, name) {
+  if (!name) return null
+  if (side === 'player') {
+    const classId = run.value?.players?.[id]?.classId
+    return CLASS_DEFINITIONS.find((entry) => entry.id === classId)?.skills.find((skill) => skill.name === name) ?? null
+  }
+  const templateId = (view?.foes ?? []).find((foe) => foe.enemyRefId === id)?.enemyTemplateId
+  return (ENEMY_TEMPLATES[templateId]?.skills ?? []).find((skill) => skill.name === name) ?? null
+}
+
+/**
+ * À plusieurs : l'animation d'une compétence qui passe dans le fil du combat. Rend true si elle a
+ * été lancée (son bruitage remplace alors le son générique d'attaque).
+ */
+function playFeedSkillFx(view, entry) {
+  const side = entry.side === 'enemy' ? 'enemy' : 'player'
+  const actorId = side === 'player' ? entry.pid : entry.foe?.id
+  const spec = fxForSkill(groupSkillByName(view, side, actorId, entry.label))
+  if (!spec || actorId == null) return false
+  const actor = side === 'player' ? `member:${entry.pid}` : `foe:${entry.foe?.id}`
+  let to = [actor]
+  if (spec.aim === 'foe' || spec.aim === 'both') {
+    to = [side === 'player' ? `foe:${entry.foe?.id}` : `member:${entry.pid}`]
+  } else if (spec.aim === 'ally' || spec.aim === 'allies') {
+    // ceux que le sort vient de soigner
+    const healed = (entry.effects ?? []).filter((effect) => effect.delta > 0 && effect.on === (side === 'player' ? 'member' : 'foe'))
+    if (healed.length) to = healed.map((effect) => `${effect.on}:${effect.id}`)
+  }
+  emitCombatFx(spec, actor, to)
+  return true
+}
 const combatOutro = ref(null)
 const combatIntroActive = ref(false)
 let combatIntroTimer = null
@@ -2210,6 +2268,9 @@ function showFeedEntry(entry, lifeMs = 1600) {
     if (combatBanner.value?.id === banner.id) combatBanner.value = null
   }, lifeMs)
 
+  // une compétence : son animation sur ceux qu'elle touche, et son bruitage
+  if (entry.kind === 'skill' && playFeedSkillFx(view, entry)) return
+
   // la scène : le héros frappe ; l'ennemi affiché frappe le héros, ou s'agite quand il vise un allié
   if (mine && (entry.kind === 'attack' || entry.kind === 'skill')) {
     animateCombatAction('player', entry.kind === 'skill' ? inferSkillAnimationStyle(findCombatSkillByName('player', entry.label)) : 'physical')
@@ -2338,6 +2399,8 @@ const combatGroupView = computed(() => {
       state,
       stateLabel: STATE_LABELS[state],
       turn: teamPhase && turnOf === pid,
+      // ses états, dessinés autour de lui (les effets de chacun se lisent dans sa propre vue du combat)
+      auras: auraKindsOf(pid === me ? view.playerEffects : combatViewOf(run.value, pid)?.playerEffects),
       ...markView(`member:${pid}`),
     }
   })
@@ -2355,6 +2418,7 @@ const combatGroupView = computed(() => {
       maxHp: foe.enemyStats?.maxHp ?? 1,
       boss: Boolean(foe.enemyIsBoss),
       selected: foe.enemyRefId === view.enemyRefId,
+      auras: auraKindsOf(foe.enemyEffects),
       ...markView(`foe:${foe.enemyRefId}`),
     }
   })
@@ -2752,6 +2816,8 @@ const EFFECT_LABEL_MAP = {
   dot: { label: 'Saignement', cls: 'eff-dot' },
 }
 
+const DOT_LABELS = { burn: 'Brûlure', poison: 'Poison', bleed: 'Saignement', curse: 'Malédiction', corruption: 'Malédiction' }
+
 function effectPills(effects) {
   if (!effects) return []
   return effects
@@ -2760,6 +2826,9 @@ function effectPills(effects) {
       let meta
       if (e.type === 'buff' || e.type === 'debuff') {
         meta = EFFECT_LABEL_MAP[e.type]?.[e.stat]
+      } else if (e.type === 'dot') {
+        // chaque mal a son nom (ils s'appelaient tous « Saignement »)
+        meta = { label: DOT_LABELS[e.kind] ?? 'Malédiction', cls: 'eff-dot' }
       } else {
         meta = EFFECT_LABEL_MAP[e.type]
       }
@@ -3149,6 +3218,22 @@ function battleSpriteTransformStyle(side) {
   }
 }
 
+/**
+ * Duel : la boîte où se tient vraiment le combattant (sa planche a des marges vides), pieds en bas.
+ * Les états se dessinent dedans et les animations de compétences s'y repèrent (tête, torse, pieds).
+ */
+function battleAuraBoxStyle(side) {
+  const meta = combatSpriteMeta[side]
+  const scale = combatSpriteScale.value[side] ?? 1
+  // jamais trop étroite ni trop basse : une bulle doit pouvoir entourer un monstre large comme un héros mince
+  const wide = Math.max(meta.occupiedWidth, meta.occupiedHeight * 0.95)
+  const tall = Math.max(meta.occupiedHeight, meta.occupiedWidth * 0.7)
+  return {
+    width: `${Math.min(190, (wide / Math.max(1, meta.frameWidth)) * scale * 125)}%`,
+    height: `${Math.min(160, (tall / Math.max(1, meta.frameHeight)) * scale * 110)}%`,
+  }
+}
+
 function battleSpriteStripStyle(side) {
   const frameCount = Math.max(1, combatSpriteMeta[side].frames)
   const stepPercent = 100 / frameCount
@@ -3328,6 +3413,7 @@ function resetCombatVisuals(clearTimers = true) {
   combatSpriteFrame.enemy = 0
   combatProjectile.active = false
   combatImpact.active = false
+  combatFx.value = null
   combatPopups.player.splice(0, combatPopups.player.length)
   combatPopups.enemy.splice(0, combatPopups.enemy.length)
   if (activeCombatView.value) {
@@ -3502,8 +3588,11 @@ function processCombatLogEntry(entry, delayMs = 0) {
     const actorName = launchMatch[1].trim().toLowerCase()
     const skillName = launchMatch[2]?.trim()
     const side = actorName === playerName ? 'player' : 'enemy'
-    const style = inferSkillAnimationStyle(findCombatSkillByName(side, skillName))
-    animateCombatAction(side, style, delayMs)
+    const skill = findCombatSkillByName(side, skillName)
+    // chaque compétence a son animation et son bruitage ; à défaut, l'ancien geste générique
+    const spec = fxForSkill(skill)
+    if (spec) playSkillFx(side, spec, delayMs)
+    else animateCombatAction(side, inferSkillAnimationStyle(skill), delayMs)
     return
   }
 
@@ -7109,6 +7198,7 @@ const combatPlayerView = computed(() => {
     ap: view?.playerAp ?? 0,
     maxAp: stats.value?.ap ?? 0,
     effects: playerEffectPills.value,
+    auras: auraKindsOf(heroCombat.value?.playerEffects),
   }
 })
 
@@ -7125,6 +7215,7 @@ const combatEnemyView = computed(() => {
     ap: view?.enemyAp ?? 0,
     maxAp: view?.enemyStats?.ap ?? 0,
     effects: enemyEffectPills.value,
+    auras: auraKindsOf(heroCombat.value?.enemyEffects),
   }
 })
 
@@ -8409,6 +8500,7 @@ onBeforeUnmount(() => {
           :log="combatLogView"
           :highlight="tutorialHighlight ?? ''"
           :scene-style="combatSceneStyle"
+          :fx="combatFx"
           :sprite-strip="(source) => animatedSpriteStripStyle(source, 4, 1)"
           :sprite-fit="(source, flip) => avatarFitStyle(source, { flip, fill: 0.92 })"
           @attack="useNormalAttack"
@@ -8426,9 +8518,14 @@ onBeforeUnmount(() => {
             <div v-if="combatImpact.active" :key="`impact-${combatImpact.tick}`" class="battle-impact" :class="`on-${combatImpact.side}`"></div>
           </template>
           <template #player>
-            <div class="battle-actor player" :data-state="combatPlayerState">
+            <div class="battle-actor player" :data-state="combatPlayerState" :data-auras="combatPlayerView.auras.join(' ')">
               <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('player'), battleSpriteTransformStyle('player')]">
                 <img class="battle-sprite-strip" :src="combatSpriteMeta.player.src || playerPortrait" alt="" :style="battleSpriteStripStyle('player')" />
+              </div>
+              <div class="battle-aura-frame" :style="battleSpriteViewportStyle('player')">
+                <div class="battle-aura-box" data-fx="player" :style="battleAuraBoxStyle('player')">
+                  <StatusAuras :kinds="combatPlayerView.auras" facing="right" />
+                </div>
               </div>
               <div class="battle-popups">
                 <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
@@ -8436,10 +8533,15 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template #enemy>
-            <div class="battle-actor enemy" :data-state="combatEnemyState">
+            <div class="battle-actor enemy" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
               <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
                 <img class="battle-sprite-strip" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt=""
                   :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
+              </div>
+              <div class="battle-aura-frame" :style="battleSpriteViewportStyle('enemy')">
+                <div class="battle-aura-box" data-fx="enemy" :style="battleAuraBoxStyle('enemy')">
+                  <StatusAuras :kinds="combatEnemyView.auras" facing="left" />
+                </div>
               </div>
               <div class="battle-popups">
                 <span v-for="popup in combatPopups.enemy" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
@@ -9747,6 +9849,23 @@ img[data-rarity="mythic"] {
 
 .battle-impact.on-enemy {
   left: 78%;
+}
+
+/* la boîte du corps du combattant : même cadre que son sprite, pieds en bas (voir battleAuraBoxStyle) */
+.battle-aura-frame {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  max-height: 190px;
+  pointer-events: none;
+}
+
+.battle-aura-box {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  translate: -50% 0;
 }
 
 .battle-popups {

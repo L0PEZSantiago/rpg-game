@@ -1,0 +1,163 @@
+/**
+ * Ce que le combat montre : chaque compétence a une animation et un bruitage qui existent, et chaque
+ * effet tenu par le moteur (bouclier, peur, poison…) se traduit par un état dessiné autour du combattant.
+ * Ces tests ne dessinent rien : ils vérifient les tables qui relient le moteur à l'écran.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { seeded, useGame } from './lib/harness.mjs'
+
+const game = useGame()
+const AIMS = ['foe', 'self', 'ally', 'allies', 'both']
+
+test('chaque compétence de classe a son animation et son bruitage, qui existent', async () => {
+  const { data } = game
+  const fx = await game.load('/src/ui/fx/skillFx.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+  const used = new Set()
+  for (const cls of data.CLASS_DEFINITIONS) {
+    assert.equal(cls.skills.length, 4, `${cls.id} : quatre compétences`)
+    for (const skill of cls.skills) {
+      const spec = fx.SKILL_FX[skill.id]
+      assert.ok(spec, `${skill.id} (${skill.name}) : une animation à elle`)
+      assert.equal(fx.fxForSkill(skill), spec)
+      assert.ok(fx.FX_NAMES.includes(spec.fx), `${skill.id} : l’animation « ${spec.fx} » existe`)
+      assert.ok(fx.fxDuration(spec.fx) >= 400 && fx.fxDuration(spec.fx) <= 1200, `${skill.id} : durée raisonnable (${fx.fxDuration(spec.fx)} ms)`)
+      assert.ok(sfx.SFX_NAMES.includes(spec.sound), `${skill.id} : le bruitage « ${spec.sound} » existe`)
+      assert.ok(AIMS.includes(spec.aim), `${skill.id} : cible ${spec.aim}`)
+      assert.ok(['attack', 'cast'].includes(spec.stance))
+      used.add(spec.fx)
+    }
+  }
+  // 36 compétences, 36 animations différentes et 36 bruitages différents : aucune n'emprunte celle d'une autre
+  const specs = Object.values(fx.SKILL_FX)
+  assert.equal(specs.length, data.CLASS_DEFINITIONS.length * 4)
+  assert.equal(new Set(specs.map((spec) => spec.fx)).size, specs.length, 'une animation par compétence')
+  assert.equal(new Set(specs.map((spec) => spec.sound)).size, specs.length, 'un bruitage par compétence')
+  // aucune table ne parle d'une compétence disparue
+  const ids = new Set(data.CLASS_DEFINITIONS.flatMap((cls) => cls.skills.map((skill) => skill.id)))
+  for (const id of Object.keys(fx.SKILL_FX)) assert.ok(ids.has(id), `${id} est encore une compétence du jeu`)
+})
+
+test('l’animation d’une compétence correspond à ce qu’elle fait', async () => {
+  const { data } = game
+  const fx = await game.load('/src/ui/fx/skillFx.js')
+  for (const cls of data.CLASS_DEFINITIONS) {
+    for (const skill of cls.skills) {
+      const { aim } = fx.SKILL_FX[skill.id]
+      const label = `${skill.id} (${skill.effect})`
+      if (['buff', 'guard', 'flee', 'shield'].includes(skill.effect)) assert.equal(aim, 'self', `${label} : sur le lanceur`)
+      else if (skill.effect === 'heal') assert.ok(aim === (skill.allyTarget === 'all' ? 'allies' : skill.allyTarget ? 'ally' : 'self'), `${label} : sur ceux qu’elle soigne (${aim})`)
+      else if (skill.effect === 'heal_and_damage') assert.equal(aim, 'both', `${label} : sur la cible et le lanceur`)
+      else assert.equal(aim, 'foe', `${label} : sur l’ennemi`)
+    }
+  }
+})
+
+test('chaque compétence d’ennemi a une animation qui dit ce qu’elle fait', async () => {
+  const { data } = game
+  const fx = await game.load('/src/ui/fx/skillFx.js')
+  const sfx = await game.load('/src/ui/audio/sfx.js')
+  let count = 0
+  const byEffect = {}
+  for (const template of Object.values(data.ENEMY_TEMPLATES)) {
+    for (const skill of template.skills ?? []) {
+      const spec = fx.fxForSkill(skill)
+      const label = `${template.name} — ${skill.name} (${skill.effect})`
+      assert.ok(spec, `${label} : une animation`)
+      assert.ok(fx.FX_NAMES.includes(spec.fx), `${label} : « ${spec.fx} » existe`)
+      assert.ok(sfx.SFX_NAMES.includes(spec.sound), `${label} : « ${spec.sound} » existe`)
+      if (['heal', 'shield', 'buff', 'guard'].includes(skill.effect)) assert.equal(spec.aim, 'self', `${label} : sur lui-même`)
+      else assert.ok(spec.aim === 'foe' || spec.aim === 'both', `${label} : sur sa cible`)
+      ;(byEffect[skill.effect] ??= new Set()).add(spec.fx)
+      count += 1
+    }
+  }
+  assert.ok(count > 80, `${count} compétences d’ennemis vérifiées`)
+  // les grandes familles ne se confondent pas
+  assert.deepEqual([...byEffect.shield], ['shieldUp'])
+  assert.deepEqual([...byEffect.heal], ['darkMend'])
+  assert.deepEqual([...byEffect.lifesteal], ['lifeDrain'])
+  assert.ok(byEffect.dot.has('venomSpit') && byEffect.dot.has('fireball') && byEffect.dot.has('rupture') && byEffect.dot.has('hex'), 'poison, feu, saignement et malédiction ont chacun la leur')
+  assert.equal(fx.fxForSkill(null), null)
+  assert.equal(fx.fxForSkill({ effect: 'damage' }).fx, 'strike')
+  assert.equal(fx.fxForSkill({ effect: 'damage', isMagic: true }).fx, 'darkBolt')
+  assert.equal(fx.fxForSkill({ effect: 'debuff', statusEffect: { kind: 'fear' } }).fx, 'dread')
+  assert.equal(fx.fxForSkill({ effect: 'debuff', statusEffect: { kind: 'sleep' } }).fx, 'sleepSpell')
+  assert.equal(fx.fxForSkill({ effect: 'damage', statusEffect: { kind: 'topple' } }).fx, 'stunHit')
+})
+
+test('les effets du moteur deviennent des états dessinés autour du combattant', async () => {
+  const auras = await game.load('/src/ui/fx/statusAuras.js')
+  const of = (...effects) => auras.auraKindsOf(effects)
+  assert.deepEqual(of(), [])
+  assert.deepEqual(auras.auraKindsOf(null), [])
+  assert.deepEqual(of({ type: 'shield', value: 30, turns: 2 }), ['shield'])
+  assert.deepEqual(of({ type: 'shield', value: 0, turns: 2 }), [], 'un bouclier épuisé ne se voit plus')
+  assert.deepEqual(of({ type: 'guard', value: 1, turns: 1 }), ['guard'])
+  for (const [kind, aura] of [['burn', 'burn'], ['poison', 'poison'], ['bleed', 'bleed'], ['curse', 'curse'], ['corruption', 'curse'], ['inconnu', 'curse']]) {
+    assert.deepEqual(of({ type: 'dot', kind, value: 4, turns: 3 }), [aura], `mal « ${kind} »`)
+  }
+  for (const [stat, aura] of [['stun', 'stun'], ['sleep', 'sleep'], ['fear', 'fear'], ['nextAttackMissChance', 'blind'], ['enemyApPenalty', 'slow'], ['enemyAttackPercent', 'atk-down'], ['attackPercent', 'atk-down'], ['enemyDefensePercent', 'def-down'], ['defensePercent', 'def-down']]) {
+    assert.deepEqual(of({ type: 'debuff', stat, value: 1, turns: 2 }), [aura], `malus « ${stat} »`)
+    assert.deepEqual(of({ type: 'debuff', stat, value: 1, turns: 0 }), [], `malus « ${stat} » terminé`)
+  }
+  for (const [stat, aura] of [['attackPercent', 'atk-up'], ['damagePercent', 'atk-up'], ['defensePercent', 'def-up'], ['critChance', 'focus'], ['critDamage', 'focus'], ['dodgeChance', 'dodge'], ['dodge', 'dodge']]) {
+    assert.deepEqual(of({ type: 'buff', stat, value: 0.3, turns: 2 }), [aura], `bonus « ${stat} »`)
+  }
+  assert.deepEqual(of({ type: 'buff', stat: 'statInconnue', value: 1, turns: 2 }), [], 'un effet sans dessin ne casse rien')
+  // chacun une seule fois, toujours dans le même ordre
+  const many = of(
+    { type: 'debuff', stat: 'enemyDefensePercent', value: 0.1, turns: 3 },
+    { type: 'dot', kind: 'bleed', value: 3, turns: 3 },
+    { type: 'dot', kind: 'bleed', value: 5, turns: 2 },
+    { type: 'debuff', stat: 'fear', value: 0.5, turns: 1 },
+    { type: 'shield', value: 12, turns: 2 },
+  )
+  assert.deepEqual(many, ['shield', 'fear', 'bleed', 'def-down'])
+  for (const kind of auras.AURA_KINDS) assert.ok(auras.AURA_LABELS[kind], `${kind} : un nom`)
+  assert.equal(new Set(auras.AURA_KINDS).size, auras.AURA_KINDS.length)
+})
+
+test('en combat, les compétences posent bien les effets que l’écran sait dessiner', async () => {
+  const { engine, data } = game
+  const auras = await game.load('/src/ui/fx/statusAuras.js')
+  const seen = new Set()
+  // chaque classe lance ses compétences sur un ennemi increvable : tout effet posé doit avoir son dessin
+  for (const cls of data.CLASS_DEFINITIONS) {
+    for (let seed = 1; seed <= 6; seed += 1) {
+      seeded(seed, () => {
+        const run = engine.createRun({ name: 'Ana', classId: cls.id, difficulty: 'normal' })
+        const me = run.players.p1
+        me.level = 8
+        const enemy = run.world.maps[me.mapId].enemies.find((entry) => entry.alive && !entry.isBoss)
+        engine.startCombat(run, 'p1', enemy)
+        for (const skill of cls.skills) {
+          const combat = engine.combatOf(run, 'p1')
+          if (!combat) break
+          combat.actor = 'player'
+          combat.playerAp = 9
+          combat.playerCooldowns = {}
+          combat.enemyHp = 99999
+          combat.enemyStats.maxHp = 99999
+          me.mana = 999
+          me.hp = Math.max(1, Math.floor(engine.derivedStats(run, 'p1').maxHp / 2))
+          if (skill.effect === 'flee') continue
+          engine.playerUseSkill(run, 'p1', skill.id)
+          const after = engine.combatOf(run, 'p1')
+          if (!after) break
+          for (const effect of [...after.playerEffects, ...after.enemyEffects]) {
+            const visible = effect.turns > 0 || ['guard', 'shield', 'dot'].includes(effect.type)
+            if (!visible) continue
+            const kinds = auras.auraKindsOf([effect])
+            assert.equal(kinds.length, 1, `${skill.id} pose ${JSON.stringify(effect)} : un état dessiné`)
+            seen.add(kinds[0])
+          }
+        }
+      })
+    }
+  }
+  for (const kind of ['guard', 'stun', 'sleep', 'fear', 'burn', 'poison', 'bleed', 'curse', 'atk-up', 'def-up', 'focus', 'dodge', 'def-down']) {
+    assert.ok(seen.has(kind), `l’état « ${kind} » a été posé par une compétence de classe (vus : ${[...seen].join(', ')})`)
+  }
+})
