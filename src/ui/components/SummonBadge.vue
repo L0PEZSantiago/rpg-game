@@ -4,7 +4,8 @@
  * Il bondit sur l'ennemi quand il attaque (`summon.strikes` augmente) et tressaille quand il encaisse
  * à la place de son maître (`summon.guards`) ; les dégâts s'affichent au-dessus de lui.
  * Posé par-dessus la scène par le parent (position absolue) : il ne change la taille de rien.
- *   summon : { name, src, frames, hp, maxHp, strikes, guards, lastHit, lastTaken }
+ * Il joue son propre tour, juste après son maître : pendant ce tour (`summon.turn`) un halo d'or bat sous ses pieds.
+ *   summon : { name, src, frames, hp, maxHp, strikes, guards, lastHit, lastTaken, turn }
  */
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { playSfx } from '../audio/sfx.js'
@@ -29,6 +30,8 @@ function play(kind, text, ms) {
   seq += 1
   popup.value = text ? { id: seq, text, kind } : null
   timer = window.setTimeout(() => {
+    // (onglet en arrière-plan : l'image d'animation attendue n'est jamais venue — elle ne doit plus rallumer le geste)
+    window.cancelAnimationFrame(frame)
     act.value = ''
     popup.value = null
   }, ms)
@@ -58,7 +61,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <span class="pet" :class="act ? `is-${act}` : ''" role="img" :aria-label="`${summon.name} : ${summon.hp} points de vie sur ${summon.maxHp}`">
+  <span class="pet" :class="[act ? `is-${act}` : '', { 'is-turn': summon.turn }]" role="img" :aria-label="`${summon.name} : ${summon.hp} points de vie sur ${summon.maxHp}`">
     <i class="pet__sprite" :style="{ backgroundImage: `url('${encodeURI(summon.src)}')`, '--frames': summon.frames }"></i>
     <span class="pet__hp"><b :style="{ width: `${Math.max(0, Math.min(100, (summon.hp / Math.max(1, summon.maxHp)) * 100))}%` }"></b></span>
     <b v-if="popup" :key="popup.id" class="pet__pop" :class="`is-${popup.kind}`" aria-hidden="true">{{ popup.text }}</b>
@@ -73,6 +76,7 @@ onBeforeUnmount(() => {
   justify-items: center;
   gap: 2px;
   pointer-events: none;
+  transition: scale 160ms steps(3);
 }
 
 .pet__sprite {
@@ -99,6 +103,35 @@ onBeforeUnmount(() => {
   height: 100%;
   background: #7bd66a;
   transition: width 200ms;
+}
+
+/* c'est son tour : un halo d'or bat sous ses pieds, il s'avance et s'éclaire (rien d'autre ne bouge) */
+.pet::before {
+  content: '';
+  position: absolute;
+  right: -8%;
+  bottom: 2px;
+  left: -8%;
+  z-index: -1;
+  height: 26%;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(255, 205, 90, 0.95), rgba(255, 170, 60, 0.35) 55%, transparent 72%);
+  opacity: 0;
+  transition: opacity 120ms;
+}
+
+.pet.is-turn {
+  z-index: 5;
+  scale: 1.18;
+}
+
+.pet.is-turn::before {
+  opacity: 1;
+  animation: pet-halo 0.9s steps(4) infinite;
+}
+
+.pet.is-turn .pet__sprite {
+  filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55)) drop-shadow(0 0 5px rgba(255, 205, 90, 0.9)) brightness(1.15);
 }
 
 /* il attaque : un pas en arrière, un bond sur l'ennemi, puis il revient à sa place */
@@ -136,6 +169,17 @@ onBeforeUnmount(() => {
 
 .pet__pop.is-guard {
   color: #ff8a70;
+}
+
+@keyframes pet-halo {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+
+  50% {
+    opacity: 1;
+  }
 }
 
 @keyframes pet-idle {

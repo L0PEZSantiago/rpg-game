@@ -50,6 +50,7 @@ export function createBot({ session: S, data, rng }) {
   function combatStep() {
     const battle = S.combat()
     if (battle.actor === 'enemy') return ['runEnemyTurn', S.call('runEnemyTurn')]
+    if (battle.actor === 'summon') return ['runSummonTurn', S.call('runSummonTurn')]
     const r = rng()
     const me = S.me()
     if (r < 0.42) {

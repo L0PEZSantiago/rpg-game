@@ -611,11 +611,15 @@ function fieldLookOf(player) {
     summon: kind ? { src: kind.sprite, frames: kind.frames } : null,
   }
 }
-/** Le compagnon d'un joueur, pour la scène de combat : son image et sa vie. */
-function summonViewOf(player) {
+/** Le compagnon d'un joueur, pour la scène de combat : son image et sa vie ; `turn` : c'est son tour. */
+function summonViewOf(player, turn = false) {
   const kind = player?.summon ? SUMMONS[player.summon.kind] : null
   const pet = player?.summon
-  return kind ? { name: pet.name, src: kind.sprite, frames: kind.frames, hp: pet.hp, maxHp: pet.maxHp, strikes: pet.strikes ?? 0, guards: pet.guards ?? 0, lastHit: pet.lastHit ?? 0, lastTaken: pet.lastTaken ?? 0 } : null
+  return kind ? { name: pet.name, src: kind.sprite, frames: kind.frames, hp: pet.hp, maxHp: pet.maxHp, strikes: pet.strikes ?? 0, guards: pet.guards ?? 0, lastHit: pet.lastHit ?? 0, lastTaken: pet.lastTaken ?? 0, turn } : null
+}
+/** Le tour d'un compagnon, pour le bandeau du tour : « Tour du tréant ». */
+function summonTurnLabel(view) {
+  return SUMMONS[run.value?.players?.[view?.summonOf]?.summon?.kind]?.turnLabel ?? 'Tour d’un compagnon'
 }
 /** Position affichée de chaque allié : elle glisse d'une case à l'autre comme celle du héros. */
 const allyVisuals = reactive({})
@@ -2415,13 +2419,15 @@ const combatTurnLabel = computed(() => {
     if (heroCombat.value.party?.[heroId.value]?.down) return 'Tu es à terre'
     // (sur le bandeau du tour : il ne déplace rien à l'écran)
     if (cinematicWaiting.value) return 'Le combat va reprendre'
-    if (heroCombat.value.actor !== 'player' || combatFeedHold.value) return 'Tour des ennemis'
+    if (heroCombat.value.actor === 'enemy' || combatFeedHold.value) return 'Tour des ennemis'
+    if (heroCombat.value.actor === 'summon') return summonTurnLabel(heroCombat.value)
     const turnOf = heroCombat.value.turnOf
     if (turnOf && turnOf !== heroId.value) return `Tour de ${run.value?.players?.[turnOf]?.name ?? 'ton allié'}`
     if (heroCombat.value.party?.[heroId.value]?.late) return 'Tu joues au prochain tour'
     return heroWaiting.value ? 'Tu as fini ton tour' : 'À toi de jouer'
   }
   if (heroCombat.value) {
+    if (heroCombat.value.actor === 'summon') return summonTurnLabel(heroCombat.value)
     return heroCombat.value.actor === 'player' ? 'Ton tour' : 'Tour ennemi'
   }
   if (combatOutro.value?.result === 'victory') {
@@ -2566,9 +2572,10 @@ function showFeedEntry(entry, lifeMs = 1600) {
 
   const banner = {
     id: entry.seq,
-    tone: entry.side === 'enemy' ? 'enemy' : entry.side === 'tick' ? 'tick' : mine ? 'self' : 'ally',
-    actor: entry.side === 'enemy' ? foeName(entry.foe) : entry.side === 'tick' ? '' : nameOf(entry.pid),
-    label: entry.label ?? '',
+    tone: entry.side === 'enemy' ? 'enemy' : entry.side === 'tick' ? 'tick' : mine || (entry.side === 'summon' && entry.pid === me) ? 'self' : 'ally',
+    // (un compagnon agit en son nom : « Tréant → Gobelin −12 »)
+    actor: entry.side === 'enemy' ? foeName(entry.foe) : entry.side === 'tick' ? '' : entry.side === 'summon' ? (entry.label ?? '') : nameOf(entry.pid),
+    label: entry.side === 'summon' ? '' : (entry.label ?? ''),
     targets,
     hitsMe: entry.side === 'enemy' && targets.some((target) => target.mine && target.kind === 'damage'),
   }
@@ -2604,7 +2611,7 @@ function enqueueFeed(entries) {
   let at = Math.max(now, combatFeedBusyUntil)
   let enemies = false
   for (const entry of entries) {
-    if (entry.side === 'player' && entry.pid === me) {
+    if ((entry.side === 'player' || entry.side === 'summon') && entry.pid === me) {
       showFeedEntry(entry)
       continue
     }
@@ -2675,7 +2682,10 @@ const combatGroupView = computed(() => {
   const party = view.party ?? {}
   const me = heroId.value
   // tant que les attaques ennemies se rejouent, l'écran est encore au tour des ennemis
-  const teamPhase = view.actor === 'player' && !combatFeedHold.value
+  const teamPhase = view.actor !== 'enemy' && !combatFeedHold.value
+  // le tour d'un compagnon (juste après celui de son maître) : aucun joueur n'a la main
+  const petOf = teamPhase && view.actor === 'summon' ? (view.summonOf ?? null) : null
+  const petTurn = teamPhase && view.actor === 'summon'
   // les joueurs jouent l'un après l'autre : un seul « joue », les suivants « attendent »
   const turnOf = view.turnOf ?? null
   const stateOf = (pid) => {
@@ -2684,7 +2694,14 @@ const combatGroupView = computed(() => {
     if (!teamPhase) return 'idle'
     if (entry.ready && entry.late) return 'late'
     if (entry.ready) return 'done'
+    if (petTurn) return 'wait'
     return !turnOf || turnOf === pid ? 'play' : 'wait'
+  }
+  /** La pastille du compagnon de `pid` dans l'ordre de jeu : il joue, il a joué, ou il attend son maître. */
+  const petCoin = (pid) => {
+    const kind = SUMMONS[run.value.players[pid]?.summon?.kind]
+    if (!kind || party[pid]?.down) return null
+    return { icon: kind.icon, state: petOf === pid ? 'play' : teamPhase && party[pid]?.ready && !party[pid]?.late ? 'done' : 'wait' }
   }
   const STATE_LABELS = { down: 'à terre', done: 'a fini', play: 'joue', wait: 'attend', late: 'arrive', idle: '' }
   const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
@@ -2706,10 +2723,10 @@ const combatGroupView = computed(() => {
       maxHp: derivedStats(run.value, pid).maxHp,
       state,
       stateLabel: STATE_LABELS[state],
-      turn: teamPhase && turnOf === pid,
+      turn: teamPhase && !petTurn && turnOf === pid,
       // ses états, dessinés autour de lui (les effets de chacun se lisent dans sa propre vue du combat)
       auras: auraKindsOf(pid === me ? view.playerEffects : combatViewOf(run.value, pid)?.playerEffects),
-      summon: summonViewOf(player),
+      summon: summonViewOf(player, petOf === pid),
       ...markView(`member:${pid}`),
     }
   })
@@ -2736,7 +2753,7 @@ const combatGroupView = computed(() => {
   // l'ordre de jeu de ce tour : les joueurs du plus rapide au plus lent, puis les ennemis
   const round = (view.order ?? []).filter((pid) => view.participants.includes(pid) && !party[pid]?.late)
   const order = [
-    ...round.map((pid) => ({ key: pid, name: nameOf(pid), me: pid === me, state: stateOf(pid), icon: `/assets/Icons/class_${run.value.players[pid]?.classId}.svg` })),
+    ...round.map((pid) => ({ key: pid, name: nameOf(pid), me: pid === me, state: stateOf(pid), icon: `/assets/Icons/class_${run.value.players[pid]?.classId}.svg`, pet: petCoin(pid) })),
     { key: 'foes', name: 'Ennemis', me: false, foes: true, state: teamPhase ? 'wait' : 'play', icon: GLYPHS.skull },
   ]
   // ceux qui jouent encore avant moi, et ceux qui joueront après
@@ -2767,12 +2784,14 @@ const combatGroupView = computed(() => {
   }
   const canRevive = (hero.value?.materials?.resurrection_stone ?? 0) > 0 || (hero.value?.classId === 'healer' && (hero.value?.mana ?? 0) >= 40)
   // le temps qui reste à celui qui a la main : toujours affiché, pressant sur la fin
-  const timer = teamPhase && view.phaseLeft != null
+  const timer = teamPhase && !petTurn && view.phaseLeft != null
     ? { seconds: view.phaseLeft, urgent: view.phaseLeft <= 15, whose: turnOf === me || !turnOf ? 'Ton temps pour jouer' : `Le temps de ${nameOf(turnOf)} pour jouer` }
     : null
   return {
     phase,
     detail,
+    // le tour d'un compagnon est bref : son annonce aussi
+    petTurn,
     timer,
     order,
     fighters,
@@ -2929,7 +2948,7 @@ const spectatorView = computed(() => {
     const labels = foeLabelsOf({ foes })
     const turnOf = fight.group ? fight.turnOf : pid
     combat = {
-      turn: fight.actor !== 'player' ? 'Tour des ennemis' : turnOf ? `${players[turnOf]?.name ?? ally.name} joue` : 'Tour des joueurs',
+      turn: fight.actor === 'enemy' ? 'Tour des ennemis' : fight.actor === 'summon' ? summonTurnLabel(fight) : turnOf ? `${players[turnOf]?.name ?? ally.name} joue` : 'Tour des joueurs',
       foes: foes.map((foe) => ({
         id: foe.enemyRefId,
         name: labels[foe.enemyRefId] ?? foe.enemyName,
@@ -4463,7 +4482,9 @@ const cavePlayer = computed(() => ({
 
 /** Le sort de terrain du héros (un par classe, lancé hors combat) : son icône, s'il est prêt — sinon pourquoi. */
 const fieldSkillView = computed(() => (run.value && hero.value ? fieldSkillState(run.value, heroId.value) : null))
-const heroSummonView = computed(() => summonViewOf(hero.value))
+const heroSummonView = computed(() => summonViewOf(hero.value, heroCombat.value?.actor === 'summon' && heroCombat.value.summonOf === heroId.value))
+/** Le camp qui a la main, pour le décor du combat : le tour d'un compagnon est encore celui des héros. */
+const combatSide = computed(() => (activeCombatView.value?.actor === 'enemy' ? 'enemy' : 'player'))
 const FIELD_SFX = { portal: 'fx-charge', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', sleep: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
 
 async function handleFieldSkill() {
@@ -4796,7 +4817,7 @@ function handleWorldEvents(events) {
         setInfo('Le mur de pierre se relève : le passage est libre.')
       }
       worthSaving = true
-    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver') {
+    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'summonTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver') {
       worthSaving = true
     }
   }
@@ -7963,7 +7984,8 @@ const combatWarning = computed(() => {
 const combatHint = computed(() => {
   const battle = heroCombat.value
   if (!battle || !run.value?.metadata?.isTutorial) return ''
-  if (battle.actor !== 'player') return 'L’ennemi agit. Attends qu’il passe la main.'
+  if (battle.actor === 'enemy') return 'L’ennemi agit. Attends qu’il passe la main.'
+  if (battle.actor !== 'player') return ''
   return battle.playerAp <= 0 ? 'Plus de PA : termine ton tour.' : 'Dépense tes PA pour attaquer, puis termine ton tour.'
 })
 
@@ -9292,7 +9314,7 @@ onBeforeUnmount(() => {
         <ReflexTrial v-if="shownTrial && run" :key="`reflex-${shownTrial.seq}`" :trial="shownTrial" :touch="touchScreen" @answer="(value, seq) => answerReflex(seq, value)" />
       </Transition>
 
-      <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="activeCombatView.actor ?? 'player'">
+      <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="combatSide">
         <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
           <article class="combat-intro-modal" :class="{ 'is-boss': heroCombat.enemyIsBoss }">
             <p class="combat-intro-kicker">{{ heroCombat.enemyIsBoss ? 'Un boss approche' : 'Un ennemi approche' }}</p>
@@ -9305,7 +9327,7 @@ onBeforeUnmount(() => {
         </div>
         <CombatScreen
           v-show="!combatIntroActive"
-          :actor="combatFeedHold ? 'enemy' : (activeCombatView.actor ?? 'player')"
+          :actor="combatFeedHold ? 'enemy' : combatSide"
           :turn-label="combatTurnLabel"
           :outro="heroCombat ? '' : (combatOutro?.result ?? '')"
           :warning="combatWarning"

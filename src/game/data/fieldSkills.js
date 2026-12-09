@@ -26,12 +26,16 @@ export const FIELD_SKILLS = Object.freeze({
   bard: Object.freeze({ id: 'field_anthem', classId: 'bard', kind: 'anthem', name: 'Hymne de marche', icon: icon('bard') }),
 })
 
-/** Les compagnons qu'on invoque : leur vie et leur attaque sont une part de celles de leur maître. */
+/**
+ * Les compagnons qu'on invoque : leur vie et leur attaque sont une part de celles de leur maître.
+ * En combat, chacun joue son propre tour, juste après celui de son maître : un coup (`attack`), pas plus.
+ * `turnLabel` : ce tour, sur le bandeau ; `icon` : sa pastille dans l'ordre de jeu.
+ */
 export const SUMMONS = Object.freeze({
   // le guerrier squelette frappe fort et tient peu
-  skeleton: Object.freeze({ id: 'skeleton', name: 'Guerrier squelette', hp: 0.45, attack: 0.7, guard: 0.25, sprite: '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Idle/Idle-Sheet.png', frames: 4 }),
+  skeleton: Object.freeze({ id: 'skeleton', name: 'Guerrier squelette', hp: 0.45, attack: 0.7, guard: 0.25, turnLabel: 'Tour du squelette', icon: icon('necromancer'), sprite: '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Idle/Idle-Sheet.png', frames: 4 }),
   // le tréant encaisse à la place de son maître, et frappe moins
-  treant: Object.freeze({ id: 'treant', name: 'Tréant', hp: 0.9, attack: 0.4, guard: 0.45, sprite: '/assets/sprites/summons/treant.png', frames: 4 }),
+  treant: Object.freeze({ id: 'treant', name: 'Tréant', hp: 0.9, attack: 0.4, guard: 0.45, turnLabel: 'Tour du tréant', icon: icon('druid'), sprite: '/assets/sprites/summons/treant.png', frames: 4 }),
 })
 
 export const FIELD_RULES = Object.freeze({

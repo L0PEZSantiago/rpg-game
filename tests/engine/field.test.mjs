@@ -64,12 +64,23 @@ function field(classes = ['warrior'], { mapIndex = 2, length = 9 } = {}) {
 }
 
 const place = (player, cell) => { player.position = { x: cell.x, y: cell.y } }
+
+/** Fait passer `ms` millisecondes par petits tics, comme celui qui héberge ; rend les événements. */
+function advance(engine, run, ms, slice = 50) {
+  const events = []
+  for (let left = ms; left > 0; left -= slice) events.push(...engine.tickWorld(run, Math.min(slice, left)))
+  return events
+}
 const moveTo = (engine, run, pid, cell) => engine.attemptMove(run, pid, cell.x - run.players[pid].position.x, cell.y - run.players[pid].position.y)
 
 /** Le combat de `pid` se termine par une victoire : l'ennemi tombe sous son prochain coup. */
 function win(engine, run, pid = 'p1') {
   for (let guard = 0; guard < 40 && engine.combatOf(run, pid); guard += 1) {
     const battle = engine.combatOf(run, pid)
+    if (battle.actor === 'summon') {
+      engine.runSummonTurn(run, battle.participants[0])
+      continue
+    }
     if (battle.actor === 'enemy') {
       battle.enemyStats = { ...battle.enemyStats, attack: 1 }
       engine.runEnemyTurn(run, battle.participants[0])
@@ -421,11 +432,11 @@ test('archer — Flèche soporifique : à quatre cases, l’ennemi dort quinze s
   assert.ok(mapId)
 })
 
-test('nécromancien et druide — un compagnon qui se bat à leurs côtés, un seul à la fois', () => {
+test('nécromancien et druide — un compagnon, un seul à la fois, qui joue son propre tour après celui de son maître', () => {
   const { engine, data } = game
   for (const [classId, kind] of [['necromancer', 'skeleton'], ['druid', 'treant']]) {
     const model = data.SUMMONS[kind]
-    const { run, me, lane, foe } = field([classId])
+    const { run, me, lane, foe, mapId } = field([classId])
     const stats = engine.derivedStats(run, 'p1')
     assert.equal(engine.useFieldSkill(run, 'p1').ok, true)
     const summon = me.summon
@@ -440,52 +451,101 @@ test('nécromancien et druide — un compagnon qui se bat à leurs côtés, un s
     assert.equal(me.summon, summon)
     assert.equal(saved(run).players.p1.summon.kind, kind, 'il est enregistré avec la partie')
 
-    // en combat : il frappe avec son maître, une fois par tour
+    // en combat, il ne frappe pas avec son maître : il a son propre tour, juste après
     place(me, lane[7])
     engine.startCombat(run, 'p1', foe)
     const battle = engine.combatOf(run, 'p1')
     battle.actor = 'player'
     battle.playerAp = 6
     battle.enemyEffects = []
-    battle.enemyStats = { ...battle.enemyStats, dodgeChance: 0, parryChance: 0, defense: 0 }
+    // (un ennemi inoffensif, sans esquive ni armure, trop rapide pour laisser un tour bonus au joueur)
+    battle.enemyStats = { ...battle.enemyStats, dodgeChance: 0, parryChance: 0, defense: 0, attack: 0, speed: 99 }
     battle.enemyHp = battle.enemyStats.maxHp = 100000
-    // (le maître rate son coup, désorienté : seul le compagnon touche)
-    const miss = () => battle.playerEffects.push({ id: 'essai', type: 'debuff', stat: 'nextAttackMissChance', value: 1, turns: 2 })
-    miss()
+    const enemyPlays = () => {
+      for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1')?.actor === 'enemy'; guard += 1) withRandom(0.99, () => engine.runEnemyTurn(run, 'p1'))
+    }
+    // (le maître rate son coup, désorienté : rien ne touche l'ennemi pendant son tour)
+    battle.playerEffects.push({ id: 'essai', type: 'debuff', stat: 'nextAttackMissChance', value: 1, turns: 2 })
     withRandom(0.5, () => assert.equal(engine.playerNormalAttack(run, 'p1').ok, true))
-    assert.equal(100000 - battle.enemyHp, summon.attack, 'le coup du compagnon, à sa force (tirage médian)')
-    assert.match(me.eventLog[0], new RegExp(`${model.name} frappe`))
-    miss()
-    const hp = battle.enemyHp
-    withRandom(0.5, () => assert.equal(engine.playerNormalAttack(run, 'p1').ok, true))
-    assert.equal(battle.enemyHp, hp, 'une seule fois par tour')
-    // … et il peut porter le coup de grâce : le combat se finit proprement
+    assert.equal(battle.enemyHp, 100000, 'le compagnon ne frappe pas pendant le tour de son maître')
+    const turn = battle.turn
     engine.endPlayerTurn(run, 'p1')
-    for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1')?.actor === 'enemy'; guard += 1) {
-      battle.enemyStats = { ...battle.enemyStats, attack: 0 }
-      withRandom(0.99, () => engine.runEnemyTurn(run, 'p1'))
-    }
-    // le maître passe son tour sans rien faire : son compagnon attaque quand même, et ses coups se comptent
-    const mark = { hp: battle.enemyHp, strikes: me.summon.strikes }
-    assert.equal(mark.strikes, 1)
-    withRandom(0.5, () => engine.endPlayerTurn(run, 'p1'))
-    assert.equal(mark.hp - battle.enemyHp, summon.attack, 'le compagnon a attaqué avant la fin du tour')
-    assert.deepEqual([me.summon.strikes, me.summon.lastHit], [2, summon.attack])
-    assert.match(me.eventLog.join(' | ').split(' | ').slice(0, 3).join(' '), new RegExp(`${model.name} frappe`))
-    for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1')?.actor === 'enemy'; guard += 1) {
-      battle.enemyStats = { ...battle.enemyStats, attack: 0 }
-      withRandom(0.99, () => engine.runEnemyTurn(run, 'p1'))
-    }
-    // une action qui n'est pas une attaque (une potion, une garde…) le fait attaquer aussi : ici, tout tour compte
+    assert.deepEqual([battle.actor, battle.summonOf, battle.enemyHp, battle.turn], ['summon', 'p1', 100000, turn], 'la main passe au compagnon, pas encore à l’ennemi')
+    // pendant ce tour, ni son maître ni l'ennemi n'agissent
+    assert.equal(engine.playerNormalAttack(run, 'p1').ok, false)
+    engine.endPlayerTurn(run, 'p1')
+    engine.runEnemyTurn(run, 'p1')
+    assert.deepEqual([battle.actor, battle.enemyHp, me.summon.strikes ?? 0], ['summon', 100000, 0])
+    withRandom(0.5, () => engine.runSummonTurn(run, 'p1'))
+    assert.equal(100000 - battle.enemyHp, summon.attack, 'son coup, à sa force (tirage médian)')
+    assert.deepEqual([me.summon.strikes, me.summon.lastHit], [1, summon.attack], 'ses coups se comptent')
+    assert.match(me.eventLog.slice(0, 3).join(' '), new RegExp(`${model.name} frappe`))
+    assert.deepEqual([battle.actor, battle.summonOf, battle.summonActed, battle.turn], ['enemy', undefined, undefined, turn + 1], 'puis c’est à l’ennemi')
+    engine.runSummonTurn(run, 'p1')
+    assert.equal(me.summon.strikes, 1, 'un seul coup par tour')
+    enemyPlays()
+    assert.equal(battle.actor, 'player')
+
+    // un tour bonus du maître (rapidité) : son compagnon attend que le tour soit vraiment fini
+    battle.enemyStats = { ...battle.enemyStats, speed: -99 }
+    withRandom(0, () => engine.endPlayerTurn(run, 'p1'))
+    assert.deepEqual([battle.actor, battle.bonusTurnUsed, me.summon.strikes], ['player', true, 1], 'le maître rejoue')
+    battle.enemyStats = { ...battle.enemyStats, speed: 99 }
+
+    // l'horloge joue le tour du compagnon en deux temps : un instant pour le voir prendre la main, son coup, un instant, puis l'ennemi
+    const timing = engine.WORLD_TIMING
+    engine.tickWorld(run, 16)
+    run.clock.maps[mapId].enemyMoveAt = Infinity
+    advance(engine, run, timing.combatIntro + 200)
+    assert.equal(battle.actor, 'player', 'en duel, le tour du joueur n’a pas de durée')
+    const hp = battle.enemyHp
+    // (le maître passe son tour sans rien faire : son compagnon joue quand même le sien)
+    engine.endPlayerTurn(run, 'p1')
+    assert.equal(battle.actor, 'summon')
+    assert.deepEqual(advance(engine, run, timing.summonTurnDelay - 100), [])
+    assert.deepEqual([battle.actor, battle.summonActed, battle.enemyHp], ['summon', undefined, hp], 'il n’a pas encore frappé')
+    const struck = advance(engine, run, 200)
+    assert.deepEqual(struck.map((event) => [event.type, event.pid, event.acted, event.over]), [['summonTurn', 'p1', true, false]])
+    const dealt = hp - battle.enemyHp
+    assert.ok(dealt >= Math.round(summon.attack * 0.9) && dealt <= Math.round(summon.attack * 1.1), `un coup à sa force (${dealt} pour ${summon.attack})`)
+    assert.deepEqual([battle.actor, battle.summonActed, me.summon.strikes], ['summon', true, 2], 'il a frappé ; la main n’est pas encore passée')
+    // une partie enregistrée à cet instant reprend le tour là où il en était : pas de second coup
+    const reloaded = saved(run)
+    delete reloaded.clock
+    advance(engine, reloaded, timing.combatIntro + timing.summonTurnTail + 200)
+    const resumed = engine.combatOf(reloaded, 'p1')
+    assert.deepEqual([resumed.actor === 'summon', resumed.enemyHp, reloaded.players.p1.summon.strikes], [false, battle.enemyHp, 2])
+    // … de même si on finit ce tour d'un trait
+    const replayed = saved(run)
+    engine.runSummonTurn(replayed, 'p1')
+    assert.deepEqual([engine.combatOf(replayed, 'p1').actor, engine.combatOf(replayed, 'p1').enemyHp, replayed.players.p1.summon.strikes], ['enemy', battle.enemyHp, 2])
+    assert.deepEqual(advance(engine, run, timing.summonTurnTail - 100), [])
+    const passed = advance(engine, run, 200)
+    assert.deepEqual(passed.map((event) => [event.type, event.pid, event.acted, event.over]), [['summonTurn', 'p1', false, false]])
+    assert.deepEqual([battle.actor, battle.summonOf, battle.summonActed], ['enemy', undefined, undefined])
+    enemyPlays()
+
+    // … et il peut porter le coup de grâce : le combat se finit proprement
     battle.enemyHp = 1
-    battle.playerAp = 6
-    miss()
-    const strike = withRandom(0.5, () => engine.playerNormalAttack(run, 'p1'))
-    assert.deepEqual([strike.ok, strike.finished], [true, true])
+    engine.endPlayerTurn(run, 'p1')
+    assert.equal(battle.actor, 'summon')
+    withRandom(0.5, () => engine.runSummonTurn(run, 'p1'))
     assert.equal(engine.combatOf(run, 'p1'), null)
     assert.equal(foe.alive, false, 'l’ennemi est bien tombé')
     assert.equal(me.fieldSpent, undefined)
     assert.ok(me.summon, 'le compagnon survit au combat')
+    me.pendingLootModal = null
+    me.levelUpModal = null
+
+    // sans compagnon, rien ne change : la main passe droit à l'ennemi
+    const alone = field(['warrior'])
+    place(alone.me, alone.lane[7])
+    engine.startCombat(alone.run, 'p1', alone.foe)
+    const plain = engine.combatOf(alone.run, 'p1')
+    plain.actor = 'player'
+    plain.enemyStats = { ...plain.enemyStats, speed: 99 }
+    engine.endPlayerTurn(alone.run, 'p1')
+    assert.deepEqual([plain.actor, plain.summonOf], ['enemy', undefined])
 
     // quand l'ennemi vise son maître, il peut s'interposer (tirage favorable) : le maître ne perd rien
     const guard = field([classId])
@@ -523,6 +583,186 @@ test('nécromancien et druide — un compagnon qui se bat à leurs côtés, un s
     assert.equal(engine.useFieldSkill(guard.run, 'p1').ok, true, 'un nouveau compagnon')
     for (const each of [run, guard.run]) assert.deepEqual(campaignProblems(engine, saved(each)), [])
   }
+})
+
+test('à plusieurs — chaque compagnon joue son tour juste après son maître, même quand celui-ci perd le sien', () => {
+  const { engine } = game
+  const { run, me, bo, cy, lane, foe, state, mapId } = field(['necromancer', 'druid', 'warrior'])
+  const timing = engine.WORLD_TIMING
+  assert.equal(engine.useFieldSkill(run, 'p1').ok, true)
+  assert.equal(engine.useFieldSkill(run, 'p2').ok, true)
+  // deux ennemis : le second se joint à la mêlée quand un allié arrive
+  const second = { ...foe, id: 'essai_second', x: lane[8].x, y: lane[8].y + 1 }
+  state.enemies.push(second)
+  place(me, lane[7])
+  engine.startCombat(run, 'p1', foe)
+  place(bo, lane[6])
+  engine.attemptMove(run, 'p2', 1, 0)
+  place(cy, lane[6])
+  engine.attemptMove(run, 'p3', 1, 0)
+  const combat = engine.combatOf(run, 'p1')
+  assert.deepEqual([...combat.participants].sort(), ['p1', 'p2', 'p3'])
+  assert.deepEqual(engine.combatFoes(combat).map((entry) => entry.enemyRefId).sort(), [foe.id, second.id].sort(), 'deux ennemis dans la mêlée')
+  const pets = { p1: me.summon, p2: bo.summon }
+  // (des ennemis inoffensifs, sans esquive ni armure, trop rapides pour laisser un tour bonus)
+  const tame = () => {
+    for (const entry of [combat, ...(combat.reinforcements ?? [])]) {
+      entry.enemyStats = { ...entry.enemyStats, dodgeChance: 0, parryChance: 0, defense: 0, attack: 0, speed: 99, maxHp: 100000 }
+      entry.enemyHp = 100000
+      entry.enemyEffects = []
+    }
+  }
+  const hpOf = (id) => engine.combatFoes(combat).find((entry) => entry.enemyRefId === id).enemyHp
+  const effectsOf = (pid) => (combat.participants[0] === pid ? combat.playerEffects : combat.allies[pid].playerEffects)
+  const enemyPhase = () => {
+    tame()
+    for (let guard = 0; guard < 6 && run.combats.includes(combat) && combat.actor === 'enemy'; guard += 1) withRandom(0.99, () => engine.runEnemyTurn(run, combat.participants[0]))
+    tame()
+  }
+  /** Joue le tour de l'équipe en suivant la main : [['p1', 'joue'], ['p1', 'compagnon'], …]. `during(pid)` : pendant le tour du compagnon de `pid`. */
+  const teamPhase = (during) => {
+    const seen = []
+    for (let guard = 0; guard < 12 && run.combats.includes(combat) && combat.actor !== 'enemy'; guard += 1) {
+      if (combat.actor === 'summon') {
+        const master = combat.summonOf
+        seen.push([master, 'compagnon'])
+        during?.(master)
+        withRandom(0.5, () => engine.runSummonTurn(run, master))
+        continue
+      }
+      const hand = combat.turnOf
+      seen.push([hand, 'joue'])
+      engine.endPlayerTurn(run, hand)
+    }
+    return seen
+  }
+  // un tour d'équipe neuf : la main va du plus rapide au plus lent
+  tame()
+  teamPhase()
+  enemyPhase()
+  assert.equal(combat.actor, 'player')
+  const order = [...combat.order]
+  assert.deepEqual([...order].sort(), ['p1', 'p2', 'p3'])
+  const expected = (skipped) => order.flatMap((pid) => [...(pid === skipped ? [] : [[pid, 'joue']]), ...(pets[pid] ? [[pid, 'compagnon']] : [])])
+
+  // 1. chacun joue, puis son compagnon : il frappe l'ennemi que vise son maître, et personne d'autre n'agit pendant ce temps
+  assert.equal(engine.selectCombatTarget(run, 'p1', second.id).ok, true)
+  assert.equal(engine.selectCombatTarget(run, 'p2', foe.id).ok, true)
+  const targets = { p1: second.id, p2: foe.id }
+  const round = teamPhase((master) => {
+    const pet = pets[master]
+    const before = { [foe.id]: hpOf(foe.id), [second.id]: hpOf(second.id), strikes: pet.strikes ?? 0 }
+    for (const pid of ['p1', 'p2', 'p3']) {
+      const refused = engine.playerNormalAttack(run, pid)
+      assert.equal(refused.ok, false)
+      assert.match(refused.reason, new RegExp(`${pet.name} joue`))
+    }
+    assert.deepEqual([hpOf(foe.id), hpOf(second.id), pet.strikes ?? 0], [before[foe.id], before[second.id], before.strikes])
+    withRandom(0.5, () => engine.runSummonTurn(run, master))
+    const other = targets[master] === foe.id ? second.id : foe.id
+    assert.equal(before[targets[master]] - hpOf(targets[master]), pet.attack, `le compagnon de ${master} frappe la cible de son maître`)
+    assert.equal(hpOf(other), before[other], 'pas l’autre ennemi')
+    assert.equal(pet.strikes, before.strikes + 1)
+    // le fil du combat le dit à part : c'est le compagnon qui agit, pas son maître
+    const line = combat.feed.findLast((entry) => entry.side === 'summon')
+    assert.deepEqual([line.kind, line.pid, line.label], ['attack', master, pet.name])
+    assert.deepEqual(line.effects.map((effect) => [effect.on, effect.id, effect.delta]), [['foe', targets[master], -pet.attack]])
+  })
+  assert.deepEqual(round, expected(null))
+  assert.equal(combat.actor, 'enemy', 'tous ont joué : aux ennemis')
+  assert.equal(combat.summonOf, undefined)
+  enemyPhase()
+
+  // 2. un maître étourdi perd son tour — pas son compagnon
+  const stunned = order.find((pid) => pets[pid])
+  effectsOf(stunned).push({ id: 'essai', type: 'debuff', stat: 'stun', value: 1, turns: 2 })
+  combat.actor = 'enemy'
+  enemyPhase()
+  const strikes = pets[stunned].strikes
+  let aimed = null
+  const dazed = teamPhase((master) => {
+    if (master !== stunned) return
+    // (son maître vise l'ennemi qui n'est pas au premier plan : le compagnon va le chercher)
+    aimed = [foe.id, second.id].find((id) => id !== combat.enemyRefId)
+    assert.equal(engine.selectCombatTarget(run, master, aimed).ok, true)
+  })
+  assert.deepEqual(dazed, expected(stunned))
+  assert.equal(pets[stunned].strikes, strikes + 1)
+  const blow = combat.feed.findLast((entry) => entry.side === 'summon' && entry.pid === stunned)
+  assert.deepEqual(blow.effects.map((effect) => [effect.on, effect.id, effect.delta]), [['foe', aimed, -pets[stunned].attack]], 'la cible de son maître, pas l’ennemi du premier plan')
+  enemyPhase()
+
+  // 3. l'horloge : le temps d'un joueur écoulé, son compagnon joue (en deux temps), puis le suivant a tout son temps
+  engine.tickWorld(run, 16)
+  run.clock.maps[mapId].enemyMoveAt = Infinity
+  advance(engine, run, timing.combatIntro + 200)
+  // (on amène la main à un maître)
+  for (let guard = 0; guard < 6 && !(combat.actor === 'player' && pets[combat.turnOf]); guard += 1) {
+    if (combat.actor === 'summon') engine.runSummonTurn(run, combat.summonOf)
+    else if (combat.actor === 'enemy') enemyPhase()
+    else engine.endPlayerTurn(run, combat.turnOf)
+  }
+  const master = combat.turnOf
+  const next = order[(order.indexOf(master) + 1) % order.length]
+  // (le chrono du joueur part au premier tic où la main est à lui)
+  const late = advance(engine, run, timing.playerTurn + 500, 250)
+  assert.deepEqual(late.map((event) => [event.type, event.pid]), [['teamPhaseOver', master]])
+  assert.deepEqual([combat.actor, combat.summonOf, combat.phaseLeft], ['summon', master, undefined], 'temps écoulé : au compagnon')
+  const mark = pets[master].strikes
+  const beats = advance(engine, run, timing.summonTurnDelay + timing.summonTurnTail + 200)
+  assert.deepEqual(beats.map((event) => [event.type, event.pid, event.acted]), [['summonTurn', master, true], ['summonTurn', master, false]])
+  assert.equal(pets[master].strikes, mark + 1)
+  if (order.indexOf(master) < order.length - 1) {
+    assert.deepEqual([combat.actor, combat.turnOf], ['player', next])
+    assert.ok(engine.teamPhaseRemaining(run, next) > timing.playerTurn - 1000, 'le suivant a tout son temps')
+  } else {
+    assert.equal(combat.actor, 'enemy')
+  }
+
+  // un allié qui arrive pendant le tour d'un compagnon joue au tour suivant ; le maître, lui, a bien déjà joué
+  const joined = field(['necromancer', 'warrior'])
+  engine.useFieldSkill(joined.run, 'p1')
+  place(joined.me, joined.lane[7])
+  engine.startCombat(joined.run, 'p1', joined.foe)
+  const duel = engine.combatOf(joined.run, 'p1')
+  duel.actor = 'player'
+  duel.enemyStats = { ...duel.enemyStats, dodgeChance: 0, parryChance: 0, attack: 0, speed: 99, maxHp: 100000 }
+  duel.enemyHp = 100000
+  engine.endPlayerTurn(joined.run, 'p1')
+  assert.equal(duel.actor, 'summon')
+  place(joined.bo, joined.lane[6])
+  engine.attemptMove(joined.run, 'p2', 1, 0)
+  assert.equal(engine.combatOf(joined.run, 'p2'), duel, 'Bo a rejoint le combat pendant le tour du squelette')
+  assert.deepEqual([duel.actor, duel.summonOf, duel.party.p2.ready, duel.party.p2.late], ['summon', 'p1', true, true])
+  withRandom(0.5, () => engine.runSummonTurn(joined.run, 'p1'))
+  assert.equal(joined.me.summon.strikes, 1)
+  assert.deepEqual([duel.actor, duel.turnOf, duel.party.p1.ready], ['enemy', undefined, true], 'ni Bo ni le maître ne rejouent ce tour-ci : aux ennemis')
+  withRandom(0.99, () => engine.runEnemyTurn(joined.run, duel.participants[0]))
+  assert.deepEqual([duel.actor, [...duel.order].sort()], ['player', ['p1', 'p2']], 'au tour suivant, les deux jouent')
+
+  // 4. un compagnon tombé ne joue plus ; celui qui reste peut porter le dernier coup, et le combat se ferme pour tous
+  for (let guard = 0; guard < 8 && combat.actor !== 'enemy'; guard += 1) {
+    if (combat.actor === 'summon') engine.runSummonTurn(run, combat.summonOf)
+    else engine.endPlayerTurn(run, combat.turnOf)
+  }
+  enemyPhase()
+  me.summon = null
+  delete pets.p1
+  assert.deepEqual(teamPhase(), expected(null))
+  enemyPhase()
+  // (plus qu'un ennemi, à un point de vie, visé par le maître qui reste)
+  delete combat.reinforcements
+  combat.enemyHp = 1
+  for (const pid of combat.participants) combat.party[pid].target = combat.enemyRefId
+  const last = teamPhase()
+  assert.deepEqual(last.at(-1), ['p2', 'compagnon'], 'le tréant porte le dernier coup')
+  for (const pid of ['p1', 'p2', 'p3']) assert.equal(engine.combatOf(run, pid), null)
+  assert.ok(bo.summon, 'il survit au combat')
+  for (const id of run.playerOrder) {
+    run.players[id].pendingLootModal = null
+    run.players[id].levelUpModal = null
+  }
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
 })
 
 test('guérisseur — Résurrection : relève un allié tombé ; personne à relever, une seconde vie pour le prochain combat', () => {

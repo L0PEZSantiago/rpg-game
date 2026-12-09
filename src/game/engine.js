@@ -811,6 +811,9 @@ function groupTurnBlock(run, pid) {
   if (combat.cinematic && !combat.cinematic.done) {
     return { ok: false, reason: 'La scène n’est pas finie pour tout le monde : le combat reprend dans un instant.' }
   }
+  if (combat.actor === 'summon') {
+    return { ok: false, reason: `${run.players[combat.summonOf]?.summon?.name ?? 'Un compagnon'} joue.` }
+  }
   if (combat.actor === 'player') {
     if (entry?.ready) {
       return { ok: false, reason: entry.late ? 'Tu joues au prochain tour.' : 'Tu as fini ton tour : attends tes alliés.' }
@@ -885,6 +888,8 @@ function passHand(run, combat) {
     if (combat.playerAp > 0) return
     // étourdi, endormi, tétanisé : sans point d'action il ne peut rien faire, son tour passe tout seul
     skipHelplessTurn(run, combat, next)
+    // … mais son compagnon, lui, joue le sien
+    if (openSummonTurn(run, next, combat)) return
   }
 }
 
@@ -1000,7 +1005,7 @@ function joinCombat(run, pid, combat) {
   combat.allies ??= {}
   combat.allies[pid] = { playerAp: 0, playerEffects: preparedBuffs, playerCooldowns: {}, bonusTurnUsed: false }
   // arrivé pendant le tour de l'équipe, il jouera au suivant : `late` le dit à l'écran (il n'a pas « fini »)
-  party[pid] = { ready: combat.actor === 'player', down: false, threat: 0, target: combat.enemyRefId, joined: Object.keys(party).length }
+  party[pid] = { ready: combat.actor !== 'enemy', down: false, threat: 0, target: combat.enemyRefId, joined: Object.keys(party).length }
   if (party[pid].ready) party[pid].late = true
   // le combat devient un combat de groupe en plein tour : celui qui jouait garde la main
   currentTurn(run, combat)
@@ -1157,6 +1162,8 @@ function groupEndTurn(run, pid, combat) {
   party[pid].ready = true
   // son tour est fini : les points d'action qu'il n'a pas dépensés ne se gardent pas
   combat.playerAp = 0
+  // son compagnon joue son propre tour avant que la main passe au suivant
+  if (openSummonTurn(run, pid, combat)) return
   passHand(run, combat)
 }
 
@@ -7799,6 +7806,10 @@ function endTurn(run, pid) {
     if (closePlayerTurn(run, pid, battle)) {
       return
     }
+    // son compagnon joue son propre tour avant l'ennemi
+    if (openSummonTurn(run, pid, battle)) {
+      return
+    }
     battle.actor = 'enemy'
   } else {
     battle.enemyEffects = reduceEffects(battle.enemyEffects)
@@ -9341,15 +9352,6 @@ export function endPlayerTurn(run, pid) {
   if (groupTurnBlock(run, pid)) {
     return
   }
-  // son compagnon n'a pas encore attaqué ce tour-ci (son maître n'a rien fait) : il le fait avant que le tour passe
-  if (me.summon) {
-    const finished = observeCombatAction(run, pid, 'player', 'attack', me.summon.name, () => {
-      if (!summonStrikes(run, pid, combatOf(run, pid)) || !enemyDown(run, pid)) return false
-      finishCombatVictory(run, pid)
-      return true
-    })
-    if (finished) return
-  }
   const stats = derivedStats(run, pid)
   if (stats.lifeRegenFlat > 0) {
     observeCombatAction(run, pid, 'tick', 'tick', 'Régénération', () => {
@@ -10139,6 +10141,9 @@ export const WORLD_TIMING = Object.freeze({
   combatIntro: 2800,
   /** Délai entre le moment où la main passe à l'ennemi et son action. */
   enemyTurnDelay: 650,
+  /** Le tour d'un compagnon : le temps de le voir prendre la main avant son coup, puis celui de le voir porter avant que la main passe. */
+  summonTurnDelay: 650,
+  summonTurnTail: 600,
   /** À plusieurs, temps laissé à chaque joueur pour jouer son tour : ensuite, il le passe d'office. */
   playerTurn: 45000,
   /** Un marchand ambulant repart ce temps après la dernière arrivée d'un joueur sur sa carte. */
@@ -10361,6 +10366,27 @@ function tickCombat(run, combat, events) {
   }
   // (la cinématique d'un boss a eu son temps : les écrans le savent, invités compris)
   if (combat.cinematic && !combat.cinematic.done) combat.cinematic.done = true
+  if (combat.actor === 'summon') {
+    // le tour d'un compagnon : un instant pour le voir prendre la main, son coup, puis un instant avant que la main passe
+    timer.enemyActsAt = null
+    timer.phaseEndsAt = null
+    timer.turnOf = null
+    if (combat.phaseLeft !== undefined) delete combat.phaseLeft
+    const acted = Boolean(combat.summonActed)
+    if (timer.summonStep !== acted) {
+      timer.summonStep = acted
+      timer.summonAt = now + (acted ? WORLD_TIMING.summonTurnTail : WORLD_TIMING.summonTurnDelay)
+    }
+    if (now < timer.summonAt) {
+      return
+    }
+    const pid = combat.summonOf
+    if (acted) closeSummonTurn(run, combat)
+    else summonActs(run, combat)
+    events.push({ type: 'summonTurn', mapId: combat.mapId, pid, combatId: combat.id, acted: !acted, over: !run.combats.includes(combat) })
+    return
+  }
+  timer.summonStep = null
   if (combat.actor !== 'enemy') {
     timer.enemyActsAt = null
     if (isGroupCombat(combat) && combat.participants.length < 2) {
@@ -10435,6 +10461,7 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'enemyMoved', mapId, enemyId, from, to, duration }   un ennemi s'est déplacé (à animer)
  *   { type: 'combatStarted', mapId, pid, combatId, enemyId }     un ennemi arrivé près d'un joueur l'engage
  *   { type: 'enemyTurn', mapId, pid, combatId, over }            l'ennemi a joué son tour ; `over` si le combat est fini
+ *   { type: 'summonTurn', mapId, pid, combatId, acted, over }    le compagnon de `pid` a porté son coup (`acted`) ou fini son tour
  *   { type: 'merchantLeft', mapId, npcId, npcName }              un marchand ambulant est reparti
  *   { type: 'trapHit', mapId, pid, trap: { type, label, hpLost, x, y } }   un jet de flammes a brûlé un joueur
  *   { type: 'gateOpened', mapId, trapId, x, y }                  le mur d'une herse s'est relevé
@@ -10875,7 +10902,7 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
  *   player.fieldBuffs    { shield?: valeur, anthem?: { speed, mana }, ward?: true } — pour le prochain
  *                        combat ; une clé par effet : rien ne se cumule
  *   player.stealth       { steps } — furtif encore tant de pas (assassin)
- *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois
+ *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois ; en combat il joue son propre tour
  *   enemy.lulled         endormi par une flèche : il ne remarque personne et se réveille à son heure
  *   mapState.campPortal  { x, y, mage: pid, away: [pid…] } — le portail d'un mage (se referme au dernier retour)
  */
@@ -11065,7 +11092,6 @@ function afterCombat(run, pid) {
   if (!me) return
   delete me.fieldSpent
   if (me.fieldBuffs?.ward) delete me.fieldBuffs.ward
-  if (me.summon) delete me.summon.struck
 }
 
 /** La seconde vie du guérisseur : tombé en combat, il se relève sur place. Vrai si elle a joué. */
@@ -11119,40 +11145,85 @@ function magePortalLanding(run, pid, mapState) {
 
 const SUMMON_GUARDS_FROM = new Set(['damage', 'control', 'execute', 'lifesteal'])
 
-/**
- * L'invocation de `pid` dans son combat. Elle attaque à chaque tour de son maître : avec sa première
- * action du tour, quelle qu'elle soit — ou, s'il passe son tour sans rien faire, juste avant (voir
- * endPlayerTurn). Quand l'ennemi vise son maître, elle peut s'interposer et encaisser à sa place (jamais
- * une attaque annoncée). `skill` : la compétence jouée, null pour une attaque normale.
+/*
+ * Le compagnon d'un joueur (squelette, tréant) dans un combat. Il joue SON tour, à part : juste après
+ * celui de son maître — que celui-ci ait agi, passé, ou perdu son tour (étourdi, temps écoulé) — et
+ * avant que la main passe au joueur suivant ou aux ennemis. Pendant ce tour, `combat.actor` vaut
+ * 'summon' et `combat.summonOf` nomme le maître ; personne d'autre n'agit. Il y porte un coup à
+ * l'ennemi que vise son maître (`combat.summonActed` : c'est fait), puis la main passe. L'horloge
+ * joue ce tour en deux temps (voir tickCombat) ; `runSummonTurn` le joue d'un trait.
+ * Quand l'ennemi vise son maître, le compagnon peut s'interposer et encaisser à sa place (jamais une
+ * attaque annoncée) : voir withSummon / summonGuards.
  * `summon.strikes` / `summon.guards` comptent ses coups et ses parades (l'écran les anime), `lastHit` / `lastTaken` leurs dégâts.
  */
+
+/** Le compagnon de `pid` est-il en état de jouer dans ce combat ? */
+function summonCanPlay(run, pid, combat) {
+  const me = run.players[pid]
+  return Boolean(me?.summon && !me.dead && combat.participants.includes(pid) && !combat.party?.[pid]?.down)
+}
+
+/** Le tour de `pid` vient de finir : son compagnon prend la main (vrai) — ou il n'en a pas (faux). */
+function openSummonTurn(run, pid, combat) {
+  if (!run.combats.includes(combat) || !summonCanPlay(run, pid, combat)) return false
+  combat.actor = 'summon'
+  combat.summonOf = pid
+  delete combat.summonActed
+  return true
+}
+
+/** Le compagnon dont c'est le tour agit : un coup sur l'ennemi que vise son maître. */
+function summonActs(run, combat) {
+  const pid = combat.summonOf
+  combat.summonActed = true
+  if (!summonCanPlay(run, pid, combat)) return
+  if (isGroupCombat(combat)) focusCombat(run, pid)
+  observeCombatAction(run, pid, 'summon', 'attack', run.players[pid].summon.name, () => {
+    if (summonStrikes(run, pid, combat) && enemyDown(run, pid)) finishCombatVictory(run, pid)
+  })
+}
+
+/** Fin du tour du compagnon : la main passe au joueur suivant ou aux ennemis. */
+function closeSummonTurn(run, combat) {
+  if (!run.combats.includes(combat) || combat.actor !== 'summon') return
+  const pid = combat.summonOf
+  delete combat.summonOf
+  delete combat.summonActed
+  if (isGroupCombat(combat)) {
+    // (un duel qu'un allié a rejoint pendant ce tour : le maître, lui, a bien déjà joué)
+    const entry = combat.participants.includes(pid) ? partyOf(combat)[pid] : null
+    if (entry) entry.ready = true
+    combat.actor = 'player'
+    passHand(run, combat)
+    return
+  }
+  combat.actor = 'enemy'
+  combat.turn += 1
+  startTurn(run, combat.participants[0])
+}
+
+/**
+ * Le tour du compagnon en cours dans le combat de `pid`, d'un trait : il agit, puis la main passe.
+ * (Sans effet si ce n'est pas le tour d'un compagnon.)
+ */
+export function runSummonTurn(run, pid) {
+  const combat = combatOf(run, pid)
+  if (!combat || combat.actor !== 'summon') return
+  if (!combat.summonActed) summonActs(run, combat)
+  closeSummonTurn(run, combat)
+}
+
+/** L'ennemi vise `pid` : son compagnon peut s'interposer. `skill` : la compétence jouée, null pour une attaque normale. */
 function withSummon(run, pid, side, skill, action) {
-  if (!playerOf(run, pid)?.summon) {
+  if (side !== 'enemy' || !playerOf(run, pid)?.summon) {
     return action()
   }
-  if (side === 'enemy') {
-    return (!skill || SUMMON_GUARDS_FROM.has(skill.effect) ? summonGuards(run, pid, skill) : null) ?? action()
-  }
-  const result = action()
-  if (!result?.ok || result.finished) {
-    return result
-  }
-  const battle = combatOf(run, pid)
-  if (!battle || !summonStrikes(run, pid, battle)) {
-    return result
-  }
-  if (enemyDown(run, pid)) {
-    finishCombatVictory(run, pid)
-    return { ...result, finished: true }
-  }
-  return result
+  return (!skill || SUMMON_GUARDS_FROM.has(skill.effect) ? summonGuards(run, pid, skill) : null) ?? action()
 }
 
 function summonStrikes(run, pid, battle) {
   const summon = playerOf(run, pid).summon
-  const mark = `${battle.id}:${battle.turn}`
-  if (!summon || summon.struck === mark || battle.enemyHp <= 0) return false
-  summon.struck = mark
+  if (!summon || battle.enemyHp <= 0) return false
   const mitigation = 100 / (100 + (battle.enemyStats.defense ?? 0) * 5)
   const raw = Math.max(1, Math.round(summon.attack * mitigation * (0.9 + Math.random() * 0.2)))
   const hit = takeDamage(battle.enemyHp, battle.enemyEffects, raw, battle.enemyStats, { ignoreAvoidance: true })

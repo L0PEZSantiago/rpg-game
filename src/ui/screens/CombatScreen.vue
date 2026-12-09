@@ -55,8 +55,10 @@ const props = defineProps({
    * Combat à plusieurs (null en duel). La scène montre alors tous les combattants :
    *   phase     : 'mine' | 'allies' | 'enemies' | 'down'      detail : une phrase sur ce qu'on attend
    *   timer     : { seconds, urgent, whose } | null            le temps qui reste au joueur qui a la main
-   *   order     : [{ key, name, icon, me, foes?, state }]      l'ordre de jeu du tour, les ennemis en dernier
-   *   fighters  : [{ pid, me, name, sprite, filter, hp, maxHp, turn,
+   *   order     : [{ key, name, icon, me, foes?, state, pet }]  l'ordre de jeu du tour, les ennemis en dernier ;
+   *                 pet : { icon, state: 'play' | 'wait' | 'done' } | null — son compagnon, qui joue juste après lui
+   *   petTurn   : c'est le tour d'un compagnon (aucun joueur n'a la main)
+   *   fighters  : [{ pid, me, name, sprite, filter, hp, maxHp, turn, summon (voir SummonBadge),
    *                 state: 'play' | 'wait' | 'done' | 'late' | 'down' | 'idle', stateLabel,
    *                 flash: '' | 'hit' | 'heal', acting, popups: [{ id, label, kind }],
    *                 auras: états dessinés autour de lui (voir StatusAuras) }]              le héros d'abord
@@ -97,9 +99,10 @@ watch(
     heraldSeq += 1
     herald.value = { id: heraldSeq, text: props.turnLabel, tone: props.group.phase }
     clearTimeout(heraldTimer)
+    // (le tour d'un compagnon est bref : son annonce s'efface avant son coup, que le fil du combat raconte)
     heraldTimer = setTimeout(() => {
       herald.value = null
-    }, 1500)
+    }, props.group.petTurn ? 700 : 1500)
   },
 )
 onBeforeUnmount(() => clearTimeout(heraldTimer))
@@ -350,6 +353,8 @@ watch(itemCount, (count) => {
           >
             <i v-if="index > 0" class="cb__order-sep" aria-hidden="true"></i>
             <span class="cb__order-coin"><img :src="trimmedIcon(entry.icon)" alt="" /></span>
+            <!-- son compagnon joue juste après lui : une pastille accrochée à son médaillon -->
+            <span v-if="entry.pet" class="cb__order-pet" :class="`is-${entry.pet.state}`"><img :src="entry.pet.icon" alt="" /></span>
             <span class="cb__order-name">{{ entry.name }}</span>
           </li>
         </ol>
@@ -826,6 +831,53 @@ watch(itemCount, (count) => {
 
 .cb__order-item.is-down .cb__order-name {
   text-decoration: line-through;
+}
+
+/*
+ * Le compagnon d'un joueur joue son propre tour juste après lui : une pastille accrochée au coin de son
+ * médaillon (elle ne prend aucune place dans le ruban). Elle s'allume et bat pendant ce tour.
+ */
+.cb__order-pet {
+  grid-area: coin;
+  /* (en haut à droite : la coche de « a joué » est en bas) */
+  align-self: start;
+  justify-self: end;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin: 0 -7px 0 0;
+  border: 1px solid #1a0d07;
+  border-radius: 50%;
+  background: #3a2716;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.6);
+}
+
+.cb__order-pet img {
+  width: 82%;
+  height: 82%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.cb__order-pet.is-play {
+  border-color: var(--gold-hi);
+  background: #6b4310;
+  box-shadow: 0 0 0 1px #1a0d07, 0 0 8px 2px rgba(255, 200, 80, 0.9);
+  animation: cb-coin 1.2s steps(4) infinite;
+}
+
+.cb__order-pet.is-done img {
+  filter: grayscale(1) brightness(0.6);
+}
+
+@media (max-width: 760px), (max-height: 520px) {
+  .cb__order-pet {
+    width: 18px;
+    height: 18px;
+    margin: -2px -8px 0 0;
+  }
 }
 
 /* une flèche dessinée entre deux médaillons */
@@ -1310,6 +1362,10 @@ watch(itemCount, (count) => {
   font: 700 1.9rem/1.15 var(--font-heading);
   text-shadow: var(--shadow-text);
   white-space: nowrap;
+  /* (un nom très long ne sort pas de la scène) */
+  max-width: 96%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transform: translate(-50%, -50%);
   filter: drop-shadow(0 8px 0 rgba(0, 0, 0, 0.45));
   pointer-events: none;
@@ -3737,5 +3793,13 @@ watch(itemCount, (count) => {
   bottom: 0;
   left: -34%;
   width: 48%;
+}
+
+/* sur téléphone la scène est étroite : il se tient aux pieds de son maître, sans sortir du cadre */
+@media (max-width: 760px) {
+  .ps__sprite-box .ps__pet {
+    left: -4%;
+    width: 40%;
+  }
 }
 </style>
