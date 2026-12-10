@@ -43,3 +43,88 @@ export const ROOMS = [
   // l'abside : une salle dégagée, deux angles arrondis
   { id: 'apse', arena: true, tiles: ['#....#', '......', '......', '......'] },
 ]
+
+/*
+ * Les zones : des salles bâties autour d'un obstacle, pour les étages assemblés.
+ *
+ * Même format qu'une salle (6 × 4), mais une zone est ORIENTÉE : elle est dessinée pour le quart en
+ * haut à gauche de la carte, ses deux portes utiles à droite (lignes 1 et 2) et en bas (colonnes 2
+ * et 3) ; le moteur la retourne pour les autres quarts. Son fond — le coin opposé aux portes — peut
+ * donc être fermé : c'est là que se cachent coffres et filons.
+ *
+ * Règles d'une zone (vérifiées par tests/engine/obstacles.test.mjs) :
+ *   - ses quatre cases de porte sont du sol, et tout son sol ordinaire ('.') les rejoint sans
+ *     franchir un seul obstacle : une zone ne coupe jamais le chemin de la sortie ;
+ *   - tout le reste se rejoint une fois ses obstacles ouverts.
+ *
+ *   #  mur     .  sol     ~  eau (ou lave)
+ *   ,  sol réservé : un recoin fermé, la rigole d'un rocher — rien n'y est posé au hasard
+ *   R  éboulis (pioche, ou bombe)      B  ronces (hache, ou feu)     W  toile géante (hache, ou feu)
+ *   G  grille rouillée (pioche, ou son levier L)                     C  mur fissuré (une bombe)
+ *   P  pont à bâtir (du bois)          Q  pont à bâtir à plusieurs   D  pont-levis (son levier L)
+ *   F  pont de cordes : il se rompt derrière celui qui le passe
+ *   N  galerie obscure                 T  brasero, où prendre du feu
+ *   K  porte runique (la clé se gagne sur l'étage)
+ *   O  rocher lourd, à pousser le long de sa rigole jusqu'à la dalle _ : elle lève la herse H
+ *   L  levier (du pont-levis ou de la grille de la zone)
+ *   c  coffre      $  bourse      v  filon riche      g  la ressource rare de la région
+ *   m  terre retournée (un coffre enfoui)     b  tonneau de poudre     ^  pieux
+ *   M  monstre endormi                 t  arbre
+ *
+ *   from   : le rang de la première carte du parcours où la zone peut sortir (les combinaisons se
+ *            compliquent carte après carte)
+ *   coop   : seulement quand la campagne compte plusieurs joueurs
+ *   danger : pas dans la salle où l'on arrive
+ */
+export const ZONES = [
+  // l'éboulis : une réserve murée par un éboulement
+  { id: 'cavein', from: 0, tiles: ['c,#...', ',,R...', '###...', '......'] },
+  // le jardin : un arbre, de la terre retournée — rien de fermé
+  { id: 'garden', from: 0, tiles: ['t.....', '.m....', '......', '......'] },
+  // les ronces : un filon au fond d'un boyau envahi
+  { id: 'thicket', from: 0, tiles: [',#....', 'g#....', ',B....', '##....'] },
+  // la bourse tombée au milieu des pieux
+  { id: 'spikes', from: 0, danger: true, tiles: ['$^....', '^.....', '......', '......'] },
+  // la poudrière : un mur fissuré, et le tonneau trop loin de lui
+  { id: 'powder', from: 1, tiles: ['c,C..b', 'v,#...', '###...', '......'] },
+  // la rivière : la rive d'en face, un pont à bâtir
+  { id: 'river', from: 1, tiles: ['c,~...', ',,P...', ',m~...', '~~....'] },
+  // l'îlot : un coffre au milieu de l'eau
+  { id: 'isle', from: 1, tiles: ['~~~...', '~cP...', '~~~...', '......'] },
+  // la galerie de mine : un filon riche derrière l'éboulis, au bout d'un coude
+  { id: 'mine', from: 1, tiles: [',,,R..', 'v##...', 'g#....', '##....'] },
+  // le pont à bâtir à plusieurs
+  { id: 'teambridge', from: 1, coop: true, tiles: ['c,~...', 'c,Q...', ',,~...', '~~....'] },
+  // la geôle : une grille, et son levier de l'autre côté des barreaux
+  { id: 'cell', from: 2, tiles: ['L,#...', 'c,G...', '###...', '......'] },
+  // le pont de cordes : l'îlot où il mène, et l'éboulis par où l'on en ressort
+  { id: 'ropes', from: 2, tiles: ['c,F...', ',,~...', '#R....', '......'] },
+  // le rocher lourd : le pousser jusqu'à la dalle lève la herse
+  { id: 'boulder', from: 2, tiles: ['c,H...', '###...', '_,O...', '##....'] },
+  // les deux haies : une réserve derrière deux rangs de ronces
+  { id: 'hedge', from: 2, tiles: ['c,B,B.', 'm,###.', '###...', '......'] },
+  // le donjon : un pont-levis dont le levier est dedans, une fissure derrière
+  { id: 'keep', from: 3, tiles: ['L,~...', 'c,D...', ',,~...', '#C....'] },
+  // la porte runique
+  { id: 'runes', from: 3, tiles: ['c,#...', 'c,K...', '###...', '......'] },
+  // la meute endormie sur son trésor
+  { id: 'pack', from: 3, danger: true, tiles: ['cM....', 'MM....', '......', '......'] },
+  // la crypte : une galerie obscure, un brasero à l'autre bout de la salle
+  { id: 'crypt', from: 4, tiles: ['c,N..T', 'g,N...', '###...', '......'] },
+  // l'écluse : dégager l'éboulis pour atteindre le levier du pont-levis
+  { id: 'sluice', from: 5, tiles: ['L,R...', '###...', 'c,D...', '##....'] },
+  // la chambre forte : deux coffres et un filon derrière un mur fissuré
+  { id: 'vault', from: 6, tiles: ['c,,C..', 'c,v#..', '####..', '......'] },
+  // le nid : des cocons derrière la toile
+  { id: 'nest', from: 13, tiles: [',,W...', 'c,W...', '###...', '......'] },
+  // la toile et l'ombre : une galerie obscure derrière une toile
+  { id: 'darkweb', from: 14, tiles: ['c,N,W.', 'g,###.', '###.T.', '......'] },
+]
+
+/** Les cases de porte d'une zone, dans son dessin (quart en haut à gauche) : à droite, puis en bas. */
+export const ZONE_DOORS = Object.freeze([
+  Object.freeze({ x: ROOM_WIDTH - 1, y: 1 }),
+  Object.freeze({ x: ROOM_WIDTH - 1, y: 2 }),
+  Object.freeze({ x: 2, y: ROOM_HEIGHT - 1 }),
+  Object.freeze({ x: 3, y: ROOM_HEIGHT - 1 }),
+])

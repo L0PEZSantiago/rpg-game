@@ -11,7 +11,7 @@
  * étage « neuf » est simplement recréé jusqu'à ce que le hasard donne ce qu'on demande.
  * À plusieurs, seul l'hôte s'en sert : c'est lui qui tient la campagne.
  */
-import { MAP_ORDER, MAPS } from './data'
+import { BUILDINGS, MAP_ORDER, MAPS } from './data'
 
 const ADMIN_ID = 'admin'
 const ADMIN_SALT = 'voile-brise|outils-de-test|'
@@ -169,6 +169,14 @@ export function testTools(engine) {
         { id: 'hell:rain', label: 'Cerbère : pluie de météores', hint: 'Cerbère dans sa deuxième phase, en pleine forme : il annonce sa pluie de météores dès son premier tour.' },
         { id: 'hell:rain3', label: 'Cerbère : pluie finale', hint: 'Cerbère dans sa dernière phase, en pleine forme : sa pluie la plus dure, annoncée dès son premier tour.' },
         { id: 'next', label: 'Carte suivante', hint: 'Passe à la carte suivante du parcours.' },
+      ],
+    },
+    {
+      title: 'Campement',
+      tools: [
+        { id: 'camp:artisans', label: 'Artisans au campement', hint: 'Le forgeron, l’herboriste et l’artificier rejoignent le campement.' },
+        { id: 'camp:up', label: 'Bâtiments +1 niveau', hint: 'Le coffre se bâtit, et chaque bâtiment ouvert monte d’un niveau.' },
+        { id: 'camp:mats', label: 'Matériaux de chantier', hint: 'Trente de chaque matériau que demandent les chantiers, et trois éclats de boss.' },
       ],
     },
     {
@@ -337,6 +345,34 @@ export function runTestTool(ctx, id) {
     return ok(step === 2
       ? 'Salle des Enfers : Cerbère est dans sa dernière phase, à bout de souffle. Un coup et il tombe.'
       : `Salle des Enfers : Cerbère est à bout de souffle. Ton premier coup ouvre sa phase ${step + 2}.`)
+  }
+
+  if (family === 'camp') {
+    const camp = run.world.camp
+    if (!camp) return fail('Cette campagne n’a pas encore de campement : recharge-la.')
+    if (name === 'artisans') {
+      const waiting = Object.values(BUILDINGS).filter((def) => def.artisan && engine.buildingLevelOf(run, def.id) < 1)
+      for (const def of waiting) engine.unlockBuilding(run, def.id)
+      return ok(waiting.length ? `Ouverts : ${waiting.map((def) => def.name).join(', ')}.` : 'Tous les artisans sont déjà au campement.')
+    }
+    if (name === 'up') {
+      const raised = []
+      for (const def of Object.values(BUILDINGS)) {
+        const building = camp.buildings[def.id]
+        // (un bâtiment à artisan attend son artisan : il ne se bâtit pas)
+        if (!building || building.level >= def.maxLevel || (building.level < 1 && !def.build)) continue
+        building.level += 1
+        building.paid = {}
+        raised.push(`${def.name} ${building.level}`)
+      }
+      return ok(raised.length ? `Niveaux : ${raised.join(', ')}.` : 'Aucun bâtiment ouvert ne peut monter plus haut.')
+    }
+    if (name === 'mats') {
+      const wanted = new Set(Object.values(BUILDINGS).flatMap((def) => Object.values(def.levels).flatMap((level) => Object.keys(level.cost ?? {}))))
+      for (const material of wanted) me.materials[material] = (me.materials[material] ?? 0) + (material === 'boss_shard' ? 3 : 30)
+      return ok('Trente de chaque matériau de chantier, et trois éclats de boss.')
+    }
+    return fail('Outil inconnu.')
   }
 
   if (id === 'next') {

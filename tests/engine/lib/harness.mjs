@@ -13,12 +13,20 @@ import { createBot } from './bot.mjs'
  * Charge le jeu une fois pour tout le fichier de test. `game.engine` et `game.data` sont prêts dans les tests.
  * La variable d'environnement ENGINE_PATH fait tester une autre copie du moteur
  * (par exemple /src/game/engine.essai.js), sans toucher au fichier que sert le jeu.
+ *
+ * Le campement des campagnes d'essai est déjà bâti (forge, apothicaire, atelier, coffre au niveau 1) :
+ * les tests mesurent leurs règles sans avoir à ramener d'abord les artisans, et les étages naissent
+ * sans cage d'artisan. Pour le campement nu du vrai jeu : `createRun({ …, camp: 'bare' })`, ou
+ * `useGame({ camp: 'bare' })` pour tout un fichier (voir camp.test.mjs).
  */
-export function useGame() {
+export function useGame({ camp = 'built' } = {}) {
   const game = {}
   before(async () => {
     const enginePath = process.env.ENGINE_PATH
-    Object.assign(game, await loadGame(enginePath ? { enginePath } : undefined))
+    const loaded = await loadGame(enginePath ? { enginePath } : undefined)
+    Object.assign(game, loaded, {
+      engine: { ...loaded.engine, createRun: (options) => loaded.engine.createRun({ camp, ...options }) },
+    })
   })
   after(async () => {
     await game.close?.()
@@ -36,13 +44,101 @@ export function seeded(seed, body) {
   }
 }
 
+/** Ce qui cloche dans les obstacles de la carte `mapId` (liste vide si tout va bien). */
+function obstacleProblems(engine, run, mapId, state) {
+  const problems = []
+  const tileAt = (cell) => state.tiles?.[cell.y]?.[cell.x]
+  const works = (state.resources ?? []).filter((entry) => ['rubble', 'brambles', 'web', 'grate', 'ford', 'mound'].includes(entry.type))
+  for (const work of works) {
+    const standing = work.charges > 0
+    if (standing === Boolean(work.cleared)) problems.push(`${work.type} en ${work.x},${work.y} : ${work.charges} charge(s), dégagé = ${Boolean(work.cleared)}`)
+    if (work.type === 'mound') continue
+    const wanted = work.type === 'ford' ? (standing ? '~' : '.') : (standing ? '%' : '.')
+    // (une case rouverte peut avoir été refermée par la herse d'un piège : c'est toujours du sol)
+    if (tileAt(work) !== wanted && !(wanted === '.' && tileAt(work) === '=')) problems.push(`${work.type} en ${work.x},${work.y} : la case vaut « ${tileAt(work)} », attendu « ${wanted} »`)
+  }
+  const closedTile = { bridge: '~', drawbridge: '~', rope: '~', dark: '%', rune_door: '%', slab: '%', rock: '%' }
+  for (const obstacle of state.obstacles ?? []) {
+    if (!(obstacle.kind in closedTile)) continue
+    const open = obstacle.kind === 'rock' ? false : Boolean(obstacle.open)
+    const wanted = open ? '.' : closedTile[obstacle.kind]
+    if (tileAt(obstacle) !== wanted && !(wanted === '.' && tileAt(obstacle) === '=')) problems.push(`${obstacle.kind} en ${obstacle.x},${obstacle.y} : la case vaut « ${tileAt(obstacle)} », attendu « ${wanted} »`)
+    if (obstacle.kind === 'rope' && obstacle.open && obstacle.broken) problems.push(`pont de cordes en ${obstacle.x},${obstacle.y} : rompu et pourtant ouvert`)
+  }
+  for (const lever of state.obstacleLevers ?? []) {
+    const target = [...(state.obstacles ?? []), ...(state.resources ?? [])].find((entry) => entry.id === lever.opens)
+    if (!target) problems.push(`levier en ${lever.x},${lever.y} : il ne commande plus rien`)
+    else if (state.levers?.[lever.id] && !(target.open || target.cleared)) problems.push(`levier en ${lever.x},${lever.y} : actionné, et ce qu'il commande est resté fermé`)
+  }
+  if (!Array.isArray(state.fx) || state.fx.length > 8) problems.push(`effets à montrer : ${state.fx?.length}`)
+  // un obstacle retarde, il n'enferme pas : si la sortie se rejoint obstacles ouverts (herses levées, murs
+  // à levier ouverts), elle se rejoint aussi avec les seuls outils de départ
+  if (state.exit && state.start && !engine.exitStaysOpen(run, mapId)) {
+    const map = engine.mapOf(run, mapId)
+    const plan = openPlan(state).map((row) => [...row.replaceAll('=', '.')])
+    const levers = [...(map?.levers ?? []), ...(state.cacheLevers ?? []), ...(state.coop?.levers ?? [])]
+    for (const wall of [...levers.flatMap((lever) => lever.opensWalls ?? []), ...(map?.leverPuzzle?.opensWalls ?? [])]) {
+      if (plan[wall.y]?.[wall.x] === '#') plan[wall.y][wall.x] = '.'
+    }
+    const seen = new Set([`${state.start.x},${state.start.y}`])
+    const queue = [[state.start.x, state.start.y]]
+    while (queue.length) {
+      const [x, y] = queue.pop()
+      for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+        if (plan[ny]?.[nx] !== '.' || seen.has(`${nx},${ny}`)) continue
+        seen.add(`${nx},${ny}`)
+        queue.push([nx, ny])
+      }
+    }
+    if (seen.has(`${state.exit.x},${state.exit.y}`)) problems.push('la sortie ne se rejoint plus avec les seuls outils de départ')
+  }
+  return problems
+}
+
+/**
+ * Le plan d'un étage, obstacles ouverts : éboulis, ronces, toiles et grilles dégagés, ponts bâtis ou
+ * abaissés, galeries éclairées, fissures des salles fermées tombées, passage clé franchi. C'est le
+ * plan qui dit ce qu'on rejoint à pied — un obstacle retarde, il n'enferme pas (voir obstacles.test.mjs
+ * pour la règle elle-même). Les murs fissurés ordinaires et les murs à levier restent des murs.
+ */
+export function openPlan(state) {
+  const rows = state.tiles.map((row) => [...String(row)].map((tile) => (tile === '%' ? '.' : tile)))
+  const open = (x, y) => {
+    if (rows[y]?.[x] !== undefined) rows[y][x] = '.'
+  }
+  for (const [x, y] of state.passage?.cells ?? []) open(x, y)
+  for (const obstacle of state.obstacles ?? []) {
+    if (['bridge', 'drawbridge', 'rope'].includes(obstacle.kind)) open(obstacle.x, obstacle.y)
+  }
+  for (const resource of state.resources ?? []) {
+    if (resource.type === 'ford') open(resource.x, resource.y)
+  }
+  for (const crack of state.cracks ?? []) {
+    if (crack.hides === 'room') open(crack.x, crack.y)
+  }
+  return rows.map((row) => row.join(''))
+}
+
+/**
+ * Le plan d'un étage tel qu'on y marche pour de bon : obstacles tels qu'ils sont, et un pont de cordes
+ * encore tendu compte pour rompu. C'est le plan sur lequel le jeu pose un joueur qui arrive : jamais
+ * au-delà d'un passage clé, d'un pont, d'une galerie encore fermés.
+ */
+export function arrivalPlan(state) {
+  const rows = state.tiles.map((row) => [...String(row)])
+  for (const rope of (state.obstacles ?? []).filter((entry) => entry.kind === 'rope' && entry.open)) rows[rope.y][rope.x] = '~'
+  return rows.map((row) => row.join(''))
+}
+
 /**
  * Le nombre de pas, à pied, de `from` à chaque case de la carte qu'on peut atteindre : une table
- * « x,y » → pas. Sert à dire si un joueur est posé loin d'un autre, murs compris.
+ * « x,y » → pas. Sert à dire si un joueur est posé loin d'un autre, murs compris. Obstacles ouverts
+ * (voir openPlan) ; `closed` : tels qu'ils sont, fermés compris ; `arrival` : le plan où l'on arrive (arrivalPlan).
  */
-export function walkSteps(game, run, mapId, from) {
+export function walkSteps(game, run, mapId, from, { closed = false, arrival = false } = {}) {
   const map = game.engine.mapOf(run, mapId)
-  const tiles = run.world.maps[mapId].tiles
+  const state = run.world.maps[mapId]
+  const tiles = closed ? state.tiles : arrival ? arrivalPlan(state) : openPlan(state)
   const steps = new Map([[`${from.x},${from.y}`, 0]])
   const queue = [from]
   for (let head = 0; head < queue.length; head += 1) {
@@ -64,7 +160,8 @@ export function walkSteps(game, run, mapId, from) {
  * possible depuis `from` sur cette carte (1 = la case la plus éloignée de toutes).
  */
 export function farness(game, run, mapId, from, cell) {
-  const steps = walkSteps(game, run, mapId, from)
+  // (obstacles tels qu'ils sont : le plan sur lequel le jeu pose celui qui arrive)
+  const steps = walkSteps(game, run, mapId, from, { arrival: true })
   const longest = Math.max(...steps.values())
   const mine = steps.get(`${cell.x},${cell.y}`)
   return { steps: mine ?? -1, longest, share: mine === undefined || !longest ? 0 : mine / longest }
@@ -106,9 +203,27 @@ export function calmFloor(state) {
   return state
 }
 
-/** Un étage ramené aux règles de base : ni modificateur, ni événement (élite retiré, dormeurs réveillés), ni défi à plusieurs. */
+/**
+ * Retire les obstacles d'un étage (voir obstacles.test.mjs) : tout ce qu'ils fermaient est ouvert, il
+ * n'y a plus ni passage clé, ni pont, ni levier d'obstacle, ni tertre.
+ */
+export function withoutObstacles(state) {
+  if (!state?.tiles) return state
+  state.tiles = openPlan(state)
+  state.resources = (state.resources ?? []).filter((entry) => !['rubble', 'brambles', 'web', 'grate', 'ford', 'mound'].includes(entry.type))
+  state.cracks = (state.cracks ?? []).filter((crack) => crack.hides !== 'room')
+  state.barrels = (state.barrels ?? []).filter((barrel) => !barrel.passage)
+  for (const lever of state.obstacleLevers ?? []) delete state.levers?.[lever.id]
+  state.obstacles = []
+  state.obstacleLevers = []
+  delete state.passage
+  return state
+}
+
+/** Un étage ramené aux règles de base : ni modificateur, ni événement (élite retiré, dormeurs réveillés), ni défi à plusieurs, ni obstacle. */
 export function plainFloor(state) {
   withoutCoop(state)
+  withoutObstacles(state)
   calmFloor(state)
   state.event = null
   state.enemies = (state.enemies ?? []).filter((enemy) => !enemy.elite && !enemy.wave)
@@ -189,14 +304,39 @@ export function campaignProblems(engine, run) {
     }
   }
 
+  // le campement : tous les bâtiments connus, à un niveau possible ; un chantier ne garde que ce que
+  // demande le niveau suivant ; un objet n'est qu'une fois dans le coffre ; un artisan installé n'est
+  // plus sur aucune carte (les places du coffre : voir camp.test.mjs)
+  const camp = run.world.camp
+  if (!camp?.buildings || !Array.isArray(camp.storage)) fail('pas de campement')
+  else {
+    for (const id of Object.keys(camp.buildings)) {
+      const building = camp.buildings[id]
+      const plan = engine.buildingPlanOf(run, null, id)
+      if (!building || !plan) {
+        fail(`campement : bâtiment ${id} absent`)
+        continue
+      }
+      if (!Number.isInteger(building.level) || building.level < 0 || building.level > plan.maxLevel) fail(`campement : ${id} au niveau ${building.level}`)
+      for (const [material, given] of Object.entries(building.paid ?? {})) {
+        if (!(given > 0) || given > (plan.cost[material] ?? 0)) fail(`campement : ${id} a reçu ${given} ${material} pour ${plan.cost[material] ?? 0}`)
+      }
+    }
+    if (new Set(camp.storage.map((item) => item.id)).size !== camp.storage.length) fail('campement : objet en double dans le coffre')
+  }
+
   for (const [mapId, state] of Object.entries(run.world.maps ?? {})) {
     for (const npc of state.npcs ?? []) {
       if (npc.role === 'gambler' && !(npc.purse >= 0)) fail(`${mapId} : le joueur de dés ${npc.name} a une bourse de ${npc.purse}`)
+      if (npc.artisan && engine.artisanAtCamp(run, npc.artisan)) fail(`${mapId} : ${npc.name} est encore là alors qu'il a rejoint le campement`)
     }
     // un boss par carte ; deux seulement là où le second a été posé, dans une campagne à plusieurs
     const bosses = (state.enemies ?? []).filter((enemy) => enemy.isBoss)
     if (bosses.length > (state.twinBoss ? 2 : 1)) fail(`${mapId} : ${bosses.length} boss`)
     if (state.twinBoss && run.playerOrder.length < 2) fail(`${mapId} : second boss dans une campagne solo`)
+    // les obstacles : un obstacle debout tient sa case fermée, un obstacle levé la laisse ouverte ; et
+    // quoi qu'il arrive, la sortie se rejoint avec les seuls outils de départ (voir obstacles.test.mjs)
+    for (const problem of obstacleProblems(engine, run, mapId, state)) fail(`${mapId} : ${problem}`)
   }
 
   const fighters = new Set()

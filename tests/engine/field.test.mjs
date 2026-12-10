@@ -1,13 +1,13 @@
 /**
  * Les sorts de terrain : un par classe, lancé hors combat, sur la carte. Lancé, le sort attend un
- * combat, le campement ou un niveau. Le portail du mage, les invocations du nécromancien et du druide,
+ * combat, le campement ou un niveau. La télékinésie du mage, les invocations du nécromancien et du druide,
  * la résurrection du guérisseur, la furtivité de l'assassin, la flèche soporifique de l'archer, le
  * rempart du guerrier et l'hymne du barde (pour le prochain combat, alliés proches compris, jamais cumulés).
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { campaignProblems, plainFloor, saved, useGame } from './lib/harness.mjs'
+import { campaignProblems, plainFloor, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 const CLASSES = ['warrior', 'assassin', 'archer', 'mage', 'druid', 'necromancer', 'bard', 'healer']
@@ -28,7 +28,16 @@ function withRandom(value, body) {
  * avec un couloir dégagé : `lane[0..n]`, des cases libres alignées. `classes` : la classe de chaque joueur.
  * Il ne reste sur la carte qu'un ennemi ordinaire (`foe`), posé loin, et les boss.
  */
-function field(classes = ['warrior'], { mapIndex = 2, length = 9 } = {}) {
+function field(classes = ['warrior'], options = {}) {
+  // (l'étage est tiré au hasard : si ses portails ne laissent pas la place du couloir, on en tire un autre)
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const lab = fieldOn(classes, options)
+    if (lab) return lab
+  }
+  return assert.fail('la place de tailler un couloir sur la carte')
+}
+
+function fieldOn(classes, { mapIndex = 2, length = 9 } = {}) {
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: classes[0], difficulty: 'normal' })
   for (const [index, classId] of classes.slice(1).entries()) engine.addPlayer(run, { name: ['Bo', 'Cy', 'Dee'][index], classId })
@@ -45,7 +54,8 @@ function field(classes = ['warrior'], { mapIndex = 2, length = 9 } = {}) {
   const x0 = 2
   const inArea = (entry, y) => entry.x >= x0 - 1 && entry.x <= x0 + length && entry.y >= y - 1 && entry.y <= y + 2
   const y0 = Array.from({ length: map.height - 5 }, (_, n) => n + 2).find((y) => !pinned.some((entry) => inArea(entry, y)))
-  assert.ok(y0 !== undefined && x0 + length + 1 < map.width, 'la place de tailler un couloir sur la carte')
+  assert.ok(x0 + length + 1 < map.width, 'un couloir plus court que la carte')
+  if (y0 === undefined) return null
   for (const row of [y0, y0 + 1]) state.tiles[row] = state.tiles[row].slice(0, x0) + '.'.repeat(length) + state.tiles[row].slice(x0 + length)
   for (const key of ['npcs', 'chests', 'resources']) state[key] = (state[key] ?? []).filter((entry) => !inArea(entry, y0))
   const lane = Array.from({ length }, (_, n) => ({ x: x0 + n, y: y0 }))
@@ -102,7 +112,7 @@ test('un sort de terrain par classe, avec son icône ; les compagnons ont leur i
   const { data } = game
   assert.deepEqual(Object.keys(data.FIELD_SKILLS).sort(), [...CLASSES].sort())
   const kinds = Object.fromEntries(CLASSES.map((classId) => [classId, data.FIELD_SKILLS[classId].kind]))
-  assert.deepEqual(kinds, { warrior: 'shield', assassin: 'stealth', archer: 'sleep', mage: 'portal', druid: 'summon', necromancer: 'summon', bard: 'anthem', healer: 'revive' })
+  assert.deepEqual(kinds, { warrior: 'shield', assassin: 'stealth', archer: 'sleep', mage: 'telekinesis', druid: 'summon', necromancer: 'summon', bard: 'anthem', healer: 'revive' })
   const ids = new Set()
   for (const classId of CLASSES) {
     const skill = data.FIELD_SKILLS[classId]
@@ -126,7 +136,40 @@ test('un sort de terrain par classe, avec son icône ; les compagnons ont leur i
   assert.ok(data.SUMMONS.treant.hp > data.SUMMONS.skeleton.hp && data.SUMMONS.treant.guard > data.SUMMONS.skeleton.guard)
   const rules = data.FIELD_RULES
   assert.deepEqual([rules.sleepRange, rules.sleepMs], [4, 15000], 'la flèche : quatre cases, quinze secondes')
-  assert.ok(rules.stealthSteps >= 8 && rules.shieldSelf > rules.shieldAlly && rules.allyRange >= 2)
+  // furtivité : « le réduire à 6 pas plutot que 12 » (2026-12-10)
+  assert.equal(rules.stealthSteps, 6)
+  assert.ok(rules.shieldSelf > rules.shieldAlly && rules.allyRange >= 2)
+})
+
+test('chaque sort de terrain s’explique : une phrase pour choisir sa classe, une fiche complète avec les vrais chiffres', () => {
+  const { data } = game
+  const rules = data.FIELD_RULES
+  const pct = (ratio) => `${Math.round(ratio * 100)} %`
+  // (les chiffres de la règle que la fiche de chaque sort doit citer : ils ne peuvent pas diverger du moteur)
+  const cited = {
+    warrior: [pct(rules.shieldSelf), pct(rules.shieldAlly), `${rules.allyRange} cases`],
+    bard: [`+${rules.anthemSpeed}`, `+${rules.anthemMana}`, `${rules.allyRange} cases`],
+    assassin: [`${rules.stealthSteps} pas`],
+    archer: [`${rules.sleepRange} cases`, `${rules.sleepMs / 1000} secondes`],
+    healer: [pct(rules.wardHp)],
+    necromancer: [pct(data.SUMMONS.skeleton.hp), pct(data.SUMMONS.skeleton.attack), pct(data.SUMMONS.skeleton.guard)],
+    druid: [pct(data.SUMMONS.treant.hp), pct(data.SUMMONS.treant.attack), pct(data.SUMMONS.treant.guard)],
+    mage: [`${rules.telekinesisRange} cases`, `${rules.telekinesisShove} cases`],
+  }
+  const summaries = new Set()
+  for (const classId of CLASSES) {
+    const skill = data.FIELD_SKILLS[classId]
+    // la phrase de l'écran-titre : courte (elle tient en trois lignes sur un petit téléphone), finie, propre à la classe
+    assert.ok(skill.summary.length >= 30 && skill.summary.length <= 70, `${classId} : résumé de ${skill.summary.length} caractères`)
+    assert.match(skill.summary, /\.$/, `${classId} : le résumé finit par un point`)
+    assert.ok(!summaries.has(skill.summary), `${classId} : un résumé à lui`)
+    summaries.add(skill.summary)
+    // la fiche : plus longue que le résumé, et elle cite les chiffres de la règle
+    assert.ok(skill.text.length > skill.summary.length + 40, `${classId} : la fiche en dit plus que le résumé`)
+    for (const number of cited[classId]) assert.ok(skill.text.includes(number), `${classId} : la fiche cite « ${number} » — ${skill.text}`)
+    assert.ok(!/undefined|NaN|null/.test(`${skill.summary} ${skill.text}`), `${classId} : pas de trou dans le texte`)
+  }
+  assert.match(data.FIELD_RECHARGE_TEXT, /combat.*campement.*niveau/)
 })
 
 test('le sort se lance hors combat, puis se recharge : après un combat, au campement, en gagnant un niveau', async () => {
@@ -828,48 +871,294 @@ test('guérisseur — Résurrection : relève un allié tombé ; personne à rel
   for (const each of [run, solo.run, spare.run]) assert.deepEqual(campaignProblems(engine, saved(each)), [])
 })
 
-test('mage — Portail du campement : on y va, on en revient au même endroit, et il se referme', () => {
+/**
+ * Le labo de la télékinésie : un mage au début du couloir, son allié rangé sur la seconde rangée, loin ;
+ * le couloir connu, sans éboulis ni fissure autour (le test pose les siens), le monstre ordinaire écarté.
+ */
+function tkLab() {
+  const lab = field(['mage', 'warrior'])
+  const { state, lane, bo, foe } = lab
+  place(bo, { x: lane[8].x, y: lane[8].y + 1 })
+  foe.x = lane[7].x
+  foe.y = lane[7].y + 1
+  state.resources = state.resources.filter((entry) => entry.type !== 'rubble')
+  state.cracks = []
+  state.barrels = []
+  state.obstacles = []
+  state.obstacleLevers = []
+  state.cacheLevers = []
+  for (const cell of lane) {
+    for (const y of [cell.y - 1, cell.y, cell.y + 1]) if (!state.discovered.includes(`${cell.x},${y}`)) state.discovered.push(`${cell.x},${y}`)
+  }
+  return lab
+}
+
+const setTile = (state, cell, tile) => {
+  state.tiles[cell.y] = state.tiles[cell.y].slice(0, cell.x) + tile + state.tiles[cell.y].slice(cell.x + 1)
+}
+const targetIds = (engine, run) => (engine.fieldSkillState(run, 'p1').targets ?? []).map((target) => target.id)
+
+test('mage — Télékinésie : à cinq cases, en ligne de vue, il ramène un coffre, une bourse ou une herbe contre lui, et tire un levier par-dessus l’eau', () => {
   const { engine, data } = game
-  const { run, me, bo, lane, state, mapId } = field(['mage', 'warrior'])
-  place(bo, lane[4])
-  const cast = engine.useFieldSkill(run, 'p1')
-  assert.deepEqual([cast.ok, cast.kind], [true, 'portal'])
-  const gate = state.campPortal
-  assert.deepEqual([gate.mage, gate.away, Math.abs(gate.x - me.position.x) + Math.abs(gate.y - me.position.y)], ['p1', [], 1], 'contre lui')
-  assert.deepEqual(cast.at, { x: gate.x, y: gate.y })
+  const { run, me, lane, state } = tkLab()
+  assert.equal(data.FIELD_RULES.telekinesisRange, 5)
+  // rien à saisir : le sort le dit, et ne se dépense pas
+  assert.match(engine.useFieldSkill(run, 'p1').reason, /Rien de léger/)
+  assert.equal(me.fieldSpent, undefined)
+
+  // un coffre à quatre cases : il vient se poser contre le mage, du côté d'où il vient
+  const chest = { id: 'chest_tk', x: lane[4].x, y: lane[4].y, opened: false, rarityBias: 'rare', reward: true }
+  const far = { id: 'chest_far', x: lane[6].x, y: lane[6].y, opened: false }
+  state.chests.push(chest, far)
+  const view = engine.fieldSkillState(run, 'p1')
+  assert.equal(view.ready, true)
+  assert.deepEqual(view.targets.map((target) => target.id), ['chest:chest_tk'], 'à six cases, le second coffre est trop loin')
+  assert.deepEqual(view.targets[0], { id: 'chest:chest_tk', kind: 'chest', x: lane[4].x, y: lane[4].y, to: { x: lane[1].x, y: lane[1].y }, label: 'Ramener le coffre' })
+  // un mur entre eux : il ne le voit plus
+  setTile(state, lane[2], '#')
+  assert.deepEqual(targetIds(engine, run), [])
+  setTile(state, lane[2], '.')
+  // de l'eau entre eux : on voit par-dessus
+  setTile(state, lane[2], '~')
+  assert.deepEqual(targetIds(engine, run), ['chest:chest_tk'])
+  const cast = engine.useFieldSkill(run, 'p1', 'chest:chest_tk')
+  assert.deepEqual([cast.ok, cast.kind, cast.target, cast.id], [true, 'telekinesis', 'chest', 'chest_tk'])
+  assert.deepEqual([cast.from, cast.to], [{ x: lane[4].x, y: lane[4].y }, { x: lane[1].x, y: lane[1].y }])
+  assert.deepEqual([chest.x, chest.y, chest.opened], [lane[1].x, lane[1].y, false], 'posé contre lui, encore fermé')
+  assert.equal(me.fieldSpent, true)
+  // l'écran anime le trajet : une lueur violette d'une case à l'autre
+  const lift = state.fx.at(-1)
+  assert.deepEqual([lift.kind, lift.what, lift.x, lift.y, lift.from], ['lift', 'chest', lane[1].x, lane[1].y, [lane[4].x, lane[4].y]])
   assert.match(engine.useFieldSkill(run, 'p1').reason, /recharge/)
-  // le mage y entre : campement, avec retour sur cette carte
-  const entered = moveTo(engine, run, 'p1', gate)
+  // il l'ouvre comme n'importe quel coffre
+  assert.equal(engine.openNearbyChest(run, 'p1', chest).ok, true)
+
+  // une bourse et une herbe : de même. Un arbre, non (rien de lourd).
+  delete me.fieldSpent
+  const purse = { id: 'chest_purse', x: lane[3].x, y: lane[3].y + 1, opened: false, purse: true }
+  const herb = { id: 'herb_tk', type: 'herb', x: lane[5].x, y: lane[5].y, charges: 2 }
+  const tree = { id: 'tree_tk', type: 'tree', x: lane[3].x, y: lane[3].y, charges: 3 }
+  state.chests.push(purse)
+  state.resources.push(herb, tree)
+  const labels = Object.fromEntries(engine.fieldSkillState(run, 'p1').targets.map((target) => [target.id, target.label]))
+  assert.deepEqual(Object.keys(labels).sort(), ['chest:chest_purse', 'resource:herb_tk'])
+  assert.equal(labels['chest:chest_purse'], 'Ramener la bourse')
+  assert.match(labels['resource:herb_tk'], /^Ramener : /)
+  assert.equal(engine.useFieldSkill(run, 'p1', 'resource:herb_tk').ok, true)
+  assert.equal(Math.abs(herb.x - me.position.x) + Math.abs(herb.y - me.position.y), 1, 'l’herbe contre lui')
+  assert.deepEqual([tree.x, tree.y], [lane[3].x, lane[3].y], 'l’arbre n’a pas bougé')
+  // sans cible nommée : la plus proche
+  delete me.fieldSpent
+  assert.equal(engine.useFieldSkill(run, 'p1').id, 'chest_purse')
+
+  // un levier de l'autre côté de l'eau : il le tire sans y aller
+  delete me.fieldSpent
+  state.chests = state.chests.filter((entry) => entry.opened)
+  state.cacheLevers = [{ id: 'lever_tk', x: lane[4].x, y: lane[4].y, cache: { x: lane[6].x, y: lane[6].y } }]
+  state.levers = { ...(state.levers ?? {}), lever_tk: false }
+  const pulled = engine.useFieldSkill(run, 'p1', 'lever:lever_tk')
+  assert.deepEqual([pulled.ok, pulled.target], [true, 'lever'])
+  assert.equal(state.levers.lever_tk, true)
+  assert.ok(state.chests.some((entry) => entry.x === lane[6].x && entry.y === lane[6].y && !entry.opened), 'la cache s’ouvre')
+  assert.deepEqual(me.position, { x: lane[0].x, y: lane[0].y }, 'le mage n’a pas bougé')
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+})
+
+test('mage — Télékinésie : il porte un tonneau ou une bombe allumée contre un mur fissuré, loin de lui ; l’explosion l’ouvre', () => {
+  const { engine, data } = game
+  const { run, me, lane, state, mapId } = tkLab()
+  // le mur au-dessus du couloir, fissuré à cinq cases du mage
+  for (const n of [4, 5, 6]) setTile(state, { x: lane[n].x, y: lane[n].y - 1 }, '#')
+  const wall = { x: lane[5].x, y: lane[5].y - 1 }
+  const barrel = { id: 'barrel_tk', x: lane[2].x, y: lane[2].y + 1 }
+  state.barrels.push(barrel)
+  // une fissure trop près du mage : la charge posée là le soufflerait, il ne l'y porte pas
+  for (const n of [1, 2, 3]) setTile(state, { x: lane[n].x, y: lane[n].y - 1 }, '#')
+  setTile(state, { x: lane[2].x, y: lane[2].y - 2 }, '#')
+  state.cracks = [{ id: 'crack_near', x: lane[2].x, y: lane[2].y - 1, broken: false, hides: 'chest' }]
+  assert.deepEqual(targetIds(engine, run), [])
+  state.cracks.push({ id: 'crack_tk', x: wall.x, y: wall.y, broken: false, hides: 'chest' })
+  const [target] = engine.fieldSkillState(run, 'p1').targets
+  assert.deepEqual([target.id, target.to], ['barrel:barrel_tk', { x: lane[5].x, y: lane[5].y }])
+  assert.equal(engine.useFieldSkill(run, 'p1', target.id).ok, true)
+  assert.deepEqual([barrel.x, barrel.y], [lane[5].x, lane[5].y], 'contre la fissure')
+  assert.ok(Math.abs(barrel.x - me.position.x) + Math.abs(barrel.y - me.position.y) > data.BOMB_RULES.reach, 'hors du souffle')
+  assert.equal(state.cracks[1].broken, false, 'le sort ne fait rien sauter lui-même')
+  // déjà contre le mur : plus rien à porter
+  delete me.fieldSpent
+  assert.deepEqual(targetIds(engine, run), [])
+  // (même quand un autre mur fissuré, à portée, a une place libre devant lui)
+  const parked = { ...barrel }
+  setTile(state, { x: lane[4].x, y: lane[4].y - 1 }, '#')
+  state.cracks.push({ id: 'crack_side', x: lane[4].x, y: lane[4].y - 1, broken: false, hides: 'chest' })
+  setTile(state, { x: lane[3].x, y: lane[3].y - 1 }, '.')
+  assert.deepEqual(targetIds(engine, run), [], 'le tonneau reste contre son mur')
+  setTile(state, { x: lane[3].x, y: lane[3].y - 1 }, '#')
+  state.cracks.pop()
+  assert.deepEqual([barrel.x, barrel.y], [parked.x, parked.y])
+
+  // une bombe posée sous ses pieds : il l'emporte, elle saute contre le mur, lui reste indemne
+  state.barrels = []
+  me.materials.bomb = 1
+  const bomb = engine.placeBomb(run, 'p1').bomb
+  assert.ok(bomb)
+  assert.deepEqual(targetIds(engine, run), [`bomb:${bomb.id}`])
+  assert.equal(engine.useFieldSkill(run, 'p1').target, 'bomb')
+  assert.deepEqual([bomb.x, bomb.y], [lane[5].x, lane[5].y])
+  const hp = me.hp
+  const events = advance(engine, run, data.BOMB_RULES.fuseMs + 200)
+  assert.ok(events.some((event) => event.type === 'blast' && event.mapId === mapId))
+  assert.deepEqual(state.cracks.map((crack) => crack.broken), [false, true], 'le mur fissuré contre la bombe est tombé')
+  assert.equal(me.hp, hp, 'le souffle ne l’a pas touché')
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+})
+
+test('mage — Télékinésie : il repousse un monstre éveillé de trois cases, il arrache un dormeur à son groupe', () => {
+  const { engine, data } = game
+  const { run, me, lane, state, foe } = tkLab()
+  assert.equal(data.FIELD_RULES.telekinesisShove, 3)
+  foe.x = lane[2].x
+  foe.y = lane[2].y
+  const [push] = engine.fieldSkillState(run, 'p1').targets
+  assert.match(push.label, /^Repousser : /)
+  assert.equal(engine.useFieldSkill(run, 'p1', push.id).ok, true)
+  assert.deepEqual([foe.x, foe.y], [lane[5].x, lane[5].y], 'trois cases plus loin')
+  // un mur l'arrête
+  delete me.fieldSpent
+  setTile(state, lane[7], '#')
+  engine.useFieldSkill(run, 'p1', `enemy:${foe.id}`)
+  assert.deepEqual([foe.x, foe.y], [lane[6].x, lane[6].y], 'contre le mur')
+  setTile(state, lane[7], '.')
+
+  // un dormeur : attiré vers le mage, jamais à son contact ; il se réveille
+  delete me.fieldSpent
+  foe.x = lane[5].x
+  foe.y = lane[5].y
+  foe.asleep = true
+  const [pull] = engine.fieldSkillState(run, 'p1').targets
+  assert.match(pull.label, /^Attirer : /)
+  engine.useFieldSkill(run, 'p1', pull.id)
+  assert.deepEqual([foe.x, foe.y, foe.asleep], [lane[2].x, lane[2].y, false])
+  // un dormeur plus près : il s'arrête à deux cases, jamais au contact
+  delete me.fieldSpent
+  Object.assign(foe, { x: lane[3].x, y: lane[3].y, asleep: true })
+  engine.useFieldSkill(run, 'p1', `enemy:${foe.id}`)
+  assert.deepEqual([foe.x, foe.y], [lane[2].x, lane[2].y])
+  // ni un boss, ni un monstre qui se bat
+  delete me.fieldSpent
+  const boss = state.enemies.find((enemy) => enemy.isBoss)
+  if (boss) {
+    Object.assign(boss, { x: lane[4].x, y: lane[4].y + 1 })
+    assert.ok(!targetIds(engine, run).includes(`enemy:${boss.id}`), 'le boss ne se déplace pas')
+  }
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+})
+
+test('mage — Télékinésie : rien de lourd — ni le rocher, ni ce qu’enferment un défi à plusieurs ou une salle à faire sauter', () => {
+  const { engine } = game
+  const { run, lane, state } = tkLab()
+  // le rocher qu'on pousse à deux : il n'est pas une cible, et il bouche la vue
+  state.obstacles.push({ id: 'rock_tk', kind: 'rock', x: lane[2].x, y: lane[2].y, open: false })
+  const behind = { id: 'chest_behind', x: lane[4].x, y: lane[4].y, opened: false }
+  state.chests.push(behind)
+  assert.deepEqual(targetIds(engine, run), [])
+  state.obstacles = []
+  assert.deepEqual(targetIds(engine, run), ['chest:chest_behind'])
+  // un défi à plusieurs : ni son coffre, ni ses leviers
+  state.chests.push({ id: 'chest_coop_tk', x: lane[3].x, y: lane[3].y, opened: false, coop: true })
+  state.cacheLevers = [{ id: 'lever_coop', x: lane[2].x, y: lane[2].y, coop: true }]
+  assert.deepEqual(targetIds(engine, run), ['chest:chest_behind'])
+  state.chests = state.chests.filter((entry) => !entry.coop)
+  state.cacheLevers = []
+
+  // un coffre au fond d'un recoin que ferme un mur fissuré, visible par-dessus l'eau : seule une bombe l'ouvre
+  behind.opened = true
+  const pocket = { x: lane[4].x, y: lane[4].y - 1 }
+  for (const [cell, tile] of [[{ x: lane[2].x, y: pocket.y }, '~'], [{ x: lane[3].x, y: pocket.y }, '~'], [pocket, '.'], [{ x: lane[5].x, y: pocket.y }, '#'], [{ x: pocket.x, y: pocket.y - 1 }, '#'], [{ x: lane[2].x, y: pocket.y - 1 }, '#'], [{ x: lane[3].x, y: pocket.y - 1 }, '#'], [lane[4], '#']]) setTile(state, cell, tile)
+  state.discovered.push(`${pocket.x},${pocket.y}`)
+  const loot = { id: 'chest_loot', x: pocket.x, y: pocket.y, opened: false }
+  state.chests.push(loot)
+  state.cracks = [{ id: 'crack_loot', x: lane[4].x, y: lane[4].y, broken: false, hides: 'room' }]
+  assert.deepEqual(targetIds(engine, run), [], 'derrière le mur fissuré : non')
+  assert.match(engine.useFieldSkill(run, 'p1', 'chest:chest_loot').reason, /Rien de léger/)
+  assert.equal(run.players.p1.fieldSpent, undefined, 'le sort n’est pas dépensé')
+  // … le même recoin fermé par un pont-levis : oui (le sort est fait pour ça)
+  state.cracks = []
+  setTile(state, lane[4], '~')
+  state.obstacles.push({ id: 'drawbridge_tk', kind: 'drawbridge', x: lane[4].x, y: lane[4].y, open: false })
+  assert.deepEqual(targetIds(engine, run), ['chest:chest_loot'])
+  // (une cible qui n'est pas dans la liste : refusée, le sort n'est pas dépensé)
+  assert.match(engine.useFieldSkill(run, 'p1', 'chest:inconnu').reason, /portée/)
+  assert.equal(run.players.p1.fieldSpent, undefined)
+  // … ou par un pont qu'on ne bâtit qu'à plusieurs : non
+  state.obstacles = [{ id: 'bridge_tk', kind: 'bridge', x: lane[4].x, y: lane[4].y, open: false, cost: { wood: 8 }, paid: {}, share: 2 }]
+  assert.deepEqual(targetIds(engine, run), [])
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+})
+
+test('mage — Télékinésie : les étages lui offrent des situations — levier, coffre ou bourse qu’on ne rejoint pas à pied, saisis depuis le chemin', () => {
+  const { engine, data } = game
+  const found = { lever: 0, chest: 0, barrel: 0, resource: 0 }
+  for (const seed of [3, 11, 29]) {
+    seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: 'mage', difficulty: 'normal' })
+      const me = run.players.p1
+      for (const mapId of data.MAP_ORDER.slice(2, 10)) {
+        engine.navigateToMap(run, 'p1', mapId)
+        const state = run.world.maps[mapId]
+        state.enemies = []
+        state.discovered = state.tiles.flatMap((row, y) => [...row].map((_, x) => `${x},${y}`))
+        // (à pied, sans rien ouvrir : ni pont, ni grille, ni éboulis)
+        const reach = walkSteps(game, run, mapId, state.start, { closed: true })
+        const seen = new Set()
+        for (const key of reach.keys()) {
+          const [x, y] = key.split(',').map(Number)
+          me.position = { x, y }
+          delete me.fieldSpent
+          for (const target of engine.fieldSkillState(run, 'p1').targets ?? []) {
+            if (!(target.kind in found) || reach.has(`${target.x},${target.y}`) || seen.has(target.id)) continue
+            seen.add(target.id)
+            found[target.kind] += 1
+          }
+        }
+      }
+    })
+  }
+  // (sur 24 étages : des leviers et du butin derrière l'eau, les ronces ou une grille, saisis de loin)
+  assert.ok(found.lever >= 1 && found.chest >= 3, JSON.stringify(found))
+})
+
+test('sans portail du mage, chaque carte garde un chemin vers le campement, et une ancienne partie au portail ouvert se joue encore', () => {
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'mage', difficulty: 'normal' })
+  const firstId = data.MAP_ORDER[0]
+  const first = run.world.maps[run.players.p1.mapId]
+  if (run.players.p1.mapId === firstId) assert.ok(first.campPortal, 'la première carte a son portail du campement')
+  for (const [index, mapId] of data.MAP_ORDER.entries()) {
+    if (index === 0) continue
+    engine.navigateToMap(run, 'p1', mapId)
+    const state = run.world.maps[mapId]
+    // le portail de retour, près du départ, mène à la carte d'avant (dont la sortie propose le campement)
+    assert.ok(state.backPortal, `${mapId} : un portail de retour`)
+    assert.equal(state.backPortal.targetMapId, data.MAP_ORDER[index - 1])
+    const steps = walkSteps(game, run, mapId, state.start, { keyOnly: true })
+    assert.ok(steps.has(`${state.backPortal.x},${state.backPortal.y}`), `${mapId} : le portail de retour se rejoint à pied depuis le départ`)
+  }
+
+  // une partie enregistrée avec le portail d'un mage encore ouvert : on y passe, on en revient au même endroit
+  const { run: old, me, bo, lane, state, mapId } = field(['mage', 'warrior'])
+  state.campPortal = { x: lane[1].x, y: lane[1].y + 1, mage: 'p1', away: [] }
+  place(bo, lane[4])
+  const gate = state.campPortal
+  const entered = moveTo(engine, old, 'p1', gate)
   assert.equal(entered.hub, true)
   assert.deepEqual([me.phase, me.hubReturnMapId, me.hubReturnAt], ['hub', mapId, { x: gate.x, y: gate.y }])
-  assert.equal(me.fieldSpent, true, 'son propre voyage ne recharge pas le portail')
-  assert.deepEqual(engine.nextLevelInfo(run, 'p1'), { mapId, name: data.MAPS[mapId].name, isReturn: true })
-  // un allié le suit : son sort à lui se recharge au campement
-  engine.useFieldSkill(run, 'p2')
-  assert.equal(bo.fieldSpent, true)
   place(bo, { x: gate.x, y: gate.y })
-  assert.equal(engine.usePortalAtPosition(run, 'p2').hub, true)
-  assert.deepEqual([bo.phase, bo.fieldSpent, state.campPortal.away], ['hub', undefined, ['p1', 'p2']])
-  // le mage revient : là où le portail s'ouvre, pas au départ de la carte — et le portail attend l'autre
-  assert.equal(engine.startNextLevel(run, 'p1').mapId, mapId)
-  assert.deepEqual([me.phase, me.position, me.hubReturnAt, me.hubReturnMapId], ['exploring', { x: gate.x, y: gate.y }, undefined, null])
-  assert.notDeepEqual(me.position, state.start)
-  assert.deepEqual(state.campPortal.away, ['p2'])
-  engine.startNextLevel(run, 'p2')
-  assert.deepEqual(bo.position, { x: gate.x, y: gate.y })
+  assert.equal(engine.usePortalAtPosition(old, 'p2').hub, true)
+  assert.deepEqual(state.campPortal.away, ['p1', 'p2'])
+  assert.equal(engine.startNextLevel(old, 'p1').mapId, mapId)
+  assert.deepEqual(me.position, { x: gate.x, y: gate.y })
+  engine.startNextLevel(old, 'p2')
   assert.equal(state.campPortal, null, 'refermé au dernier retour')
-  assert.equal(me.fieldSpent, true)
-
-  // un seul portail par carte ; pas sur la première carte (elle a le sien), ni dans une zone secrète
-  const twin = field(['mage', 'mage'])
-  assert.equal(engine.useFieldSkill(twin.run, 'p1').ok, true)
-  assert.match(engine.useFieldSkill(twin.run, 'p2').reason, /déjà ouvert/)
-  assert.equal(twin.bo.fieldSpent, undefined)
-  const first = engine.createRun({ name: 'Ana', classId: 'mage', difficulty: 'normal' })
-  if (first.world.maps[first.players.p1.mapId]?.campPortal) assert.match(engine.useFieldSkill(first, 'p1').reason, /déjà ouvert/)
-  const hidden = field(['mage'])
-  const hall = engine.generateHellHall(hidden.run, 'p1')
-  engine.navigateToMap(hidden.run, 'p1', hall)
-  assert.match(engine.useFieldSkill(hidden.run, 'p1').reason, /ne s’ouvre pas ici/)
-  for (const each of [run, twin.run]) assert.deepEqual(campaignProblems(engine, saved(each)), [])
+  assert.deepEqual(campaignProblems(engine, saved(old)), [])
 })

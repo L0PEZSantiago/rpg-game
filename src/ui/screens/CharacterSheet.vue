@@ -8,6 +8,7 @@ import RpgBar from '../components/RpgBar.vue'
  *
  *   stats    : [{ id, label, value, icon, tip? }]
  *   equipped : [{ id, label, icon, item: Case | null }]
+ *   field    : le sort de terrain de la classe, en médaillon à côté de son nom — { name, icon, summary } ou null
  */
 defineProps({
   name: { type: String, default: '' },
@@ -17,11 +18,12 @@ defineProps({
   nextXp: { type: Number, default: 0 },
   stats: { type: Array, required: true },
   equipped: { type: Array, default: () => [] },
+  field: { type: Object, default: null },
   /** Sans bandeau (titre, fermeture) : pour l'afficher dans une page. */
   embedded: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['close'])
+const emit = defineEmits(['close', 'field'])
 </script>
 
 <template>
@@ -39,7 +41,20 @@ const emit = defineEmits(['close'])
       </div>
       <div class="sheet__who">
         <h3>{{ name }}</h3>
-        <span class="sheet__class">{{ className }}</span>
+        <span class="sheet__class">
+          {{ className }}
+          <button
+            v-if="field"
+            v-tip="`${field.name} — ${field.summary}`"
+            type="button"
+            class="sheet__field"
+            :aria-label="`Sort de terrain : ${field.name}`"
+            data-sfx="tick"
+            @click="emit('field')"
+          >
+            <img :src="field.icon" alt="" />
+          </button>
+        </span>
         <div v-if="nextXp" class="sheet__xp" v-tip="`Expérience : ${xp} / ${nextXp}`">
           <RpgBar kind="xp" :value="xp" :max="nextXp" />
         </div>
@@ -144,6 +159,45 @@ const emit = defineEmits(['close'])
   color: var(--text-dim);
   font-size: 1rem;
   font-weight: 700;
+}
+
+.sheet__class {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 4);
+}
+
+/* le sort de terrain de la classe : un petit médaillon bleuté, qui ouvre sa fiche */
+.sheet .sheet__field {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin: -4px 0;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--img-medallion-gold) center / 100% 100% no-repeat;
+  box-shadow: none;
+  filter: drop-shadow(0 0 3px rgba(140, 222, 255, 0.85));
+  cursor: pointer;
+  image-rendering: pixelated;
+  transform: none;
+}
+
+.sheet .sheet__field:hover:enabled {
+  background: var(--img-medallion-gold) center / 100% 100% no-repeat;
+  filter: drop-shadow(0 0 5px rgba(170, 235, 255, 1)) brightness(1.15);
+  transform: none;
+}
+
+.sheet__field img {
+  width: 64%;
+  height: 64%;
+  object-fit: contain;
+  image-rendering: pixelated;
+  pointer-events: none;
 }
 
 .sheet__xp {

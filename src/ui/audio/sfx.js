@@ -201,6 +201,78 @@ const RECIPES = {
     noise({ from: 180, to: 320, dur: 0.5, gain: 0.1, q: 1.6 })
     tone({ type: 'sine', from: 55, to: 80, dur: 0.45, gain: 0.12 })
   },
+  /** hache dans le bois : un « tchac » mat, puis le bois qui résonne */
+  chop: () => {
+    noise({ from: 1400, to: 380, dur: 0.07, gain: 0.16, q: 0.9 })
+    tone({ type: 'triangle', from: 210, to: 120, dur: 0.11, gain: 0.16 })
+    tone({ type: 'sine', from: 96, to: 70, at: 0.02, dur: 0.12, gain: 0.1 })
+  },
+  /** pioche sur la roche : un « tink » clair, des gravats qui retombent */
+  pick: () => {
+    tone({ type: 'square', from: 1850, to: 1500, dur: 0.05, gain: 0.07 })
+    tone({ type: 'triangle', from: 2900, to: 2500, dur: 0.09, gain: 0.05 })
+    noise({ from: 3400, to: 900, dur: 0.06, gain: 0.12, q: 1.3 })
+    noise({ from: 700, to: 300, at: 0.07, dur: 0.12, gain: 0.04, q: 0.8 })
+  },
+  /** pelle dans la terre : un coup sourd, la terre qui retombe */
+  dig: () => {
+    tone({ type: 'sine', from: 150, to: 70, dur: 0.1, gain: 0.16 })
+    noise({ from: 900, to: 220, dur: 0.14, gain: 0.12, q: 0.7 })
+    noise({ from: 500, to: 180, at: 0.1, dur: 0.12, gain: 0.05, q: 0.8 })
+  },
+  /** une planche qu'on pose : deux coups de maillet sur du bois */
+  plank: () => {
+    tone({ type: 'triangle', from: 320, to: 180, dur: 0.07, gain: 0.16 })
+    noise({ from: 1800, to: 500, dur: 0.05, gain: 0.1, q: 1 })
+    tone({ type: 'triangle', from: 300, to: 170, at: 0.13, dur: 0.07, gain: 0.13 })
+    noise({ from: 1600, to: 450, at: 0.13, dur: 0.05, gain: 0.08, q: 1 })
+  },
+  /** un pont de cordes cède : la corde claque, les lattes tombent à l'eau */
+  snap: () => {
+    tone({ type: 'sawtooth', from: 900, to: 140, dur: 0.09, gain: 0.12 })
+    noise({ from: 4200, to: 700, dur: 0.07, gain: 0.14, q: 1.2 })
+    noise({ from: 700, to: 200, at: 0.22, dur: 0.3, gain: 0.1, q: 0.6 })
+  },
+  /** herbe coupée : un froissement bref */
+  cut: () => {
+    noise({ from: 5200, to: 1900, dur: 0.09, gain: 0.07, q: 0.8 })
+    noise({ from: 2400, to: 900, at: 0.04, dur: 0.08, gain: 0.04, q: 1 })
+  },
+  /** la ressource cède : tout le butin tombe */
+  harvest: () => {
+    noise({ from: 900, to: 240, dur: 0.18, gain: 0.12, q: 0.7 })
+    ;[659.25, 880, 1174.66].forEach((freq, index) => tone({ from: freq, at: 0.06 + index * 0.05, dur: 0.16, gain: 0.06 }))
+  },
+  /** mèche allumée : elle crépite */
+  fuse: () => {
+    noise({ from: 5200, to: 3600, dur: 0.28, gain: 0.07, q: 2.2 })
+    noise({ from: 2600, to: 4800, at: 0.12, dur: 0.22, gain: 0.05, q: 2.6 })
+    tone({ type: 'sawtooth', from: 1200, to: 1900, dur: 0.12, gain: 0.02 })
+  },
+  /** la mèche raccourcit d'une seconde */
+  fuse_tick: () => {
+    noise({ from: 4600, to: 3000, dur: 0.07, gain: 0.05, q: 2.4 })
+    tone({ type: 'square', from: 980, to: 760, dur: 0.05, gain: 0.04 })
+  },
+  /** explosion : le coup sourd, le souffle, les gravats */
+  boom: () => {
+    tone({ type: 'sine', from: 150, to: 28, dur: 0.6, gain: 0.5 })
+    tone({ type: 'triangle', from: 90, to: 34, at: 0.02, dur: 0.5, gain: 0.25 })
+    noise({ from: 2600, to: 120, dur: 0.55, gain: 0.32, q: 0.5 })
+    noise({ from: 900, to: 220, at: 0.12, dur: 0.7, gain: 0.14, q: 0.6 })
+    noise({ from: 3200, to: 1200, at: 0.3, dur: 0.4, gain: 0.04, q: 1.4 })
+  },
+  /** un mur fissuré s'effondre : la pierre roule */
+  rubble: () => {
+    noise({ from: 700, to: 150, at: 0.1, dur: 0.6, gain: 0.16, q: 0.6 })
+    tone({ type: 'sine', from: 70, to: 40, at: 0.1, dur: 0.5, gain: 0.16 })
+    ;[0.22, 0.34, 0.43, 0.55].forEach((at, index) => noise({ from: 1500 - index * 200, to: 500, at, dur: 0.06, gain: 0.07, q: 1.4 }))
+  },
+  /** un dormeur se réveille en sursaut */
+  startle: () => {
+    tone({ type: 'square', from: 620, to: 930, dur: 0.08, gain: 0.06 })
+    tone({ type: 'square', from: 930, to: 1240, at: 0.08, dur: 0.1, gain: 0.06 })
+  },
   /** étincelles : gain, récompense */
   sparkle: () => {
     ;[783.99, 987.77, 1174.66, 1567.98].forEach((freq, index) => tone({ from: freq, at: index * 0.055, dur: 0.2, gain: 0.06 }))

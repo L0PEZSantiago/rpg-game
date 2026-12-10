@@ -44,6 +44,9 @@ function expected(value) {
   return copy
 }
 
+/** Les matériaux apparus depuis : une ancienne partie les reçoit à zéro. */
+const NEW_MATERIALS = { saltpeter: 0, bomb: 0, mushroom: 0, gem: 0, mist_crystal: 0, ancient_bone: 0, queen_silk: 0 }
+
 /** Ce que l'ancien format rangeait dans la campagne ou le monde, et où le personnage le porte désormais. */
 const MOVED = {
   phase: (old) => old.phase,
@@ -66,7 +69,8 @@ function forHero(key, value) {
     return value.map((entry) => `p1/${entry}`)
   }
   if (key === 'npcs') {
-    return value.map(({ met, hintGiven, completed, ...npc }) => ({
+    // (les forgerons des cartes ont disparu : tout se forge au campement — voir le test plus bas)
+    return value.filter((npc) => npc.role !== 'craft').map(({ met, hintGiven, completed, ...npc }) => ({
       ...npc,
       ...(met ? { metBy: ['p1'] } : {}),
       ...(hintGiven ? { hintGivenBy: ['p1'] } : {}),
@@ -75,6 +79,27 @@ function forHero(key, value) {
   }
   return value
 }
+
+test('anciennes sauvegardes : les forgerons des cartes s’en vont, et eux seuls', () => {
+  const { engine, data } = game
+  let gone = 0
+  for (const name of Object.keys(FIXTURES)) {
+    const old = fixture(name)
+    const run = engine.hydrateRun(fixture(name))
+    for (const [mapId, before] of Object.entries(old.world.maps)) {
+      const after = run.world.maps[mapId].npcs
+      const smiths = (before.npcs ?? []).filter((npc) => npc.role === 'craft')
+      gone += smiths.length
+      assert.equal(after.some((npc) => npc.role === 'craft'), false, `${name} / ${mapId} : plus de forgeron`)
+      assert.deepEqual(after.map((npc) => npc.id), (before.npcs ?? []).filter((npc) => npc.role !== 'craft').map((npc) => npc.id), `${name} / ${mapId} : les autres PNJ restent, dans l’ordre`)
+    }
+  }
+  assert.ok(gone >= 4, `les sauvegardes d’essai avaient des forgerons (${gone})`)
+  // et plus aucune carte n'en dessine
+  for (const [mapId, map] of Object.entries(data.MAPS)) {
+    assert.equal((map.npcs ?? []).some((npc) => npc.role === 'craft'), false, mapId)
+  }
+})
 
 for (const [name, situation] of Object.entries(FIXTURES)) {
   test(`ancienne sauvegarde ${situation} : rien n’est perdu`, () => {
@@ -87,9 +112,15 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
     assert.deepEqual(campaignProblems(engine, run), [])
     const hero = engine.playerOf(run, 'p1')
 
-    // toute la fiche du héros est reprise telle quelle
+    // toute la fiche du héros est reprise telle quelle (le sac gagne, vides, les matériaux qui n'existaient pas)
     for (const key of Object.keys(old.player)) {
-      assert.deepEqual(saved(hero[key]), expected(old.player[key]), `fiche : ${key}`)
+      const kept = expected(old.player[key])
+      assert.deepEqual(saved(hero[key]), key === 'materials' ? { ...NEW_MATERIALS, ...kept } : kept, `fiche : ${key}`)
+    }
+    // la ceinture d'outils, que ces parties n'avaient pas : celle d'un personnage qui débute
+    assert.deepEqual(hero.tools, { pickaxe: 1, axe: 1, sickle: 0, shovel: 0 })
+    for (const state of Object.values(run.world.maps)) {
+      assert.deepEqual([state.cracks, state.barrels, state.bombs, state.blasts, state.blastSeq], [[], [], [], [], 0], 'ni fissure ni tonneau sur un étage déjà créé')
     }
     // ce qui vivait dans la campagne ou le monde est maintenant porté par le personnage
     for (const [key, from] of Object.entries(MOVED)) {
@@ -122,9 +153,11 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
         assert.deepEqual(after[key], forHero(key, expected(before[key])), `carte ${mapId} : ${key}`)
       }
     }
-    for (const key of ['shopStock', 'spawnCounters', 'generatedMaps']) {
+    for (const key of ['spawnCounters', 'generatedMaps']) {
       assert.deepEqual(saved(run.world[key]), old.world[key], `monde : ${key}`)
     }
+    // la réserve du marchand est gardée ; ce qu'il s'est mis à vendre depuis (les bombes) arrive, réserve pleine
+    assert.deepEqual(saved(run.world.shopStock), { ...old.world.shopStock, shop_bomb: 2 }, 'monde : shopStock')
     for (const key of ['gameOver', 'hardcoreDeath', 'victory']) {
       assert.equal(run[key], old[key], key)
     }

@@ -87,7 +87,7 @@ test('chaque type en jeu a ses armes à trouver, à tous les paliers (masses com
 
 test('forge équitable : chaque classe a les mêmes paliers d’armes, au même prix, et rien que des armes qu’elle manie', () => {
   const { engine, data } = game
-  const TIERS = ['uncommon', 'rare', 'epic']
+  const TIERS = ['uncommon', 'rare', 'epic', 'legendary']
   // les recettes d'armes sont génériques : aucune n'est liée à un type d'arme précis
   const generic = data.RECIPES.filter((recipe) => recipe.result?.slot === 'weapon')
   assert.deepEqual(generic.map((recipe) => recipe.rarity), TIERS)
@@ -266,6 +266,9 @@ test('une arme forgée est toujours de sa classe : chaque classe forge son arme 
     seeded(43, () => {
       const run = engine.createRun({ name: 'Essai', classId, difficulty: 'normal' })
       const hero = engine.playerOf(run, 'p1')
+      // (la forge du campement au plus haut : les paliers et leurs verrous sont dans craft.test.mjs)
+      run.world.camp.buildings.forge.level = 3
+      engine.enterHub(run, 'p1', null)
       for (const recipe of engine.recipesFor(classId).filter((entry) => entry.result?.slot === 'weapon')) {
         for (const material of Object.keys(hero.materials)) hero.materials[material] = 99
         const result = engine.craftItem(run, 'p1', recipe.id)
@@ -277,7 +280,7 @@ test('une arme forgée est toujours de sa classe : chaque classe forge son arme 
         assert.equal(result.item.icon, data.WEAPON_TYPES[recipe.result.weaponType].icon, recipe.id)
         assert.equal(engine.equipItem(run, 'p1', result.item.id).ok, true, `${classId} équipe ${result.item.name}`)
       }
-      assert.ok(hero.equipment.weapon.rarity === 'epic', `${classId} porte une arme épique forgée`)
+      assert.ok(hero.equipment.weapon.rarity === 'legendary', `${classId} porte une arme légendaire forgée`)
       // l'arme d'une autre classe ne se forge pas, même en donnant son identifiant à la main
       const other = TYPES_IN_PLAY.find((type) => !TABLE[classId].includes(type))
       const before = JSON.stringify(hero.materials)

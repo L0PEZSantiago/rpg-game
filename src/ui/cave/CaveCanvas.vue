@@ -29,6 +29,10 @@ const props = defineProps({
   allies: { type: Array, default: () => [] },
   /** Ce qui bouge tout seul sur la carte, hors monstres : [{ kind: 'boulder', id, x, y, dx, dy, falling }]. */
   hazards: { type: Array, default: () => [] },
+  /** Les explosions récentes de la carte : [{ id, x, y, cells: [[x, y]…], broken: [[x, y]…] }] ; une nouvelle est animée. */
+  blasts: { type: Array, default: () => [] },
+  /** Ce qui vient d'arriver aux obstacles : [{ id, kind, type, how, x, y, from }] ; un nouveau est animé. */
+  fx: { type: Array, default: () => [] },
   /** La brume qui avance : { from: 'left' | 'right', covered: colonnes couvertes, width: largeur de la carte } ou null. */
   mist: { type: Object, default: null },
   /** Rayon du halo de la torche, en cases. */
@@ -99,6 +103,21 @@ const viewAllies = computed(() => {
     sait ainsi qu'un rocher sorti de l'écran roule encore, et ne le fait pas voler en éclats au bord. */
 const viewHazards = computed(() => (origin.value ? props.hazards.map((hazard) => ({ ...hazard, x: hazard.x - origin.value })) : props.hazards))
 
+/** Les explosions, ramenées aux colonnes de la partie montrée. */
+const viewBlasts = computed(() => {
+  const from = origin.value
+  if (!from) return props.blasts
+  const shifted = (cells) => (cells ?? []).map(([x, y]) => [x - from, y])
+  return props.blasts.map((blast) => ({ ...blast, x: blast.x - from, cells: shifted(blast.cells), broken: shifted(blast.broken) }))
+})
+
+/** Ce qui arrive aux obstacles, ramené aux colonnes de la partie montrée. */
+const viewFx = computed(() => {
+  const from = origin.value
+  if (!from) return props.fx
+  return props.fx.map((entry) => ({ ...entry, x: entry.x - from, ...(entry.from ? { from: [entry.from[0] - from, entry.from[1]] } : {}) }))
+})
+
 /** Les colonnes de la partie montrée que la brume couvre (indices de 0 à la largeur de la vue). */
 const viewMist = computed(() => {
   const mist = props.mist
@@ -130,6 +149,8 @@ function loop(now) {
       enemies: viewEnemies.value,
       allies: viewAllies.value,
       hazards: viewHazards.value,
+      blasts: viewBlasts.value,
+      fx: viewFx.value,
       mist: viewMist.value,
       lightRadius: props.lightRadius,
       night: props.night,

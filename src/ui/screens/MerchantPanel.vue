@@ -6,16 +6,18 @@ import RpgButton from '../components/RpgButton.vue'
  * Étal d'un marchand : cases avec étiquette de prix, fiche comparée à
  * l'équipement porté, achat. Le portrait animé est fourni par le parent (slot `avatar`).
  *
- *   stock : fiches d'objets + { price, sold, affordable }
+ *   stock     : fiches d'objets + { price, sold, affordable }
+ *   sellables : ce qu'il rachète au joueur, une pièce par appui — [{ material, label, quantity, price, style }]
  */
 defineProps({
   name: { type: String, default: 'Marchand' },
   tagline: { type: String, default: '' },
   gold: { type: Number, default: 0 },
   stock: { type: Array, required: true },
+  sellables: { type: Array, default: () => [] },
 })
 
-const emit = defineEmits(['buy', 'close'])
+const emit = defineEmits(['buy', 'sell', 'close'])
 
 function buy(item) {
   if (!item.sold && item.affordable) emit('buy', item.id)
@@ -36,6 +38,21 @@ function buy(item) {
       <button type="button" class="rpg-modal__close" aria-label="Fermer" @click="emit('close')"></button>
     </header>
 
+    <div v-if="sellables.length" class="merchant__sells" role="group" aria-label="Ce qu’il rachète">
+      <button
+        v-for="entry in sellables"
+        :key="entry.material"
+        type="button"
+        class="rpg-cost sell-chip"
+        :aria-label="`Vendre : ${entry.label}, ${entry.price} or`"
+        v-tip="`Vendre : ${entry.label} (+${entry.price} or)`"
+        @click="emit('sell', entry.material)"
+      >
+        <i class="rpg-mat" :style="entry.style"></i><b>{{ entry.quantity }}</b>
+        <img class="sell-chip__coin" src="/assets/Icons/gold_coin.png" alt="" /><b class="sell-chip__price">+{{ entry.price }}</b>
+      </button>
+    </div>
+
     <ItemPicker :items="stock" layout="side" :min-slots="8" label="Étal du marchand" autofocus @activate="buy">
       <template #actions="{ item }">
         <RpgButton v-if="item.sold" variant="slate" size="sm" disabled>Vendu</RpgButton>
@@ -51,6 +68,17 @@ function buy(item) {
 </template>
 
 <style>
+.merchant__sells {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(var(--px-ui) * 4);
+}
+
+/* (une pastille que l'on touche : aussi haute que celles de la tente) */
+.merchant__sells .rpg-cost.sell-chip {
+  padding-block: calc(var(--px-ui) * 3);
+}
+
 .merchant {
   display: grid;
   gap: calc(var(--px-ui) * 5);
@@ -96,6 +124,17 @@ function buy(item) {
 @media (max-width: 760px) {
   .merchant .rpg-win-head__sub {
     display: none;
+  }
+
+  /* un nom de marchand de passage est long (« Trafiquant des Ombres ») : sur un téléphone, il tient
+     entre le portrait et la bourse, sur deux lignes, sans passer dessous */
+  .merchant .rpg-win-head {
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  .merchant .rpg-win-head .rpg-win-head__title {
+    font-size: clamp(0.95rem, 4.3vw, 1.25rem);
+    line-height: 1.15;
   }
 
   .merchant__avatar {

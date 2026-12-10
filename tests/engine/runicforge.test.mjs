@@ -211,22 +211,13 @@ test('à la forge runique on fabrique un éclat de boss ; ailleurs, non', () => 
   Object.assign(me.materials, { obsidian_fragment: 10, ether_drop: 10 })
   assert.equal(engine.craftItem(run, 'p1', stability.id).ok, true)
   assert.deepEqual([me.materials.boss_shard, me.materials.stability_shard], [1, 1])
-  // … et toujours chez les artisans : le moteur ne l'attache pas à la forge
+  // … mais pas ailleurs sur une carte, même quand la forge du campement sait le faire : il n'y a
+  // plus de forgeron sur les cartes
   standAway(run, 'p1', forge)
-  assert.equal(engine.craftItem(run, 'p1', stability.id).ok, true)
-  assert.equal(me.materials.stability_shard, 2)
-
-  // un artisan n'est pas une forge runique : à côté de lui, l'éclat de boss ne se forge pas
-  seeded(2, () => {
-    const early = engine.createRun({ name: 'Cy', classId: 'archer', difficulty: 'normal' })
-    const smith = early.world.maps[data.MAP_ORDER[0]].npcs.find((npc) => npc.role === 'craft')
-    assert.ok(smith, 'un artisan sur la première carte')
-    Object.assign(early.players.p1.materials, { obsidian_fragment: 10, ether_drop: 10, boss_shard: 0 })
-    standBeside(early, 'p1', smith)
-    assert.equal(engine.atRunicForge(early, 'p1'), false)
-    assert.equal(engine.craftItem(early, 'p1', recipe.id).ok, false)
-    assert.equal(early.players.p1.materials.boss_shard, 0)
-  })
+  run.world.camp.buildings.forge.level = 3
+  assert.deepEqual(engine.craftItem(run, 'p1', stability.id), { ok: false, reason: 'Cela se fabrique au campement : forge.' })
+  assert.deepEqual([me.materials.boss_shard, me.materials.stability_shard], [1, 1], 'un refus ne coûte rien')
+  for (const map of Object.values(data.MAPS)) assert.equal((map.npcs ?? []).some((npc) => npc.role === 'craft'), false, map.id)
 
   // au campement, pas de forge runique
   stock()
@@ -235,6 +226,13 @@ test('à la forge runique on fabrique un éclat de boss ; ailleurs, non', () => 
   assert.equal(engine.atRunicForge(run, 'p1'), false)
   assert.equal(engine.craftItem(run, 'p1', recipe.id).ok, false)
   assert.equal(me.materials.boss_shard, 0)
+  // … l'éclat de stabilité, lui, s'y forge aussi : à la forge du campement, à partir de son niveau 3
+  Object.assign(me.materials, { obsidian_fragment: 10, ether_drop: 10, boss_shard: 1, stability_shard: 0 })
+  run.world.camp.buildings.forge.level = 2
+  assert.deepEqual(engine.craftItem(run, 'p1', stability.id), { ok: false, reason: 'Forge : niveau 3 requis.' })
+  run.world.camp.buildings.forge.level = 3
+  assert.equal(engine.craftItem(run, 'p1', stability.id).ok, true)
+  assert.deepEqual([me.materials.boss_shard, me.materials.stability_shard], [0, 1])
   assert.deepEqual(campaignProblems(engine, run), [])
 })
 

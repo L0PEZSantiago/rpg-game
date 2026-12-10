@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
+import { campaignProblems, openPlan, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 const key = (cell) => `${cell.x},${cell.y}`
@@ -376,12 +376,17 @@ test('terre maudite : aucun soin hors combat sur l’étage ; en combat et au ca
 
 test('filon riche, marchand égaré, sol piégé : ce que l’étage reçoit à sa création', () => {
   const { engine, data } = game
-  // filon riche : chaque ressource se récolte deux fois plus longtemps
+  // filon riche : chaque ressource donne deux fois plus — celles du plan comme le salpêtre posé au hasard
   const rich = drawn(2, 'rich_vein')
   const defs = new Map(data.MAPS[rich.mapId].resources.map((resource) => [resource.id, resource]))
-  assert.ok(rich.state.resources.length > 0)
-  for (const resource of rich.state.resources) {
-    assert.equal(resource.charges, Math.max(1, defs.get(resource.id).charges ?? 1) * 2, `${resource.id} : charges doublées`)
+  // (ce que la carte dessine, le salpêtre, et les ressources de la région posées au hasard)
+  const regional = (resource) => data.REGIONAL_NODES.find((rule) => rule.type === resource.type)?.charges
+  const planned = (resource) => (resource.type === 'saltpeter' ? data.SALTPETER_RULES.charges : regional(resource) ?? Math.max(1, defs.get(resource.id).charges ?? 1))
+  // (les obstacles qu'on dégage — éboulis, ronces, tertres — ne sont pas des filons ; ceux des zones : voir obstacles.test.mjs)
+  const veins = (state) => state.resources.filter((resource) => !data.OBSTACLE_WORKS[resource.type] && !resource.zone)
+  assert.ok(veins(rich.state).length > 0)
+  for (const resource of veins(rich.state)) {
+    assert.equal(resource.charges, planned(resource) * 2, `${resource.id} : charges doublées`)
   }
   // un étage ordinaire garde les charges du plan
   const plain = seeded(11, () => {
@@ -392,7 +397,7 @@ test('filon riche, marchand égaré, sol piégé : ce que l’étage reçoit à 
     }
     return null
   })
-  for (const resource of plain.resources) assert.equal(resource.charges, defs.get(resource.id).charges ?? resource.charges)
+  for (const resource of veins(plain)) assert.equal(resource.charges, resource.type === 'saltpeter' || regional(resource) ? planned(resource) : defs.get(resource.id).charges ?? resource.charges)
 
   // marchand égaré : un marchand ambulant est là, sur du sol qu'on rejoint
   const lost = drawn(3, 'lost_merchant')
@@ -532,7 +537,8 @@ test('cache secrète : un levier ouvre une niche dans un mur, un coffre y attend
         assert.ok(reach.has(key(lever)), `${label} : on rejoint le levier`)
         const others = [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.traps, ...state.enemies.filter((enemy) => enemy.alive)].filter(Boolean).map(key)
         assert.ok(!others.includes(key(lever)), `${label} : le levier seul sur sa case`)
-        const doors = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => state.tiles[niche.y + dy]?.[niche.x + dx] === '.')
+        // (obstacles ouverts : un éboulis posé devant la niche reste une entrée)
+        const doors = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => openPlan(state)[niche.y + dy]?.[niche.x + dx] === '.')
         if (lever.buried) {
           // un coffre enfoui : sous une dalle, sur du sol libre qu'on rejoint à pied, loin du levier
           assert.ok(reach.has(key(niche)), `${label} : on rejoint la dalle`)
@@ -596,9 +602,16 @@ test('cache secrète : un levier ouvre une niche dans un mur, un coffre y attend
       const lever = state.cacheLevers[0]
       engine.navigateToMap(run, 'p1', mapId)
       run.players.p1.position = { ...lever.cache }
+      // (un levier s'actionne à portée de main : de loin, rien ne bouge)
+      const apart = Math.abs(lever.x - lever.cache.x) + Math.abs(lever.y - lever.cache.y) > 1
+      if (apart) assert.equal(engine.activateLever(run, 'p1', lever.id).ok, false)
+      engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+      engine.navigateToMap(run, 'p2', mapId)
+      run.players.p2.position = { ...lever.cache }
+      run.players.p1.position = { x: lever.x, y: lever.y }
       const result = engine.activateLever(run, 'p1', lever.id)
       assert.equal(result.ok, true)
-      assert.notDeepEqual(result.cache, lever.cache, 'pas sous les pieds du joueur')
+      assert.notDeepEqual(result.cache, lever.cache, 'pas sous les pieds d’un joueur')
       assert.ok(Math.abs(result.cache.x - lever.cache.x) + Math.abs(result.cache.y - lever.cache.y) <= 3, 'juste à côté')
       assert.equal(state.tiles[result.cache.y][result.cache.x], '.')
       return

@@ -22,6 +22,7 @@ import {
   FIELD_SKILLS,
   FIELD_RULES,
   SUMMONS,
+  TELEKINESIS_LIGHT,
   RECIPES,
   RESOURCE_TABLE,
   ROGUE_ASSET,
@@ -57,9 +58,37 @@ import {
   ROOMS,
   ROOM_HEIGHT,
   ROOM_WIDTH,
+  ZONES,
+  OBSTACLE_TILE,
+  OBSTACLES,
+  OBSTACLE_RULES,
+  WORK_TABLE,
+  PASSAGE_RULES,
+  MOUND_RULES,
+  NOOK_RULES,
   HELL_HALL_ID,
   HELL_KEEPER,
   HELL_RIDDLES,
+  BOMB_RULES,
+  CRACK_RULES,
+  HARVEST_RULES,
+  SALTPETER_RULES,
+  REGIONAL_NODES,
+  MATERIAL_PRICES,
+  materialFoundAt,
+  TOOLS,
+  TOOL_IDS,
+  TOOL_MAX_TIER,
+  TOOL_UPGRADE_COSTS,
+  startingTools,
+  toolLabel,
+  ARTISANS,
+  ARTISAN_IDS,
+  BUILDINGS,
+  BUILDING_IDS,
+  FORGE_TOOL_TIERS,
+  STORAGE_SLOTS,
+  createCamp,
 } from './data'
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
 
@@ -139,7 +168,7 @@ export const FLOOR_MODIFIERS = Object.freeze({
   trapped: Object.freeze({ id: 'trapped', name: 'Sol piégé', hard: true, text: 'Des pièges partout : regarde où tu marches.' }),
   cursed: Object.freeze({ id: 'cursed', name: 'Terre maudite', hard: true, text: 'Aucun soin ne prend hors combat (le campement reste sûr).' }),
   stalkers: Object.freeze({ id: 'stalkers', name: 'Monstres furtifs', hard: true, text: 'Certains monstres restent invisibles tant qu’ils ne sont pas à un pas de toi (deux avec une torche), et ils frappent les premiers.' }),
-  rich_vein: Object.freeze({ id: 'rich_vein', name: 'Filon riche', hard: false, text: 'Les ressources se récoltent deux fois plus longtemps.' }),
+  rich_vein: Object.freeze({ id: 'rich_vein', name: 'Filon riche', hard: false, text: 'Chaque ressource donne deux fois plus.' }),
   lost_merchant: Object.freeze({ id: 'lost_merchant', name: 'Marchand égaré', hard: false, text: 'Un marchand ambulant s’est perdu quelque part ici.' }),
 })
 
@@ -245,6 +274,8 @@ export const ASSEMBLY = Object.freeze({
   wideChance: 0.35,
   /** À plusieurs, chance que chaque partie ajoutée à un étage assemblé le soit aussi. */
   partChance: 0.5,
+  /** Chance qu'une salle (hors celle du boss) soit une zone à obstacles (voir ZONES). */
+  zoneChance: 0.6,
 })
 
 /*
@@ -483,7 +514,6 @@ const RECYCLE_MATERIALS_BY_SLOT = {
 }
 const ENEMY_GOLD_REWARD_FACTOR = 0.25 // relevé pour compenser le recentrage sur le craft (était 0.12)
 const BOSS_GOLD_MULTIPLIER = 6
-const CRAFT_COST_MULTIPLIER = 1.4
 const PASSIVE_RESET_COST = 200
 const PASSIVE_RESET_LIMIT = 1
 export const PASSIVE_RESET_RULES = {
@@ -967,6 +997,8 @@ function addFoe(run, pid, combat, enemy) {
   const hpRatio = clamp(enemy.currentHp / Math.max(1, template.maxHp), 0.05, 1)
   const manaRatio = clamp(enemy.currentMana / Math.max(1, template.maxMana || 1), 0, 1)
   const slots = combatFoes(combat).map((foe) => foe.foeSlot ?? 0)
+  // (sonné par une explosion : cela ne vaut que pour le combat qu'il ouvre lui-même)
+  delete enemy.shaken
   const foe = {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
@@ -1386,7 +1418,7 @@ function openHellPortal(run, pid, mapState, npc) {
   const me = playerOf(run, pid)
   const map = mapOf(run, me.mapId)
   const taken = new Set()
-  for (const entity of [mapState.exit, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...mapState.resources, ...mapState.enemies.filter((enemy) => enemy.alive), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
+  for (const entity of [mapState.exit, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...mapState.resources, ...(mapState.obstacles ?? []), ...mapState.enemies.filter((enemy) => enemy.alive), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
     if (entity) taken.add(toKey(entity.x, entity.y))
   }
   const spot = findNearestWalkable(map, npc.x, npc.y, taken, mapState.tiles)
@@ -2152,10 +2184,12 @@ function respawnCell(run, pid) {
   const map = currentMap(run, pid)
   const foes = mapState.enemies.filter((enemy) => enemy.alive)
   const taken = new Set([...mapState.npcs, ...mapState.chests.filter((chest) => !chest.opened), ...foes].map((entry) => toKey(entry.x, entry.y)))
+  // (une case qu'on rejoint à pied depuis le départ : jamais derrière un obstacle encore fermé)
+  const reachable = walkingDistances(map, arrivalTiles(mapState), [start])
   let best = null
   mapState.tiles.forEach((row, y) => {
     for (let x = 0; x < row.length; x += 1) {
-      if (!inClear(x, y) || !mapIsWalkable(map, x, y, mapState.tiles) || taken.has(toKey(x, y))) continue
+      if (!inClear(x, y) || !reachable.has(toKey(x, y)) || taken.has(toKey(x, y))) continue
       const crowded = foes.some((enemy) => Math.abs(enemy.x - x) + Math.abs(enemy.y - y) <= 1)
       const score = Math.hypot(x - start.x, y - start.y) + (crowded ? 1000 : 0)
       if (!best || score < best.score) best = { x, y, score }
@@ -2170,13 +2204,27 @@ function respawnCell(run, pid) {
  * L'événement d'un étage qu'on vient de créer, ou null. Pose ce qu'il lui faut sur la carte : un
  * monstre d'élite, des dormeurs, des indices, une cage et son geôlier, un cercle rituel, un autel.
  */
-function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, counters = {}) {
+function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, counters = {}, artisans = []) {
   const index = MAP_ORDER.indexOf(mapId)
+  // (un monstre furtif ne dort pas et ne garde pas de prisonnier : on ne le verrait pas)
+  const basics = enemies.filter((enemy) => !enemy.isBoss && !enemy.stealth)
+  // un artisan du campement est enfermé ici : sa cage prend la place de l'événement de l'étage,
+  // dès la première carte, et sur chaque carte suivante tant qu'il n'est pas libre
+  const captive = index >= 0 ? artisans.map((id) => ARTISANS[id]).find((artisan) => artisan?.way === 'rescue' && index >= artisan.fromMap) : null
+  if (captive && basics.length) {
+    const cell = takeCellFromPool(pool, blocked, start, 4)
+    if (cell) {
+      blocked.add(toKey(cell.x, cell.y))
+      const jailer = randomChoice(basics)
+      jailer.jailer = true
+      const npc = { id: uid('prisoner'), name: captive.name, role: 'prisoner', artisan: captive.id, portrait: captive.portrait, dialogue: captive.caged, x: cell.x, y: cell.y }
+      npcs.push(npc)
+      return { kind: 'prisoner', status: 'active', npcId: npc.id, jailerId: jailer.id, key: false, artisan: captive.id }
+    }
+  }
   if (index < 1 || !chance(EVENT_RULES.chance)) {
     return null
   }
-  // (un monstre furtif ne dort pas et ne garde pas de prisonnier : on ne le verrait pas)
-  const basics = enemies.filter((enemy) => !enemy.isBoss && !enemy.stealth)
   const kinds = ['treasure']
   if ((map.enemies ?? []).length) kinds.push('elite', 'altar')
   if (basics.length >= 2) kinds.push('sleepers')
@@ -2265,7 +2313,8 @@ export function floorEventOf(run, mapId) {
   } else if (event.kind === 'treasure') {
     progress = event.status === 'done' ? 'Trésor découvert' : `Indices ${event.clues.filter((clue) => clue.found).length}/${event.clues.length}`
   } else if (event.kind === 'prisoner') {
-    progress = event.status === 'done' ? 'Prisonnier libéré' : event.key ? 'Clé trouvée : ouvre la cage' : 'Le geôlier a la clé'
+    const who = ARTISANS[event.artisan]?.name
+    progress = event.status === 'done' ? (who ? `${who} a rejoint le campement` : 'Prisonnier libéré') : event.key ? 'Clé trouvée : ouvre la cage' : 'Le geôlier a la clé'
   } else if (event.kind === 'ritual') {
     progress = event.status === 'done' ? 'Rituel interrompu' : event.status === 'failed' ? 'Rituel achevé : boss renforcé' : `${event.stepsLeft} pas avant la fin`
   } else if (event.kind === 'mist') {
@@ -2273,6 +2322,11 @@ export function floorEventOf(run, mapId) {
     progress = event.status === 'done' ? 'Boss vaincu à temps' : event.status === 'failed' ? 'La brume a tout couvert' : `Brume ${Math.min(width, event.covered)}/${width}`
   } else if (event.kind === 'altar') {
     progress = event.status === 'done' ? 'Autel sauvé' : event.wave >= event.waves ? 'Le meneur' : `Vague ${event.wave + 1}/${event.waves}`
+  }
+  // (la cage d'un artisan du campement : on dit qui il est)
+  const captive = event.kind === 'prisoner' ? ARTISANS[event.artisan] : null
+  if (captive) {
+    return { id: def.id, name: captive.name, text: `${captive.name} est en cage ici. Le geôlier — un des monstres de l’étage — a la clé.`, status: event.status, progress }
   }
   return { id: def.id, name: def.name, text: def.text, status: event.status, progress }
 }
@@ -2289,7 +2343,7 @@ function dropRewardChest(run, mapId, at, rarityBias) {
   const mapState = run.world.maps[mapId]
   const map = mapOf(run, mapId)
   const taken = new Set()
-  for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests, ...mapState.resources, ...mapState.traps.filter((trap) => !trap.triggered), ...mapState.enemies.filter((enemy) => enemy.alive), ...leversOf(currentMapById(mapId), mapState), ...coopCells(mapState), ...playersOnMap(run, mapId).map((player) => player.position)]) {
+  for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests, ...mapState.resources, ...(mapState.obstacles ?? []), ...mapState.traps.filter((trap) => !trap.triggered), ...mapState.enemies.filter((enemy) => enemy.alive), ...leversOf(currentMapById(mapId), mapState), ...coopCells(mapState), ...playersOnMap(run, mapId).map((player) => player.position)]) {
     if (entity) taken.add(toKey(entity.x, entity.y))
   }
   const spot = taken.has(toKey(at.x, at.y)) || !mapIsWalkable(map, at.x, at.y, mapState.tiles) ? findNearestWalkable(map, at.x, at.y, taken, mapState.tiles) : { x: at.x, y: at.y }
@@ -2353,6 +2407,7 @@ function noteEventKill(run, pid, enemyId, participants) {
   const mapState = run.world.maps[me.mapId]
   const event = mapState?.event
   const enemy = mapState?.enemies.find((entry) => entry.id === enemyId)
+  if (enemy?.runeCarrier) grantRuneKey(run, me.mapId, mapState, 'Le monstre portait une clé runique : la porte runique de l’étage peut s’ouvrir.')
   if (!event || !enemy) return
   if (event.kind === 'elite' && enemy.elite && event.status === 'active') {
     event.status = 'done'
@@ -2391,6 +2446,10 @@ export function freePrisoner(run, pid, npcId) {
   if (!withinReach(run, pid, npc)) return { ok: false, reason: 'Approche-toi de la cage.' }
   if (!event.key) return { ok: false, reason: 'La cage est verrouillée : le geôlier a la clé.' }
   event.status = 'done'
+  if (ARTISANS[event.artisan]) {
+    // un artisan : il ne reste pas là, il part pour le campement et y ouvre son bâtiment
+    return { ok: true, npcId, ...welcomeArtisan(run, event.artisan) }
+  }
   const gold = 40 + 25 * Math.max(0, MAP_ORDER.indexOf(me.mapId))
   me.gold += gold
   // libre, il déballe ce qu'il avait caché : il devient un marchand ambulant
@@ -2536,7 +2595,7 @@ function liftSiege(run, mapId, silent = false) {
 
 /** Tous les leviers d'une carte : ceux de son plan, celui de sa cache secrète (voir placeHiddenCache), ceux de son défi à plusieurs. */
 function leversOf(map, mapState) {
-  return [...(map?.levers ?? []), ...(mapState?.cacheLevers ?? []), ...(mapState?.coop?.levers ?? [])]
+  return [...(map?.levers ?? []), ...(mapState?.cacheLevers ?? []), ...(mapState?.coop?.levers ?? []), ...(mapState?.obstacleLevers ?? [])]
 }
 
 /** Les cases que tient le défi à plusieurs d'une carte : sa herse, sa réserve, sa dalle (ses leviers sont dans leversOf). */
@@ -2560,6 +2619,8 @@ function placeHiddenCache(map, tiles, pool, blocked, start) {
   for (let y = 1; y < map.height - 1; y += 1) {
     for (let x = 1; x < map.width - 2; x += 1) {
       if (tiles[y][x] !== '#') continue
+      // (pas contre l'obstacle d'une zone : la niche s'ouvrirait dessus)
+      if (mapNeighbors(x, y).some(([nx, ny]) => tiles[ny]?.[nx] === OBSTACLE_TILE)) continue
       const doors = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => floor(x + dx, y + dy))
       if (doors.length !== 1) continue
       const door = { x: x + doors[0][0], y: y + doors[0][1] }
@@ -2646,9 +2707,15 @@ function quarterOf(point) {
  * 16 × 12 cases, un mur tout autour, une salle par quart — retournée au hasard —, et entre elles une
  * bande de mur épaisse de deux cases que percent trois ou quatre couloirs. Trois suffisent à tout
  * relier ; le quatrième ferme la boucle. `arenaAt` : le quart qui reçoit une salle dégagée (celle du
- * boss), ou null. Rend { tiles, rooms: [l'identifiant de la salle de chaque quart], arena: { x, y, width, height } | null }.
+ * boss), ou null.
+ * Les autres quarts reçoivent souvent une zone à obstacles (voir ZONES) : `mapIndex` dit lesquelles
+ * peuvent sortir (null : aucune), `several` ouvre celles qui se jouent à plusieurs, `startAt` est le
+ * quart où l'on arrive (pas de zone dangereuse là). Une zone est retournée pour que ses portes
+ * donnent sur les couloirs ; ses marques sont relevées dans `features`.
+ * Rend { tiles, rooms: [l'identifiant de la salle de chaque quart], arena: { x, y, width, height } | null,
+ * features: [{ mark, x, y, quarter }] }.
  */
-function assembleFloor(arenaAt = null) {
+function assembleFloor(arenaAt = null, { mapIndex = null, several = false, startAt = null } = {}) {
   const width = MAP_EXTENSION_WIDTH
   const height = MAP_EXTENSION_HEIGHT
   const grid = Array.from({ length: height }, () => Array.from({ length: width }, () => '#'))
@@ -2659,15 +2726,28 @@ function assembleFloor(arenaAt = null) {
     { x: width - 1 - ROOM_WIDTH, y: height - 1 - ROOM_HEIGHT },
   ]
   const rooms = []
+  const features = []
   // la salle du boss d'abord : les salles dégagées ne doivent pas être prises ailleurs avant elle
   const order = arenaAt == null ? [0, 1, 2, 3] : [arenaAt, ...[0, 1, 2, 3].filter((quarter) => quarter !== arenaAt)]
   for (const quarter of order) {
+    const zones = mapIndex == null || quarter === arenaAt
+      ? []
+      : ZONES.filter((zone) => mapIndex >= zone.from && !rooms.includes(zone.id) && (!zone.coop || several) && (!zone.danger || quarter !== startAt))
+    const zone = zones.length && chance(ASSEMBLY.zoneChance) ? randomChoice(zones) : null
     const choices = (quarter === arenaAt ? ROOMS.filter((room) => room.arena) : ROOMS).filter((room) => !rooms.includes(room.id))
-    const room = randomChoice(choices)
-    const tiles = transformTiles(room.tiles, randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', ROOM_WIDTH, ROOM_HEIGHT)
+    const room = zone ?? randomChoice(choices)
+    const tiles = zone
+      ? transformTiles(zone.tiles, ZONE_FLIPS[quarter], ROOM_WIDTH, ROOM_HEIGHT)
+      : transformTiles(room.tiles, randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', ROOM_WIDTH, ROOM_HEIGHT)
     const origin = origins[quarter]
     for (let y = 0; y < ROOM_HEIGHT; y += 1) {
-      for (let x = 0; x < ROOM_WIDTH; x += 1) grid[origin.y + y][origin.x + x] = tiles[y][x]
+      for (let x = 0; x < ROOM_WIDTH; x += 1) {
+        const mark = tiles[y][x]
+        // (dans une zone, tout ce qui n'est ni mur ni sol ordinaire est une marque : l'eau de ses douves aussi)
+        const plain = mark === '#' || mark === '.' || (!zone && mark === '~')
+        grid[origin.y + y][origin.x + x] = plain || mark === '~' ? mark : (ZONE_TILES[mark] ?? '.')
+        if (!plain) features.push({ mark, x: origin.x + x, y: origin.y + y, quarter })
+      }
     }
     rooms[quarter] = room.id
   }
@@ -2690,16 +2770,109 @@ function assembleFloor(arenaAt = null) {
     tiles: grid.map((row) => row.join('')),
     rooms,
     arena: arenaAt == null ? null : { ...origins[arenaAt], width: ROOM_WIDTH, height: ROOM_HEIGHT },
+    features,
   }
 }
 
-function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }, { shrineWanted = true } = {}) {
+/** Le retournement qui tourne les portes d'une zone vers les couloirs, pour chaque quart de la carte. */
+const ZONE_FLIPS = ['none', 'flip_x', 'flip_y', 'flip_xy']
+
+/** La case que laisse sur la carte chaque marque d'une zone (voir ZONES) ; toute autre marque : du sol. */
+const ZONE_TILES = { R: OBSTACLE_TILE, B: OBSTACLE_TILE, W: OBSTACLE_TILE, G: OBSTACLE_TILE, N: OBSTACLE_TILE, K: OBSTACLE_TILE, H: OBSTACLE_TILE, O: OBSTACLE_TILE, C: '#', P: '~', Q: '~', D: '~' }
+
+/** La ressource rare de la région de la carte de rang `mapIndex` (celle de son palier), ou une veine. */
+function regionalRareType(mapIndex) {
+  const rule = [...REGIONAL_NODES].reverse().find((entry) => entry.type !== 'mushroom' && mapIndex >= entry.fromMap)
+  return rule?.type ?? 'ore'
+}
+
+/** Un filon de zone ou de recoin (`zone: true`) : la ressource rare de la région, avec ses charges habituelles. */
+function regionalRareNode(mapIndex, cell) {
+  const type = regionalRareType(mapIndex)
+  const charges = REGIONAL_NODES.find((entry) => entry.type === type)?.charges ?? CRACK_RULES.veinCharges
+  return { id: uid('resource'), type, x: cell.x, y: cell.y, charges, zone: true }
+}
+
+/**
+ * Pose sur un étage ce que dessinent ses zones : obstacles, leviers, coffres, filons, monstres
+ * endormis… `features` : les marques relevées par assembleFloor ; `into` : les listes de l'étage,
+ * qu'on complète ({ resources, chests, barrels, cracks, traps, enemies, obstacles, obstacleLevers }) ;
+ * `dx` : le décalage d'une partie de carte ajoutée à droite. Rend les cases réservées (« x,y »).
+ */
+function buildZoneFeatures(map, mapIndex, features, into, dx = 0) {
+  const made = new Map()
+  const inRoom = (feature, marks) => features.filter((entry) => entry.quarter === feature.quarter && marks.includes(entry.mark))
+  const work = (type, cell) => {
+    const resource = { id: uid(type), type, x: cell.x, y: cell.y, charges: 1 }
+    into.resources.push(resource)
+    return resource
+  }
+  const gear = (kind, cell, extra = {}) => {
+    const obstacle = { id: uid(kind), kind, x: cell.x, y: cell.y, open: false, ...extra }
+    into.obstacles.push(obstacle)
+    return obstacle
+  }
+  for (const feature of features) {
+    const cell = { x: feature.x + dx, y: feature.y }
+    const chest = (extra = {}) => into.chests.push({ id: uid('chest_zone'), x: cell.x, y: cell.y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true, zone: true, ...extra })
+    if (feature.mark === 'R') made.set(feature, work('rubble', cell))
+    else if (feature.mark === 'B') work('brambles', cell)
+    else if (feature.mark === 'W') work('web', cell)
+    else if (feature.mark === 'G') made.set(feature, work('grate', cell))
+    else if (feature.mark === 'm') work('mound', cell)
+    else if (feature.mark === 'C') into.cracks.push({ id: uid('crack'), x: cell.x, y: cell.y, broken: false, hides: 'room', zone: true })
+    else if (feature.mark === 'P') gear('bridge', cell, { cost: { wood: OBSTACLE_RULES.bridgeWood }, paid: {} })
+    else if (feature.mark === 'Q') gear('bridge', cell, { cost: { wood: OBSTACLE_RULES.coopBridgeWood }, paid: {}, share: OBSTACLE_RULES.coopBridgeShare })
+    else if (feature.mark === 'D') made.set(feature, gear('drawbridge', cell))
+    else if (feature.mark === 'F') gear('rope', cell, { open: true })
+    else if (feature.mark === 'N') gear('dark', cell, { group: `dark_${dx}_${feature.quarter}` })
+    else if (feature.mark === 'T') gear('brazier', cell, { open: true })
+    else if (feature.mark === 'K') gear('rune_door', cell)
+    else if (feature.mark === 'H') made.set(feature, gear('slab', cell))
+    else if (feature.mark === '_') made.set(feature, gear('plate', cell, { open: true }))
+    else if (feature.mark === 'c') chest()
+    else if (feature.mark === '$') chest({ purse: true, rarityBias: null })
+    else if (feature.mark === 'v') into.resources.push({ id: uid('resource'), type: 'ore', x: cell.x, y: cell.y, charges: CRACK_RULES.veinCharges, zone: true })
+    else if (feature.mark === 'g') into.resources.push(regionalRareNode(mapIndex, cell))
+    else if (feature.mark === 't') into.resources.push({ id: uid('resource'), type: 'tree', x: cell.x, y: cell.y, charges: 2, zone: true })
+    else if (feature.mark === 'b') into.barrels.push({ id: uid('barrel'), x: cell.x, y: cell.y, zone: true })
+    else if (feature.mark === '^') into.traps.push({ id: uid('trap_spike'), type: 'spike', x: cell.x, y: cell.y, triggered: false })
+    else if (feature.mark === 'M' && (map.enemies ?? []).length) {
+      into.enemies.push({ ...createEnemyInstance({ id: uid('enemy'), templateId: randomChoice(map.enemies).templateId }, cell, false), asleep: true, zone: true })
+    }
+  }
+  // le levier d'une zone commande son pont-levis, sinon sa grille
+  for (const feature of features.filter((entry) => entry.mark === 'L')) {
+    const target = inRoom(feature, ['D']).map((entry) => made.get(entry))[0] ?? inRoom(feature, ['G']).map((entry) => made.get(entry))[0]
+    if (target) into.obstacleLevers.push({ id: uid('lever'), x: feature.x + dx, y: feature.y, opens: target.id })
+  }
+  // le rocher : sa rigole va tout droit jusqu'à la dalle, qui lève la herse de la zone
+  for (const feature of features.filter((entry) => entry.mark === 'O')) {
+    const plate = inRoom(feature, ['_'])[0]
+    if (!plate || (plate.x !== feature.x && plate.y !== feature.y)) continue
+    const lane = []
+    const steps = Math.abs(plate.x - feature.x) + Math.abs(plate.y - feature.y)
+    for (let step = 0; step <= steps; step += 1) {
+      lane.push({ x: feature.x + dx + Math.sign(plate.x - feature.x) * step, y: feature.y + Math.sign(plate.y - feature.y) * step })
+    }
+    const slab = inRoom(feature, ['H']).map((entry) => made.get(entry))[0]
+    gear('rock', { x: feature.x + dx, y: feature.y }, { lane, at: 0, opens: slab?.id ?? null, set: false })
+  }
+  return features.map((feature) => toKey(feature.x + dx, feature.y))
+}
+
+function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }, { shrineWanted = true, artisans = [], several = false } = {}) {
   const map = currentMapById(mapId)
   const layoutVariant = map.noVariants ? 'none' : (randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none')
   // un étage assemblé à partir de salles plutôt que le plan dessiné (voir ASSEMBLY) : le départ, la
   // sortie et les portails gardent leurs coins, retournés comme d'habitude, et se posent sur le nouveau plan
+  const mapIndex = MAP_ORDER.indexOf(mapId)
   const assembly = canAssemble(mapId, map) && chance(ASSEMBLY.chance)
-    ? assembleFloor(quarterOf(transformPoint(map.exit, layoutVariant, map.width, map.height)))
+    ? assembleFloor(quarterOf(transformPoint(map.exit, layoutVariant, map.width, map.height)), {
+      mapIndex,
+      several,
+      startAt: quarterOf(transformPoint(map.start, layoutVariant, map.width, map.height)),
+    })
     : null
   const tiles = assembly ? assembly.tiles : transformTiles(map.tiles, layoutVariant, map.width, map.height)
   const transformedStart = transformPoint(map.start, layoutVariant, map.width, map.height)
@@ -2708,6 +2881,8 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   const noSpawnZones = transformedNoSpawnZones(map, layoutVariant)
 
   const blocked = new Set()
+  // les cases que dessinent les zones de l'étage sont réservées : rien d'autre ne s'y pose, pas même le départ
+  for (const feature of assembly?.features ?? []) blocked.add(toKey(feature.x, feature.y))
   const start = findNearestWalkable(map, transformedStart.x, transformedStart.y, blocked, tiles)
   blocked.add(toKey(start.x, start.y))
 
@@ -2965,9 +3140,82 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   }
 
   // l'événement facultatif de l'étage, tiré en tout dernier
-  const event = rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, spawnCounters)
+  const event = rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, spawnCounters, artisans)
+  // un artisan qui n'a pas encore rejoint le campement, et qui demande un service plutôt qu'une clé
+  const asker = MAP_ORDER.includes(mapId)
+    ? artisans.map((id) => ARTISANS[id]).find((artisan) => artisan?.way === 'quest' && MAP_ORDER.indexOf(mapId) >= artisan.fromMap)
+    : null
+  if (asker) {
+    const cell = takeCellFromPool(pool, blocked, start, 3)
+    if (cell) {
+      blocked.add(toKey(cell.x, cell.y))
+      npcs.push({ id: uid('artisan'), name: asker.name, role: 'artisan', artisan: asker.id, portrait: asker.portrait, dialogue: asker.asks, x: cell.x, y: cell.y })
+    }
+  }
 
-  const levers = Object.fromEntries(leversOf(map, { cacheLevers }).map((l) => [l.id, false]))
+  // ce qui se mine et ce qui se fait sauter, après tout le reste (rien de ce qui précède ne change) :
+  // des parois de salpêtre, des murs fissurés sur leurs niches, parfois un tonneau de poudre devant
+  let cracks = []
+  let barrels = []
+  if (livingTraps) {
+    const veins = placeSaltpeter(map, tiles, pool, blocked, start)
+    // (le filon riche vaut aussi pour le salpêtre)
+    if (modifiers.includes('rich_vein')) for (const vein of veins) vein.charges *= 2
+    resources.push(...veins)
+    const leverWalls = [...leversOf(map, { cacheLevers }).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]
+    ;({ cracks, barrels } = placeCracks(map, tiles, blocked, start, { avoid: leverWalls, firstMap: mapId === MAP_ORDER[0] }))
+    // … et ce qui ne pousse que dans la région de cette carte (champignons, gemmes, cristal de brume…)
+    const nodes = placeRegionalNodes(map, tiles, pool, blocked, start, MAP_ORDER.indexOf(mapId), { fog: modifiers.includes('thick_mist') })
+    if (modifiers.includes('rich_vein')) for (const node of nodes) node.charges *= 2
+    resources.push(...nodes)
+  }
+
+  // ── les obstacles, en tout dernier : ce que dessinent les zones de l'étage, les coffres enfouis,
+  // un recoin scellé, puis le passage clé — qui doit voir tout ce qui est déjà posé ──
+  const obstacles = []
+  const obstacleLevers = []
+  let passage = null
+  const drawnResources = resources.length
+  if (assembly?.features.length) {
+    buildZoneFeatures(map, mapIndex, assembly.features, { resources, chests, barrels, cracks, traps, enemies, obstacles, obstacleLevers })
+  }
+  if (livingTraps && mapIndex >= 0) {
+    // le seuil d'une fissure, d'une niche ou d'un mur à levier reste libre : rien ne s'y pose plus
+    for (const wall of [...cracks, ...leversOf(map, { cacheLevers }).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) {
+      for (const [nx, ny] of mapNeighbors(wall.x, wall.y)) blocked.add(toKey(nx, ny))
+    }
+    // … pas plus que la dalle et le mur d'une herse, ni la course d'un rocher
+    for (const trap of traps) {
+      for (const cell of [trap, trap.gate, trap.from]) {
+        if (cell) blocked.add(toKey(cell.x, cell.y))
+      }
+      if (trap.type !== 'boulder' || !trap.from || !trap.dir) continue
+      for (let x = trap.from.x, y = trap.from.y; mapIsWalkable(map, x, y, tiles); x += trap.dir.dx, y += trap.dir.dy) blocked.add(toKey(x, y))
+    }
+    resources.push(...placeMounds(map, tiles, pool, blocked, start))
+    placeNook(map, mapIndex, tiles, blocked, start, { resources, chests })
+    // (le filon riche vaut aussi pour les filons des zones et des recoins)
+    if (modifiers.includes('rich_vein')) {
+      for (const resource of resources.slice(drawnResources)) {
+        if (resource.zone) resource.charges *= 2
+      }
+    }
+    const kept = { tiles: [...tiles], resources: resources.length, barrels: barrels.length, obstacles: obstacles.length, obstacleLevers: obstacleLevers.length }
+    const walls = [...leversOf(map, { cacheLevers }).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]
+    passage = placeKeyPassage(map, mapIndex, tiles, start, exit, blocked, { resources, barrels, obstacles, obstacleLevers }, { traps, modifiers, event, cracks, walls })
+    // (la règle des passages clés : on ne reste jamais bloqué — s'il ne s'ouvrait pas avec les outils de
+    // départ, on le retire : l'étage se joue sans passage clé)
+    if (passage && !floorOpens(map, { tiles, resources, obstacles, obstacleLevers }, start, exit)) {
+      tiles.splice(0, tiles.length, ...kept.tiles)
+      resources.length = kept.resources
+      barrels.length = kept.barrels
+      obstacles.length = kept.obstacles
+      obstacleLevers.length = kept.obstacleLevers
+      passage = null
+    }
+  }
+
+  const levers = Object.fromEntries(leversOf(map, { cacheLevers, obstacleLevers }).map((l) => [l.id, false]))
 
   return {
     layoutVariant,
@@ -2994,6 +3242,19 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     cacheLevers,
     modifiers,
     event,
+    // murs fissurés, tonneaux de poudre, mèches qui brûlent, dernières explosions (voir explode)
+    cracks,
+    barrels,
+    bombs: [],
+    blasts: [],
+    blastSeq: 0,
+    // les obstacles à mécanisme (ponts, galeries obscures, portes runiques, rochers…), leurs leviers,
+    // et les derniers effets à montrer sur chaque écran (voir pushFx)
+    obstacles,
+    obstacleLevers,
+    fx: [],
+    fxSeq: 0,
+    ...(passage ? { passage } : {}),
     // les salles d'un étage assemblé, quart par quart (absent d'un étage qui suit son plan)
     ...(assembly ? { assembled: assembly.rooms } : {}),
     // la zone claire d'un étage où la brume se referme
@@ -3050,18 +3311,28 @@ function addMapPart(run, mapId) {
   const part = map.width
   const base = state.width ?? part
   // un étage assemblé à partir de salles reçoit, une fois sur deux, des parties assemblées elles aussi
-  const layout = Array.isArray(state.assembled) && chance(ASSEMBLY.partChance)
-    ? assembleFloor().tiles
+  const assembly = Array.isArray(state.assembled) && chance(ASSEMBLY.partChance)
+    ? assembleFloor(null, { mapIndex: MAP_ORDER.indexOf(mapId), several: true })
+    : null
+  const layout = assembly
+    ? assembly.tiles
     : transformTiles(randomChoice(MAP_EXTENSION_LAYOUTS), randomChoice(MAP_LAYOUT_VARIANTS) ?? 'none', part, map.height)
   const grid = state.tiles.map((row, y) => [...String(row).padEnd(base, '#').slice(0, base), ...layout[y]])
+  // les cases que dessinent les zones de la nouvelle partie : on n'y perce pas, on n'y pose rien d'autre
+  const reserved = new Set((assembly?.features ?? []).map((feature) => toKey(feature.x + base, feature.y)))
 
-  // Où percer : de part et d'autre du mur commun, jusqu'à la première case de sol.
-  const reachable = walkingDistances(map, state.tiles, [state.start ?? map.start])
+  // Où percer : de part et d'autre du mur commun, jusqu'à la première case de sol. Ce qu'on rejoint
+  // à pied se compte passage clé ouvert (on l'ouvre toujours) ; `near` : le côté du départ, ce qu'on
+  // rejoint sans l'ouvrir — tout le reste ouvert, pour qu'aucun obstacle de zone ne fasse un détour.
+  const reachable = walkingDistances(map, openedTiles(state), [state.start ?? map.start])
+  const near = walkingDistances(map, keySideTiles(map, state), [state.start ?? map.start])
   // Un passage ne s'ouvre pas sur un portail, un PNJ ou un coffre : il faudrait marcher dessus pour passer.
   const occupied = new Set()
-  for (const entity of [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.npcs ?? []), ...(state.chests ?? []), ...(state.resources ?? []), ...(state.traps ?? []), ...leversOf(map, state), ...coopCells(state)]) {
+  for (const entity of [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.npcs ?? []), ...(state.chests ?? []), ...(state.resources ?? []), ...(state.obstacles ?? []), ...(state.traps ?? []), ...leversOf(map, state), ...coopCells(state)]) {
     if (entity) occupied.add(toKey(entity.x, entity.y))
   }
+  // … ni ne perce une case du passage clé (l'eau d'une rivière sans pont ni gué y comprise)
+  for (const [x, y] of state.passage?.cells ?? []) occupied.add(toKey(x, y))
   const candidates = []
   for (let y = 1; y < map.height - 1; y += 1) {
     // à gauche, on reste dans la dernière partie ; à droite, dans la nouvelle
@@ -3072,23 +3343,34 @@ function addMapPart(run, mapId) {
     if (left <= base - part || right >= base + part - 1 || !reachable.has(toKey(left, y))) {
       continue
     }
-    // une case percée ne doit toucher aucune zone encore fermée de la première partie
+    // une case percée ne doit toucher aucune zone encore fermée de la première partie, ni rien de
+    // l'autre côté du passage clé : le passage percé relierait les deux côtés
     let opensClosedArea = false
     for (let x = left + 1; x < base; x += 1) {
       for (const ny of [y - 1, y + 1]) {
-        if (grid[ny]?.[x] === '.' && !reachable.has(toKey(x, ny))) opensClosedArea = true
+        if (grid[ny]?.[x] !== '.') continue
+        if (!reachable.has(toKey(x, ny)) || near.has(toKey(x, ny)) !== near.has(toKey(left, y))) opensClosedArea = true
+      }
+    }
+    // … ni traverser un obstacle, une herse ou le recoin d'une zone, d'un côté comme de l'autre
+    for (let x = left; x <= right; x += 1) {
+      if (grid[y][x] === OBSTACLE_TILE || grid[y][x] === GATE_TILE || reserved.has(toKey(x, y)) || (x > left && x < right && occupied.has(toKey(x, y)))) opensClosedArea = true
+      for (const ny of [y - 1, y + 1]) {
+        if (x >= base && reserved.has(toKey(x, ny)) && grid[ny]?.[x] === '.') opensClosedArea = true
       }
     }
     if (!opensClosedArea) {
-      candidates.push({ y, left, right, cost: base - 1 - left + (right - base), clear: !occupied.has(toKey(left, y)) })
+      candidates.push({ y, left, right, cost: base - 1 - left + (right - base), clear: !occupied.has(toKey(left, y)), near: near.has(toKey(left, y)) })
     }
   }
   if (!candidates.length) {
     return false
   }
-  if (candidates.some((entry) => entry.clear)) {
-    candidates.splice(0, candidates.length, ...candidates.filter((entry) => entry.clear))
-  }
+  // tous les passages du même côté du passage clé — il ne se contourne pas par la partie voisine —, celui
+  // du départ de préférence ; mais d'abord, un passage qui ne débouche pas sur une case occupée
+  const sides = [candidates.filter((entry) => entry.near), candidates.filter((entry) => !entry.near)]
+  const side = [...sides.map((list) => list.filter((entry) => entry.clear)), ...sides].find((list) => list.length)
+  candidates.splice(0, candidates.length, ...side)
   const cheapest = (list) => {
     const cost = Math.min(...list.map((entry) => entry.cost))
     return randomChoice(list.filter((entry) => entry.cost === cost))
@@ -3113,12 +3395,16 @@ function addMapPart(run, mapId) {
     for (let x = gate.left; x <= gate.right; x += 1) {
       blocked.add(toKey(x, gate.y))
     }
-    for (let dy = -2; dy <= 2; dy += 1) {
-      for (let dx = 0; dx <= 2 - Math.abs(dy); dx += 1) {
-        blocked.add(toKey(gate.right + dx, gate.y + dy))
+    // (… tout du long de ce qu'on a percé dans la nouvelle partie : un passage qui traverse une mare débouche plus loin)
+    for (let x = base; x <= gate.right; x += 1) {
+      for (let dy = -2; dy <= 2; dy += 1) {
+        for (let dx = 0; dx <= 2 - Math.abs(dy); dx += 1) {
+          blocked.add(toKey(x + dx, gate.y + dy))
+        }
       }
     }
   }
+  for (const key of reserved) blocked.add(key)
   const pool = walkablePool(wide, state.tiles, blocked).filter((cell) => cell.x >= base)
   const door = { x: gates[0].right, y: gates[0].y }
 
@@ -3156,6 +3442,21 @@ function addMapPart(run, mapId) {
   state.resources.push(
     ...placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y })),
   )
+  // … et le matériau du palier de la région (cristal, ossements, cocon) : à plusieurs, chacun a de quoi forger
+  state.resources.push(...placeRegionalNodes(wide, state.tiles, pool, blocked, door, MAP_ORDER.indexOf(mapId), { sure: true }))
+  // ce que dessinent les zones de la nouvelle partie
+  if (assembly?.features.length) {
+    state.obstacles ??= []
+    state.obstacleLevers ??= []
+    state.cracks ??= []
+    state.barrels ??= []
+    const known = new Set(state.obstacleLevers.map((lever) => lever.id))
+    buildZoneFeatures(map, MAP_ORDER.indexOf(mapId), assembly.features, state, base)
+    state.levers ??= {}
+    for (const lever of state.obstacleLevers) {
+      if (!known.has(lever.id)) state.levers[lever.id] = false
+    }
+  }
   if (state.storm) growStorm(state)
   return true
 }
@@ -3178,10 +3479,10 @@ function scatterNpcs(run, mapId, part) {
   }
   const wide = mapOf(run, mapId)
   const start = state.start ?? map.start
-  const reachable = walkingDistances(wide, state.tiles, [start])
+  const reachable = walkingDistances(wide, openedTiles(state), [start])
   const taken = new Set()
   const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
-  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state)]) {
+  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.obstacles ?? []), ...(state.enemies ?? []), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state)]) {
     hold(entity)
   }
   for (const trap of state.traps ?? []) {
@@ -3246,10 +3547,10 @@ function addTwinBoss(run, mapId) {
   }
   const wide = mapOf(run, mapId)
   const start = state.start ?? map.start
-  const reachable = walkingDistances(wide, state.tiles, [start])
+  const reachable = walkingDistances(wide, openedTiles(state), [start])
   const taken = new Set()
   const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
-  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state)]) {
+  for (const entity of [start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.obstacles ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state)]) {
     hold(entity)
   }
   for (const trap of state.traps ?? []) {
@@ -3299,7 +3600,7 @@ function heldCells(run, mapId) {
   const wide = mapOf(run, mapId)
   const taken = new Set()
   const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
-  for (const entity of [state.start ?? map.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state), ...(state.coop?.walls ?? []), ...(state.cacheLevers ?? []).map((lever) => lever.cache), ...(state.event?.clues ?? []), state.event?.treasure]) {
+  for (const entity of [state.start ?? map.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...(state.chests ?? []), ...(state.resources ?? []), ...(state.obstacles ?? []), ...(state.enemies ?? []).filter((enemy) => enemy.alive), ...(state.npcs ?? []), ...leversOf(map, state), ...coopCells(state), ...(state.coop?.walls ?? []), ...(state.cacheLevers ?? []).map((lever) => lever.cache), ...(state.event?.clues ?? []), state.event?.treasure]) {
     hold(entity)
   }
   for (const trap of state.traps ?? []) {
@@ -3310,7 +3611,9 @@ function heldCells(run, mapId) {
   for (const player of playerList(run)) {
     if (player.mapId === mapId) hold(player.position)
   }
-  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) {
+  for (const charge of [...(state.barrels ?? []), ...(state.bombs ?? [])]) hold(charge)
+  // (un mur qui s'ouvrira, une fissure, un obstacle debout : ni dessus, ni contre)
+  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? []), ...standingCracks(state), ...standingObstacles(state)]) {
     hold(wall)
     for (const [nx, ny] of mapNeighbors(wall.x, wall.y)) hold({ x: nx, y: ny })
   }
@@ -3337,7 +3640,7 @@ function addSnares(run, mapId) {
   const start = state.start ?? map.start
   const taken = heldCells(run, mapId)
   const cells = []
-  for (const [key, steps] of walkingDistances(wide, state.tiles, [start])) {
+  for (const [key, steps] of walkingDistances(wide, openedTiles(state), [start])) {
     const [x, y] = key.split(',').map(Number)
     const local = x % map.width
     if (steps >= 6 && !taken.has(key) && local >= 2 && local <= map.width - 3) cells.push({ x, y })
@@ -3378,11 +3681,13 @@ function addCoopChallenge(run, mapId) {
   const wide = mapOf(run, mapId)
   const tiles = state.tiles
   const start = state.start ?? map.start
-  const reachable = walkingDistances(wide, tiles, [start])
+  // (ce qu'on rejoint à pied se compte passage clé ouvert : la réserve ne doit jamais le fermer derrière sa herse)
+  const plan = openedTiles(state)
+  const reachable = walkingDistances(wide, plan, [start])
   const taken = new Set()
   const hold = (entity) => entity && taken.add(toKey(entity.x, entity.y))
   for (const key of heldCells(run, mapId)) taken.add(key)
-  const walkable = (x, y) => mapIsWalkable(wide, x, y, tiles)
+  const walkable = (x, y) => mapIsWalkable(wide, x, y, plan)
   const partOf = (cell) => Math.floor(cell.x / map.width)
   const local = (cell) => cell.x % map.width
   const free = (cell) => reachable.has(toKey(cell.x, cell.y)) && !taken.has(toKey(cell.x, cell.y))
@@ -3764,6 +4069,8 @@ function createCharacter(id, { name, classId }, difficulty) {
       trinket: null,
     },
     materials: createMaterialBag(),
+    // la ceinture d'outils : pioche et hache dès le départ (data/tools.js)
+    tools: startingTools(),
     deaths: 0,
     passiveResetsUsed: 0,
     quests: { active: [], completed: [], killCounts: {}, perfectForges: 0, baselines: {} },
@@ -3801,7 +4108,7 @@ function createCharacter(id, { name, classId }, difficulty) {
  */
 const SHEET_FIELDS = [
   'name', 'classId', 'level', 'xp', 'gold', 'passivePoints', 'unlockedPassives', 'passiveResetsUsed',
-  'inventory', 'equipment', 'materials', 'deaths', 'quests', 'shrineBlessing', 'lunarBlessingReceived', 'shrineFound',
+  'inventory', 'equipment', 'materials', 'tools', 'deaths', 'quests', 'shrineBlessing', 'lunarBlessingReceived', 'shrineFound',
 ]
 const SHEET_LIMITS = { items: 400, level: 99, gold: 9999999, points: 300, list: 500 }
 const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -3900,6 +4207,7 @@ function applySheet(character, sheet) {
       character.materials[key] = amount
     }
   }
+  character.tools = soundTools(sheet.tools && typeof sheet.tools === 'object' && !Array.isArray(sheet.tools) ? sheet.tools : null)
   const quests = sheet.quests && typeof sheet.quests === 'object' && !Array.isArray(sheet.quests) ? plainCopy(sheet.quests) : {}
   character.quests = {
     active: Array.isArray(quests.active) ? quests.active : [],
@@ -3952,6 +4260,8 @@ function walkingDistances(map, tiles, from) {
  * Sinon les joueurs ne commencent pas côte à côte : il reçoit la case la plus éloignée (en pas)
  * des personnages déjà là, parmi celles qu'on rejoint à pied depuis le départ, hors portails,
  * pièges, coffres, PNJ, et à distance des ennemis. Aucun tirage au sort : même carte, même case.
+ * « À pied » : obstacles tels qu'ils sont (voir arrivalTiles) — on n'arrive jamais au-delà d'un passage
+ * clé, d'un pont, d'une galerie encore fermés, ni dans ce qu'enferme une zone.
  * Provisoire, en attendant des points de départ dessinés carte par carte.
  * `me` : celui qu'on place, s'il est déjà dans la campagne — il ne compte pas parmi « les autres ».
  */
@@ -3980,7 +4290,7 @@ function startCellFor(run, mapId, me = null) {
       take({ x: nx, y: ny })
     }
   }
-  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.traps, leversOf(map, mapState), coopCells(mapState)]) {
+  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.obstacles ?? [], mapState.traps, leversOf(map, mapState), coopCells(mapState)]) {
     for (const entity of list ?? []) {
       take(entity)
     }
@@ -3989,8 +4299,14 @@ function startCellFor(run, mapId, me = null) {
     take(portal)
   }
 
-  const reachable = walkingDistances(map, mapState.tiles, [start])
-  const fromOthers = walkingDistances(map, mapState.tiles, others.map((player) => player.position))
+  const plan = arrivalTiles(mapState)
+  const reachable = walkingDistances(map, plan, [start])
+  let fromOthers = walkingDistances(map, plan, others.map((player) => player.position))
+  // (les autres sont tous hors de portée — dans une réserve, derrière une herse retombée : on mesure
+  // alors passage clé ouvert ; s'ils restent hors de portée, toutes les cases se valent)
+  if (![...reachable.keys()].some((key) => fromOthers.has(key))) {
+    fromOthers = walkingDistances(map, openedTiles(mapState), others.map((player) => player.position))
+  }
   let best = null
   let bestDistance = -1
   for (const key of reachable.keys()) {
@@ -4001,7 +4317,8 @@ function startCellFor(run, mapId, me = null) {
     }
   }
   if (!best) {
-    return findNearestWalkable(map, start.x, start.y, taken, mapState.tiles)
+    // tout est pris de ce côté-ci : la case libre la plus proche du départ, à pied (jamais au-delà d'un obstacle)
+    return freeCellNear(run, mapId, start)
   }
   const [x, y] = best.split(',').map(Number)
   return { x, y }
@@ -4033,7 +4350,7 @@ function freeCellNear(run, mapId, origin) {
       wary.add(toKey(nx, ny))
     }
   }
-  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.traps, leversOf(map, mapState), coopCells(mapState)]) {
+  for (const list of [mapState.npcs, mapState.chests, mapState.resources, mapState.obstacles ?? [], mapState.traps, leversOf(map, mapState), coopCells(mapState)]) {
     for (const entity of list ?? []) {
       take(entity)
     }
@@ -4044,7 +4361,7 @@ function freeCellNear(run, mapId, origin) {
   // la plus proche ; une case à l'écart des monstres lui est préférée si elle n'est qu'à deux pas de plus
   let nearest = null
   let chosen = null
-  for (const [key, distance] of walkingDistances(map, mapState.tiles, [origin])) {
+  for (const [key, distance] of walkingDistances(map, arrivalTiles(mapState), [origin])) {
     if (distance < 1 || taken.has(key)) {
       continue
     }
@@ -4241,8 +4558,16 @@ export function addPlayer(run, { name, classId, device = null, join = null, shee
 }
 
 /** Nouvelle campagne avec son premier personnage (le solo est un groupe de un). */
-export function createRun({ name, classId, difficulty }) {
+/**
+ * Une campagne neuve. `camp` : 'built' pour un campement dont tous les bâtiments sont déjà ouverts
+ * (essais, outils de test) ; sinon il n'y a que la tente, et les artisans sont à ramener.
+ */
+export function createRun({ name, classId, difficulty, camp = 'bare' }) {
   const firstMapId = MAP_ORDER[0]
+  const firstCamp = createCamp()
+  if (camp === 'built') {
+    for (const id of BUILDING_IDS) firstCamp.buildings[id].level = Math.max(1, firstCamp.buildings[id].level)
+  }
   const run = {
     saveVersion: SAVE_VERSION,
     metadata: {
@@ -4256,7 +4581,8 @@ export function createRun({ name, classId, difficulty }) {
     playerSeq: 0,
     // Commun à tous les personnages.
     world: {
-      maps: { [firstMapId]: createMapState(firstMapId) },
+      maps: { [firstMapId]: createMapState(firstMapId, undefined, { artisans: artisansToFind(firstCamp) }) },
+      camp: firstCamp,
       shopStock: createShopStock(),
       spawnCounters: { sinceSocketer: 0, sinceIdentifier: 0 },
       generatedMaps: {},
@@ -4281,7 +4607,7 @@ function ensureMapState(run, mapId) {
     run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
     // un autel n'a de raison d'être que si quelqu'un peut encore y recevoir sa bénédiction
     const shrineWanted = Object.values(run.players ?? {}).some((player) => !player.lunarBlessingReceived)
-    run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters, { shrineWanted })
+    run.world.maps[mapId] = createMapState(mapId, run.world.spawnCounters, { shrineWanted, artisans: artisansToFind(run.world.camp), several: isGroupCampaign(run) })
     // à plusieurs, la carte naît avec une partie par joueur présent, PNJ répartis entre elles
     growMapForParty(run, mapId, { fresh: true })
   }
@@ -4294,6 +4620,8 @@ function ensurePlayerState(player) {
     if (MATERIALS_ON_DEMAND.has(key)) continue
     player.materials[key] ??= 0
   }
+  // parties d'avant la ceinture d'outils : pioche et hache de fortune, comme un personnage neuf
+  player.tools = soundTools(player.tools)
   player.inventory ??= []
   player.equipment ??= { weapon: null, armor: null, trinket: null }
   player.unlockedPassives ??= []
@@ -4449,6 +4777,9 @@ export function hydrateRun(rawSnapshot) {
   registerGeneratedMaps(run)
   run.world.shopStock ??= createShopStock()
   run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
+  // le campement : celui de la sauvegarde, ou, pour une campagne d'avant les bâtiments, ceux qu'elle a déjà mérités
+  run.world.camp = run.world.camp ? soundCamp(run.world.camp) : campFromProgress(run)
+  callArtisansHome(run)
   run.gameOver ??= false
   run.hardcoreDeath ??= false
   run.victory ??= false
@@ -4512,6 +4843,9 @@ export function hydrateRun(rawSnapshot) {
       state.backPortal.targetMapId = (defaultBackPortalForMap(mapId, map) ?? state.backPortal).targetMapId
     }
     state.npcs ??= (map.npcs ?? []).map((npc) => ({ ...npc }))
+    // il n'y a plus de forgeron sur les cartes (tout se forge au campement) : ceux d'une ancienne
+    // partie quittent les étages qu'elle avait déjà créés
+    state.npcs = state.npcs.filter((npc) => npc?.role !== 'craft')
     for (const npc of state.npcs) {
       // l'étal d'un marchand ambulant déjà rencontré
       for (const item of Array.isArray(npc?.stock) ? npc.stock : []) normalizeWeaponType(item)
@@ -4519,6 +4853,14 @@ export function hydrateRun(rawSnapshot) {
     }
     state.discovered ??= []
     state.resources ??= []
+    for (const resource of state.resources) {
+      if (!resource || typeof resource !== 'object') continue
+      // une récolte en cours ne survit pas au chargement : on s'y remet. Ce qui est déjà fait reste fait.
+      delete resource.workers
+      const progress = Number(resource.progress)
+      if (progress > 0 && progress < 1) resource.progress = progress
+      else delete resource.progress
+    }
     state.chests ??= []
     state.enemies ??= []
     state.solvedRiddles = migrateRiddleKeys(state.solvedRiddles, run.playerOrder)
@@ -4542,6 +4884,24 @@ export function hydrateRun(rawSnapshot) {
     if (!state.modifiers.includes('thick_mist')) delete state.storm
     if (state.assembled !== undefined && !(Array.isArray(state.assembled) && state.assembled.every((id) => typeof id === 'string'))) delete state.assembled
     state.event = state.event && FLOOR_EVENTS[state.event.kind] ? state.event : null
+    // étages d'avant les bombes : ni fissure ni tonneau ; ce qui est abîmé est écarté (une fissure
+    // « debout » doit tenir sur un mur, une charge sur une case de la carte)
+    const onMap = (entry) => entry && typeof entry.id === 'string' && Number.isInteger(entry.x) && Number.isInteger(entry.y) && typeof state.tiles?.[entry.y]?.[entry.x] === 'string'
+    state.cracks = (Array.isArray(state.cracks) ? state.cracks : []).filter((crack) => onMap(crack) && (crack.broken || state.tiles[crack.y][crack.x] === '#'))
+    state.barrels = (Array.isArray(state.barrels) ? state.barrels : []).filter(onMap)
+    state.bombs = (Array.isArray(state.bombs) ? state.bombs : []).filter((bomb) => onMap(bomb) && Number.isFinite(bomb.fuse))
+    // étages d'avant les obstacles : aucun ; ce qui est abîmé est écarté
+    state.obstacles = (Array.isArray(state.obstacles) ? state.obstacles : []).filter((obstacle) => onMap(obstacle) && OBSTACLES[obstacle.kind])
+    state.obstacleLevers = (Array.isArray(state.obstacleLevers) ? state.obstacleLevers : []).filter((lever) => onMap(lever) && typeof lever.opens === 'string')
+    for (const lever of state.obstacleLevers) {
+      state.levers ??= {}
+      state.levers[lever.id] = Boolean(state.levers[lever.id])
+    }
+    // (les explosions et les effets passés ne se rejouent pas au chargement)
+    state.fx = []
+    state.fxSeq = Number.isInteger(state.fxSeq) && state.fxSeq > 0 ? state.fxSeq : 0
+    state.blasts = []
+    state.blastSeq = Number.isInteger(state.blastSeq) && state.blastSeq > 0 ? state.blastSeq : 0
     // le défi à plusieurs : gardé s'il tient debout ; sinon sa herse ne doit pas rester fermée sur rien
     const coop = state.coop
     const cellOk = (cell) => Number.isInteger(cell?.x) && Number.isInteger(cell?.y) && typeof state.tiles?.[cell.y]?.[cell.x] === 'string'
@@ -5634,6 +5994,15 @@ export function nearbyInteractions(run, pid) {
   for (const lever of leversOf(map, mapState)) {
     if (!(mapState.levers?.[lever.id] ?? false) && withinReach(run, pid, lever)) push('lever', lever.id, lever)
   }
+  // un pont à bâtir, une porte runique (le feu du brasero passe par le bouton de la torche — brazierInReach —,
+  // et la galerie obscure s'éclaire quand on y entre avec)
+  if (me.phase !== 'hub') {
+    for (const obstacle of obstaclesInReach(run, pid)) push('obstacle', obstacle.id, obstacle)
+  }
+  // un tonneau de poudre : à portée de main, ou de loin pour qui tire (archer, mage)
+  if (me.phase !== 'hub') {
+    for (const { barrel, far } of barrelsInReach(run, pid)) push('barrel', barrel.id, { ...barrel, far })
+  }
   // à plusieurs : le butin d'un monstre à fouiller, le corps d'un allié tombé à relever
   for (const bag of mapState.lootBags ?? []) {
     if (withinReach(run, pid, bag)) push('bag', bag.id, bag)
@@ -5709,12 +6078,18 @@ export function nearbyLever(run, pid) {
 }
 
 export function activateLever(run, pid, leverId) {
+  return pullLever(run, pid, leverId, false)
+}
+
+/** `pid` actionne le levier `leverId` : à portée de main, ou de loin (`remote` : la télékinésie du mage). */
+function pullLever(run, pid, leverId, remote) {
   const me = playerOf(run, pid)
   const map = currentMapById(me.mapId)
   const mapState = currentMapState(run, pid)
   const lever = leversOf(map, mapState).find((l) => l.id === leverId)
   if (!lever) return { ok: false, reason: 'Levier introuvable.' }
   if (mapState.levers?.[leverId]) return { ok: false, reason: 'Levier déjà activé.' }
+  if (!remote && !withinReach(run, pid, lever)) return { ok: false, reason: 'Ce levier est trop loin.' }
   if (lever.coop) return pullCoopLever(run, pid, mapState, lever)
 
   mapState.levers ??= {}
@@ -5762,6 +6137,14 @@ export function activateLever(run, pid, leverId) {
 
   // ── Levier standard ──────────────────────────────────────────────────────
   mapState.levers[leverId] = true
+  if (lever.opens) {
+    // le levier d'un obstacle : un pont-levis s'abaisse, une grille se lève
+    const target = openByLever(run, me.mapId, mapState, lever)
+    const what = target?.kind === 'drawbridge' ? 'le pont-levis s’abaisse' : 'la grille se lève'
+    if (target) tellFloor(run, me.mapId, `${me.name} tire un levier : ${what}.`)
+    else appendLog(run, pid, 'Levier actionné : rien ne bouge, c’était déjà ouvert.')
+    return { ok: true, openedPositions: target ? [{ x: target.x, y: target.y }] : [], ...(target ? { opened: target.kind ?? target.type } : {}) }
+  }
   const openedPositions = []
   for (const pos of lever.opensWalls ?? []) {
     const row = mapState.tiles[pos.y]
@@ -5776,7 +6159,7 @@ export function activateLever(run, pid, leverId) {
     if (lever.buried) {
       // une dalle se soulève : si quelqu'un ou quelque chose s'y tient, le coffre remonte juste à côté
       const taken = new Set()
-      for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests, ...mapState.resources, ...mapState.traps.filter((trap) => !trap.triggered), ...mapState.enemies.filter((enemy) => enemy.alive), ...leversOf(map, mapState), ...coopCells(mapState), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
+      for (const entity of [mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal, ...mapState.npcs, ...mapState.chests, ...mapState.resources, ...(mapState.obstacles ?? []), ...mapState.traps.filter((trap) => !trap.triggered), ...mapState.enemies.filter((enemy) => enemy.alive), ...leversOf(map, mapState), ...coopCells(mapState), ...playersOnMap(run, me.mapId).map((player) => player.position)]) {
         if (entity) taken.add(toKey(entity.x, entity.y))
       }
       if (taken.has(toKey(spot.x, spot.y))) spot = findNearestWalkable(mapOf(run, me.mapId), spot.x, spot.y, taken, mapState.tiles)
@@ -6011,76 +6394,597 @@ export function unequipItem(run, pid, slot) {
   return { ok: true, item }
 }
 
-export function harvestNearby(run, pid, target = null) {
-  const resource = target && target.charges > 0 && withinReach(run, pid, target) ? target : nearbyResource(run, pid)
-  if (!resource) {
-    return { ok: false, reason: 'Aucune ressource à proximité.' }
-  }
+/* ───────── Le campement et ses bâtiments ───────── */
 
-  const table = RESOURCE_TABLE[resource.type]
-  if (!table) {
-    return { ok: false, reason: 'Ressource invalide.' }
-  }
-
-  const stats = derivedStats(run, pid)
-  const gained = []
-  for (const drop of table.drops) {
-    if (!chance(drop.chance)) {
-      continue
-    }
-    const qty = randomInt(drop.min, drop.max) + Math.floor(randomInt(drop.min, drop.max) * stats.gatherBonus)
-    addMaterial(run, pid, drop.material, qty)
-    gained.push({ material: drop.material, quantity: qty })
-  }
-
-  resource.charges = Math.max(0, resource.charges - 1)
-  if (gained.length) {
-    appendLog(
-      run, pid,
-      `Recolte ${table.name}: ${gained.map((entry) => `${entry.quantity} ${MATERIAL_LABELS[entry.material]}`).join(', ')}.`,
-    )
-  } else {
-    appendLog(run, pid, `Recolte ${table.name}: rien de notable.`)
-  }
-  return { ok: true, resource, gained }
+/** Les artisans qui n'ont pas encore rejoint ce campement : ceux qu'on peut croiser sur une nouvelle carte. */
+function artisansToFind(camp) {
+  if (!camp?.buildings) return []
+  return ARTISAN_IDS.filter((id) => (camp.buildings[ARTISANS[id].building]?.level ?? 0) < 1)
 }
 
-/** Récolte toutes les charges de la ressource à proximité en une fois. Retourne { ok, reason? } ou { ok: true, resourceName, gained }. */
-export function harvestNearbyAllCharges(run, pid, target = null) {
-  const resource = target && target.charges > 0 && withinReach(run, pid, target) ? target : nearbyResource(run, pid)
-  if (!resource) {
-    return { ok: false, reason: 'Aucune ressource à proximité.' }
+/** Un campement lu dans une sauvegarde, remis d'aplomb : tous les bâtiments connus, à un niveau valide. */
+function soundCamp(raw) {
+  const camp = createCamp()
+  for (const id of BUILDING_IDS) {
+    const def = BUILDINGS[id]
+    const saved = raw?.buildings?.[id]
+    const level = Number.isInteger(saved?.level) ? clamp(saved.level, def.start, def.maxLevel) : def.start
+    const paid = {}
+    for (const [material, needed] of Object.entries(def.levels[level + 1]?.cost ?? {})) {
+      const given = saved?.paid?.[material]
+      if (Number.isInteger(given) && given > 0) paid[material] = Math.min(given, needed)
+    }
+    camp.buildings[id] = { level, paid }
   }
+  // (le coffre : des objets, chacun une fois ; on ne jette rien de ce qui s'y trouve, même s'il déborde)
+  const stored = new Set()
+  camp.storage = (Array.isArray(raw?.storage) ? raw.storage : []).filter((item) => {
+    if (!item || typeof item !== 'object' || typeof item.id !== 'string' || stored.has(item.id)) return false
+    stored.add(item.id)
+    return true
+  })
+  return camp
+}
 
-  const table = RESOURCE_TABLE[resource.type]
-  if (!table) {
-    return { ok: false, reason: 'Ressource invalide.' }
+/**
+ * Le campement d'une campagne commencée avant les bâtiments : elle reçoit ceux qu'elle a déjà
+ * mérités — ceux dont l'artisan se trouvait sur une carte qu'elle a terminée (le coffre : deux cartes).
+ */
+function campFromProgress(run) {
+  const camp = createCamp()
+  let done = 0
+  for (const [mapId, state] of Object.entries(run.world?.maps ?? {})) {
+    const index = MAP_ORDER.indexOf(mapId)
+    if (index >= 0) done = Math.max(done, state?.bossDefeated ? index + 1 : index)
   }
+  for (const id of ARTISAN_IDS) {
+    if (done > ARTISANS[id].fromMap) camp.buildings[ARTISANS[id].building].level = 1
+  }
+  if (done > 1) camp.buildings.storage.level = 1
+  return camp
+}
 
-  const stats = derivedStats(run, pid)
-  const aggregated = /** @type {Record<string, number>} */ ({})
+/** Le niveau du bâtiment `buildingId` au campement de la campagne (0 : pas encore ouvert). */
+export function buildingLevelOf(run, buildingId) {
+  const level = run?.world?.camp?.buildings?.[buildingId]?.level
+  // (une campagne encore sans campement : la tente, elle, est toujours là)
+  return Number.isInteger(level) ? level : (BUILDINGS[buildingId]?.start ?? 0)
+}
 
-  while (resource.charges > 0) {
+/** L'artisan `artisanId` a-t-il rejoint le campement (son bâtiment est ouvert) ? */
+export function artisanAtCamp(run, artisanId) {
+  const artisan = ARTISANS[artisanId]
+  return Boolean(artisan) && buildingLevelOf(run, artisan.building) >= 1
+}
+
+/**
+ * Ouvre le bâtiment `buildingId` (niveau 1) s'il ne l'est pas déjà ; son artisan, s'il en a un, quitte
+ * les cartes où il attendait. Rend true s'il vient de s'ouvrir.
+ */
+export function unlockBuilding(run, buildingId) {
+  const def = BUILDINGS[buildingId]
+  if (!def) return false
+  run.world.camp ??= createCamp()
+  const building = (run.world.camp.buildings[buildingId] ??= { level: 0, paid: {} })
+  if (building.level >= 1) return false
+  building.level = 1
+  building.paid = {}
+  callArtisansHome(run)
+  return true
+}
+
+/** Les artisans déjà installés au campement n'attendent plus sur aucune carte : ni PNJ, ni cage, ni geôlier. */
+function callArtisansHome(run) {
+  const home = new Set(ARTISAN_IDS.filter((id) => artisanAtCamp(run, id)))
+  if (!home.size) return
+  for (const mapState of Object.values(run.world.maps ?? {})) {
+    if (!(mapState.npcs ?? []).some((npc) => home.has(npc.artisan))) continue
+    mapState.npcs = mapState.npcs.filter((npc) => !home.has(npc.artisan))
+    // (sa cage, sur une carte quittée sans l'ouvrir : plus rien à y faire)
+    if (home.has(mapState.event?.artisan) && mapState.event.status !== 'done') {
+      for (const enemy of mapState.enemies ?? []) delete enemy.jailer
+      mapState.event = null
+    }
+  }
+}
+
+/** L'artisan `artisanId` rejoint le campement : son bâtiment ouvre, il quitte toutes les cartes, le groupe l'apprend. */
+function welcomeArtisan(run, artisanId) {
+  const artisan = ARTISANS[artisanId]
+  unlockBuilding(run, artisan.building)
+  for (const player of playerList(run)) {
+    if (!player.away) writeLog(run, player.id, artisan.freed)
+  }
+  return { artisan: artisanId, building: artisan.building }
+}
+
+/** `pid` rend à l'artisan `npcId` le service qu'il demande (des matériaux) : il rejoint le campement. */
+export function helpArtisan(run, pid, npcId) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub') return { ok: false, reason: 'Pas maintenant.' }
+  const mapState = currentMapState(run, pid)
+  const npc = (mapState.npcs ?? []).find((entry) => entry.id === npcId && entry.role === 'artisan')
+  const artisan = ARTISANS[npc?.artisan]
+  if (!npc || artisan?.way !== 'quest') return { ok: false, reason: 'Personne à aider ici.' }
+  if (!withinReach(run, pid, npc)) return { ok: false, reason: 'Approche-toi.' }
+  const short = Object.entries(artisan.wants).find(([material, quantity]) => (me.materials[material] ?? 0) < quantity)
+  if (short) return { ok: false, reason: `Il te manque : ${MATERIAL_LABELS[short[0]] ?? short[0]} (${me.materials[short[0]] ?? 0}/${short[1]}).` }
+  for (const [material, quantity] of Object.entries(artisan.wants)) me.materials[material] -= quantity
+  return { ok: true, npcId, ...welcomeArtisan(run, artisan.id) }
+}
+
+/**
+ * Où en est le bâtiment `buildingId`, vu par `pid` : { level, maxLevel, next, cost, paid, missing, mine, canGive }.
+ *   next    : le niveau suivant, ou null (au maximum, ou pas encore ouvert par son artisan)
+ *   cost    : ce que demande ce niveau ; paid : ce que le groupe a déjà apporté ; missing : ce qu'il reste
+ *   mine    : ce que `pid` peut apporter tout de suite ; canGive : en a-t-il au moins un peu
+ */
+export function buildingPlanOf(run, pid, buildingId) {
+  const def = BUILDINGS[buildingId]
+  if (!def) return null
+  const level = buildingLevelOf(run, buildingId)
+  // (un bâtiment à artisan ne se bâtit pas : il attend son artisan)
+  const next = level >= def.maxLevel || (level < 1 && !def.build) ? null : level + 1
+  const cost = next ? def.levels[next].cost : {}
+  const saved = run.world?.camp?.buildings?.[buildingId]?.paid ?? {}
+  const me = pid ? playerOf(run, pid) : null
+  const paid = {}
+  const missing = {}
+  const mine = {}
+  for (const [material, needed] of Object.entries(cost)) {
+    paid[material] = Math.min(needed, saved[material] ?? 0)
+    if (paid[material] < needed) missing[material] = needed - paid[material]
+    const give = Math.min(missing[material] ?? 0, me?.materials?.[material] ?? 0)
+    if (give > 0) mine[material] = give
+  }
+  return { level, maxLevel: def.maxLevel, next, cost, paid, missing, mine, canGive: Object.keys(mine).length > 0 }
+}
+
+/**
+ * `pid` apporte au chantier du bâtiment `buildingId` tout ce qu'il peut de ce qui manque. Quand tout
+ * y est, le bâtiment monte d'un niveau. Au campement seulement.
+ */
+export function contributeToBuilding(run, pid, buildingId) {
+  const me = playerOf(run, pid)
+  const def = BUILDINGS[buildingId]
+  const plan = buildingPlanOf(run, pid, buildingId)
+  if (!plan) return { ok: false, reason: 'Bâtiment inconnu.' }
+  if (me.phase !== 'hub') return { ok: false, reason: 'Les chantiers se mènent au campement.' }
+  if (plan.next == null) {
+    return { ok: false, reason: plan.level >= plan.maxLevel ? 'Ce bâtiment ne peut pas être meilleur.' : 'Ce bâtiment attend son artisan.' }
+  }
+  if (!plan.canGive) return { ok: false, reason: 'Tu n’as rien de ce qu’il manque.' }
+  run.world.camp ??= createCamp()
+  const building = (run.world.camp.buildings[buildingId] ??= { level: 0, paid: {} })
+  for (const [material, quantity] of Object.entries(plan.mine)) {
+    me.materials[material] -= quantity
+    building.paid[material] = (building.paid[material] ?? 0) + quantity
+  }
+  const done = Object.entries(plan.cost).every(([material, needed]) => (building.paid[material] ?? 0) >= needed)
+  if (done) {
+    building.level = plan.next
+    building.paid = {}
+    const line = plan.next === 1 ? `${def.name} : bâti.` : `${def.name} : niveau ${plan.next}.`
+    for (const player of playerList(run)) {
+      if (!player.away) writeLog(run, player.id, line)
+    }
+  } else {
+    appendLog(run, pid, `${def.name} : matériaux apportés au chantier.`)
+  }
+  return { ok: true, buildingId, given: plan.mine, level: building.level, built: done }
+}
+
+/** Pourquoi `pid` ne peut pas se servir du bâtiment `buildingId` au niveau `level`, ou null s'il le peut. */
+function buildingRefusal(run, buildingId, level = 1) {
+  const def = BUILDINGS[buildingId]
+  const have = buildingLevelOf(run, buildingId)
+  if (have >= level) return null
+  if (have < 1) return `${def.name} : pas encore au campement.`
+  return `${def.name} : niveau ${level} requis.`
+}
+
+/** Combien de pièces sort une fabrication au bâtiment `buildingId`, à son niveau actuel. */
+export function campBatchOf(run, buildingId) {
+  const def = BUILDINGS[buildingId]
+  let batch = 1
+  for (let level = 1; level <= buildingLevelOf(run, buildingId); level += 1) batch = def?.levels[level]?.batch ?? batch
+  return batch
+}
+
+/** Au campement, la forge doit être ouverte pour travailler une pièce (ailleurs, c'est un PNJ qui s'en charge). */
+function forgeRefusal(run, pid) {
+  return playerOf(run, pid).phase === 'hub' ? buildingRefusal(run, 'forge') : null
+}
+
+/** Les places du coffre du campement : { slots, used, items }. */
+export function campStorageOf(run) {
+  const items = run?.world?.camp?.storage ?? []
+  return { slots: STORAGE_SLOTS[buildingLevelOf(run, 'storage')] ?? 0, used: items.length, items }
+}
+
+/** `pid` range l'objet `itemId` de son sac dans le coffre du campement (commun au groupe). */
+export function storeItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  if (me.phase !== 'hub') return { ok: false, reason: 'Le coffre est au campement.' }
+  const refusal = buildingRefusal(run, 'storage')
+  if (refusal) return { ok: false, reason: refusal }
+  const index = me.inventory.findIndex((item) => item.id === itemId)
+  if (index < 0) return { ok: false, reason: 'Objet introuvable dans le sac.' }
+  const storage = campStorageOf(run)
+  if (storage.used >= storage.slots) return { ok: false, reason: 'Le coffre est plein.' }
+  const [item] = me.inventory.splice(index, 1)
+  run.world.camp.storage.push(item)
+  return { ok: true, item }
+}
+
+/** `pid` reprend l'objet `itemId` du coffre du campement dans son sac. */
+export function takeStoredItem(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  if (me.phase !== 'hub') return { ok: false, reason: 'Le coffre est au campement.' }
+  const refusal = buildingRefusal(run, 'storage')
+  if (refusal) return { ok: false, reason: refusal }
+  const storage = run.world.camp.storage
+  const index = storage.findIndex((item) => item.id === itemId)
+  if (index < 0) return { ok: false, reason: 'Cet objet n’est plus dans le coffre.' }
+  const [item] = storage.splice(index, 1)
+  addInventoryItem(run, pid, item)
+  return { ok: true, item }
+}
+
+/* ───────── La ceinture d'outils et la récolte ───────── */
+
+/** Le rang de l'outil `toolId` à la ceinture de `pid` (0 : il ne l'a pas). */
+export function toolTierOf(run, pid, toolId) {
+  const tier = playerOf(run, pid)?.tools?.[toolId]
+  return Number.isInteger(tier) ? clamp(tier, 0, TOOL_MAX_TIER) : 0
+}
+
+/** Une ceinture remise d'aplomb : tous les outils connus, à un rang valide, jamais sous celui du départ. */
+function soundTools(tools) {
+  const belt = {}
+  for (const id of TOOL_IDS) {
+    const tier = Number.isInteger(tools?.[id]) ? tools[id] : 0
+    belt[id] = clamp(Math.max(tier, TOOLS[id].start), 0, TOOL_MAX_TIER)
+  }
+  return belt
+}
+
+/**
+ * Ce que coûte à `pid` le prochain rang de l'outil `toolId` (ou sa fabrication, s'il ne l'a pas) :
+ * { tier, next, cost, enough } — `next` vaut null au dernier rang. Null pour un outil inconnu.
+ */
+export function toolUpgradeOf(run, pid, toolId) {
+  const tool = TOOLS[toolId]
+  if (!tool) return null
+  const me = playerOf(run, pid)
+  const tier = toolTierOf(run, pid, toolId)
+  if (tier >= TOOL_MAX_TIER) return { tier, next: null, cost: {}, enough: false, forge: 0 }
+  const next = tier + 1
+  const cost = next === 1 ? (tool.craft ?? {}) : (TOOL_UPGRADE_COSTS[next] ?? {})
+  const enough = Object.entries(cost).every(([material, quantity]) => (me.materials[material] ?? 0) >= quantity)
+  // (le niveau de forge qu'il faut pour ce rang ; 0 quand celle du campement suffit déjà)
+  const needed = Math.max(1, FORGE_TOOL_TIERS.findIndex((top) => top >= next))
+  return { tier, next, cost, enough, forge: buildingLevelOf(run, 'forge') >= needed ? 0 : needed }
+}
+
+/** `pid` fabrique l'outil `toolId` ou le passe au rang suivant, à la forge du campement. */
+export function upgradeTool(run, pid, toolId) {
+  const me = playerOf(run, pid)
+  const plan = toolUpgradeOf(run, pid, toolId)
+  if (!plan) {
+    return { ok: false, reason: 'Outil inconnu.' }
+  }
+  if (me.phase !== 'hub') {
+    return { ok: false, reason: 'Les outils se forgent au campement.' }
+  }
+  if (plan.next == null) {
+    return { ok: false, reason: 'Cet outil ne peut pas être meilleur.' }
+  }
+  if (plan.forge) {
+    return { ok: false, reason: buildingRefusal(run, 'forge', plan.forge) }
+  }
+  if (!plan.enough) {
+    return { ok: false, reason: 'Materiaux insuffisants.' }
+  }
+  for (const [material, quantity] of Object.entries(plan.cost)) {
+    me.materials[material] -= quantity
+  }
+  me.tools = { ...soundTools(me.tools), [toolId]: plan.next }
+  appendLog(run, pid, plan.tier ? `Forge : ${toolLabel(toolId, plan.next)}.` : `Fabriqué : ${toolLabel(toolId, plan.next)}.`)
+  return { ok: true, toolId, tier: plan.next }
+}
+
+/**
+ * Comment `pid` récolterait la ressource `resource` : l'outil, le temps qu'il lui faut (`seconds`), ce
+ * qui est déjà fait (`progress`, de 0 à 1 — le travail de n'importe qui), ce qu'il lui reste (`left`,
+ * en secondes) et s'il y est en ce moment (`working`). `bare` : à mains nues, faute d'outil. `reason` :
+ * pourquoi il ne peut pas (outil manquant ou d'un rang trop bas), sinon null. Null pour une ressource inconnue.
+ */
+export function harvestPlan(run, pid, resource) {
+  const table = WORK_TABLE[resource?.type]
+  if (!table) return null
+  const tier = toolTierOf(run, pid, table.tool)
+  const need = table.minTier ?? 1
+  const bare = tier < 1 && Boolean(table.bare)
+  let reason = null
+  if (tier < 1 && !table.bare) reason = `Il te faut une ${TOOLS[table.tool].name.toLowerCase()}.`
+  else if (!bare && tier < need) reason = `Il te faut une ${toolLabel(table.tool, need).toLowerCase()}.`
+  const seconds = harvestSecondsAt(resource.type, tier) ?? table.seconds
+  const progress = clamp(Number(resource.progress) || 0, 0, 1)
+  const left = Math.round(seconds * (1 - progress) * 10) / 10
+  // (ce qui brûle part d'un coup pour qui porte du feu)
+  const burn = Boolean(table.burns) && (playerOf(run, pid)?.visionBoostSteps ?? 0) > 0
+  return { tool: table.tool, tier, bare, seconds, progress, left, working: Boolean(resource.workers?.includes(pid)), reason: burn ? null : reason, ...(burn ? { burn } : {}) }
+}
+
+/**
+ * Le temps, en secondes, que demande une ressource de type `type` avec son outil au rang `tier`
+ * (0 : sans l'outil — à mains nues si la ressource le permet, sinon null).
+ */
+export function harvestSecondsAt(type, tier) {
+  const table = WORK_TABLE[type]
+  if (!table) return null
+  if (tier < 1) return table.bare ? table.bare.seconds : null
+  const share = HARVEST_RULES.tierTime[Math.min(tier, HARVEST_RULES.tierTime.length - 1)] ?? 1
+  return Math.round(table.seconds * share * 10) / 10
+}
+
+/**
+ * Du bruit sur la carte `mapId`, à la case `at` : les monstres endormis à `range` pas ou moins se
+ * réveillent (ceux qu'une flèche a endormis aussi). Rend leurs identifiants.
+ */
+function makeNoise(run, mapId, at, range) {
+  const mapState = ensureMapState(run, mapId)
+  const woke = []
+  for (const enemy of mapState.enemies) {
+    if (!enemy.alive || !enemy.asleep || enemyInCombat(run, mapId, enemy.id)) continue
+    if (Math.abs(enemy.x - at.x) + Math.abs(enemy.y - at.y) > range) continue
+    enemy.asleep = false
+    if (enemy.lulled) {
+      delete enemy.lulled
+      delete mapClockOf(run, mapId).lulled?.[enemy.id]
+    }
+    woke.push(enemy.id)
+  }
+  return woke
+}
+
+/**
+ * Le butin d'une ressource qui cède, toutes ses charges d'un coup : elles vont, l'une après l'autre, à
+ * ceux de `pids` à tour de rôle (le premier d'abord) — ceux qui y travaillaient se la partagent. À mains
+ * nues, la plante est abîmée : les butins rares tombent moins souvent pour celui-là.
+ * Rend [{ pid, gained }], une ligne par joueur servi.
+ */
+function releaseHarvest(run, pids, resource, table) {
+  const shares = /** @type {Map<string, Record<string, number>>} */ (new Map())
+  for (let turn = 0; resource.charges > 0; turn += 1) {
+    const pid = pids[turn % pids.length]
+    const stats = derivedStats(run, pid)
+    const rare = table.bare && toolTierOf(run, pid, table.tool) < 1 ? table.bare.rare : 1
+    if (!shares.has(pid)) shares.set(pid, {})
+    const aggregated = shares.get(pid)
     for (const drop of table.drops) {
-      if (!chance(drop.chance)) continue
+      if (!chance(drop.chance < 1 ? drop.chance * rare : drop.chance)) continue
       const qty = randomInt(drop.min, drop.max) + Math.floor(randomInt(drop.min, drop.max) * stats.gatherBonus)
-      addMaterial(run, pid, drop.material, qty)
-      aggregated[drop.material] = (aggregated[drop.material] ?? 0) + qty
+      const material = foundMaterial(run, pid, drop.material)
+      addMaterial(run, pid, material, qty)
+      aggregated[material] = (aggregated[material] ?? 0) + qty
     }
     resource.charges -= 1
   }
-
-  const gained = Object.entries(aggregated).map(([material, quantity]) => ({ material, quantity }))
-  if (gained.length) {
-    appendLog(
-      run, pid,
-      `Recolte ${table.name} (tout): ${gained.map((e) => `${e.quantity} ${MATERIAL_LABELS[e.material]}`).join(', ')}.`,
-    )
-  } else {
-    appendLog(run, pid, `Recolte ${table.name} (tout): rien de notable.`)
-  }
-  return { ok: true, resourceName: table.name, gained }
+  return [...shares].map(([pid, aggregated]) => {
+    const gained = Object.entries(aggregated).map(([material, quantity]) => ({ material, quantity }))
+    if (table.cleared) {
+      // un obstacle : ce qu'on lit, c'est qu'il a cédé (et ce qu'on y a ramassé au passage)
+      appendLog(run, pid, gained.length ? `${table.cleared} (${gained.map((entry) => `+${entry.quantity} ${MATERIAL_LABELS[entry.material]}`).join(', ')})` : table.cleared)
+    } else if (gained.length) {
+      appendLog(run, pid, `Recolte ${table.name}: ${gained.map((entry) => `${entry.quantity} ${MATERIAL_LABELS[entry.material]}`).join(', ')}.`)
+    } else {
+      appendLog(run, pid, `Recolte ${table.name}: rien de notable.`)
+    }
+    return { pid, gained }
+  })
 }
+
+/** La ressource que `pid` est en train de récolter, sur sa carte, ou null. */
+function harvestSiteOf(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me || me.phase === 'hub') return null
+  return (run.world.maps[me.mapId]?.resources ?? []).find((resource) => resource.workers?.includes(pid)) ?? null
+}
+
+/** Ce que `pid` récolte en ce moment : { resource, plan } (voir harvestPlan), ou null. */
+export function harvestingOf(run, pid) {
+  const resource = harvestSiteOf(run, pid)
+  return resource ? { resource, plan: harvestPlan(run, pid, resource) } : null
+}
+
+/**
+ * Un coup d'outil de `pid` sur `resource`, pendant qu'il la récolte : il fait du bruit (les dormeurs
+ * proches se réveillent) et, parfois, fait sauter un éclat en prime. Chaque écran y lève l'outil de
+ * `pid` (`resource.hits` compte les coups, `resource.by` dit de qui est le dernier). Rend { crit, woke }.
+ */
+function harvestSwing(run, pid, resource, table) {
+  resource.hits = (resource.hits ?? 0) + 1
+  resource.by = pid
+  const woke = table.noise ? makeNoise(run, playerOf(run, pid).mapId, resource, table.noise) : []
+  if (woke.length) {
+    appendLog(run, pid, woke.length > 1 ? 'Le bruit réveille des monstres endormis.' : 'Le bruit réveille un monstre endormi.')
+  }
+  let crit = null
+  const lucky = chance(HARVEST_RULES.critChance)
+  const drop = (table.crit ?? table.drops)[0]
+  // (un obstacle qui ne donne rien n'a pas d'éclat à faire sauter)
+  if (lucky && drop) {
+    crit = { material: foundMaterial(run, pid, drop.material), quantity: randomInt(drop.min, drop.max) }
+    addMaterial(run, pid, crit.material, crit.quantity)
+    resource.crits = (resource.crits ?? 0) + 1
+    appendLog(run, pid, `Coup heureux : ${crit.quantity} ${MATERIAL_LABELS[crit.material]} en prime.`)
+  }
+  return { crit, woke }
+}
+
+/**
+ * Le plan de récolte de `pid` s'il est bien en mesure de travailler à `resource`, sur la carte `mapId`
+ * (présent, debout, hors combat, à portée, avec l'outil qu'il faut) ; sinon null.
+ */
+function harvestWorkOf(run, pid, resource, mapId) {
+  const me = run.players[pid]
+  if (!me || me.away || me.dead || me.phase === 'hub' || me.mapId !== mapId || combatOf(run, pid)) return null
+  if (!(resource.charges > 0) || !withinReach(run, pid, resource)) return null
+  const plan = harvestPlan(run, pid, resource)
+  return plan && !plan.reason ? plan : null
+}
+
+/**
+ * La ressource cède : `pid` la finit, et ceux qui y travaillaient avec lui se partagent ses charges
+ * (lui d'abord). Plus personne n'y travaille. Rend [{ pid, gained }], celui qui finit en premier.
+ */
+function finishHarvest(run, pid, resource, table) {
+  const mapId = playerOf(run, pid).mapId
+  const timers = clockOf(run).maps[mapId]?.harvests
+  const others = (resource.workers ?? []).filter((id) => id !== pid && harvestWorkOf(run, id, resource, mapId))
+  for (const worker of resource.workers ?? []) delete timers?.[worker]
+  delete resource.workers
+  delete resource.progress
+  const shares = releaseHarvest(run, [pid, ...others], resource, table)
+  // un obstacle : sa case s'ouvre ; un tertre : son coffre sort de terre
+  if (table.obstacle || table.buried) clearWork(run, mapId, run.world.maps[mapId], resource, 'tool')
+  return shares
+}
+
+/**
+ * `pid` se met à récolter la ressource à sa portée (`target`, ou la première venue). La récolte prend
+ * un temps (harvestPlan().seconds) pendant lequel il reste à l'ouvrage : c'est l'horloge du monde qui
+ * la fait avancer et qui libère le butin (voir tickHarvests, et l'événement `harvested`). S'il fait
+ * un pas, il s'arrête ; ce qui est fait reste fait, pour lui comme pour un autre — à plusieurs sur
+ * la même ressource, on va plus vite, et ceux qui y sont quand elle cède se partagent ses charges.
+ * Appuyer de nouveau ne change rien : marteler la touche n'accélère pas.
+ * Le premier coup d'outil part tout de suite (bruit, éclat en prime).
+ * Rend { ok, already, x, y, type, tool, bare, seconds, left, crit, woke }.
+ */
+export function startHarvest(run, pid, target = null) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub') {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const resource = target && target.charges > 0 && withinReach(run, pid, target) ? target : nearbyResource(run, pid)
+  if (!resource) {
+    return { ok: false, reason: 'Aucune ressource à proximité.' }
+  }
+  const table = WORK_TABLE[resource.type]
+  if (!table) {
+    return { ok: false, reason: 'Ressource invalide.' }
+  }
+  const plan = harvestPlan(run, pid, resource)
+  if (plan.burn) {
+    // du feu en main : ronces et toiles flambent d'un coup
+    stopHarvest(run, pid)
+    clearWork(run, me.mapId, currentMapState(run, pid), resource, 'fire')
+    appendLog(run, pid, `${table.name} : le feu n’en laisse rien. Le passage est libre.`)
+    return { ok: true, already: false, burned: true, x: resource.x, y: resource.y, type: resource.type, tool: plan.tool, bare: false, seconds: 0, left: 0, crit: null, woke: [] }
+  }
+  if (plan.reason) {
+    return { ok: false, reason: plan.reason, needsTool: plan.tool }
+  }
+  const site = { x: resource.x, y: resource.y, type: resource.type, tool: plan.tool, bare: plan.bare, seconds: plan.seconds, left: plan.left }
+  if (plan.working) {
+    return { ok: true, already: true, ...site, crit: null, woke: [] }
+  }
+  // une seule ressource à la fois
+  stopHarvest(run, pid)
+  resource.workers = [...(resource.workers ?? []), pid]
+  const now = clockOf(run).t
+  const mapClock = mapClockOf(run, me.mapId)
+  mapClock.harvests ??= {}
+  mapClock.harvests[pid] = { at: now, swingAt: now + HARVEST_RULES.swingMs }
+  return { ok: true, already: false, ...site, ...harvestSwing(run, pid, resource, table) }
+}
+
+/** `pid` lâche sa récolte (il a fait un pas, ou il le demande). Ce qui est fait reste fait. Rend { ok, stopped }. */
+export function stopHarvest(run, pid) {
+  const resource = harvestSiteOf(run, pid)
+  if (!resource) return { ok: true, stopped: false }
+  resource.workers = resource.workers.filter((id) => id !== pid)
+  if (!resource.workers.length) delete resource.workers
+  delete clockOf(run).maps[playerOf(run, pid).mapId]?.harvests?.[pid]
+  return { ok: true, stopped: true }
+}
+
+/**
+ * Les récoltes en cours sur la carte : le temps passe pour chacun de ceux qui sont à l'ouvrage, au
+ * rythme de son outil ; la ressource cède quand tout est fait, et ceux qui y travaillent se partagent
+ * ses charges. Celui qui n'y est plus (parti, tombé, pris dans un combat, plus à portée) lâche sa récolte.
+ */
+function tickHarvests(run, mapId, mapState, mapClock, now, events) {
+  const timers = (mapClock.harvests ??= {})
+  const busy = new Set()
+  for (const resource of mapState.resources ?? []) {
+    if (!Array.isArray(resource.workers) || !resource.workers.length) continue
+    const table = WORK_TABLE[resource.type]
+    for (const pid of [...resource.workers]) {
+      // (sans minuteur : il a quitté la carte, qui s'est vidée derrière lui — il n'y travaille plus)
+      const timer = timers[pid]
+      const plan = table && timer ? harvestWorkOf(run, pid, resource, mapId) : null
+      if (!plan) {
+        resource.workers = resource.workers.filter((id) => id !== pid)
+        delete timers[pid]
+        continue
+      }
+      busy.add(pid)
+      resource.progress = Math.min(1, (Number(resource.progress) || 0) + Math.max(0, now - timer.at) / (plan.seconds * 1000))
+      timer.at = now
+      const done = resource.progress >= 1 - 1e-9
+      // un coup d'outil à son rythme, et un dernier quand la ressource cède
+      if (done || now >= timer.swingAt) {
+        timer.swingAt = now + HARVEST_RULES.swingMs
+        const { crit } = harvestSwing(run, pid, resource, table)
+        if (crit) events.push({ type: 'harvestCrit', mapId, pid, x: resource.x, y: resource.y, crit })
+      }
+      if (!done) continue
+      for (const worker of resource.workers) busy.delete(worker)
+      for (const share of finishHarvest(run, pid, resource, table)) {
+        events.push({ type: 'harvested', mapId, pid: share.pid, x: resource.x, y: resource.y, resourceType: resource.type, resourceName: table.name, gained: share.gained })
+      }
+      break
+    }
+    if (resource.workers && !resource.workers.length) delete resource.workers
+  }
+  for (const pid of Object.keys(timers)) {
+    if (!busy.has(pid)) delete timers[pid]
+  }
+}
+
+/**
+ * Récolte la ressource à proximité d'une traite, sans attendre son temps : avec les coups d'outil
+ * qu'il aurait donnés pendant ce temps (les joueurs automatiques des tests et du simulateur).
+ * Rend { ok, reason? } ou { ok: true, resourceName, gained, seconds }.
+ */
+export function harvestNearbyAllCharges(run, pid, target = null) {
+  const started = startHarvest(run, pid, target)
+  if (!started.ok) return started
+  // (du feu en main : ronces et toiles ont déjà flambé)
+  if (started.burned) return { ok: true, resourceName: WORK_TABLE[started.type].name, gained: [], seconds: 0 }
+  const resource = harvestSiteOf(run, pid)
+  const table = WORK_TABLE[resource.type]
+  const plan = harvestPlan(run, pid, resource)
+  const bonus = /** @type {Record<string, number>} */ ({})
+  const lucky = (crit) => {
+    if (crit) bonus[crit.material] = (bonus[crit.material] ?? 0) + crit.quantity
+  }
+  lucky(started.crit)
+  for (let swing = Math.ceil((plan.left * 1000) / HARVEST_RULES.swingMs); swing > 0; swing -= 1) {
+    lucky(harvestSwing(run, pid, resource, table).crit)
+  }
+  const gained = finishHarvest(run, pid, resource, table)[0].gained.map((entry) => ({ ...entry }))
+  for (const [material, quantity] of Object.entries(bonus)) {
+    const entry = gained.find((line) => line.material === material)
+    if (entry) entry.quantity += quantity
+    else gained.push({ material, quantity })
+  }
+  return { ok: true, resourceName: table.name, gained, seconds: plan.seconds }
+}
+
 function rarityWeights(isBoss) {
   if (isBoss) {
     return [
@@ -6115,6 +7019,31 @@ function progressionMapIndex(run, pid) {
     index = MAP_ORDER.indexOf(me.returnMapId)
   }
   return index
+}
+
+/** Le rang, dans le parcours, de la carte la plus lointaine que la campagne a ouverte. */
+function farthestMapIndex(run) {
+  let far = 0
+  for (const mapId of Object.keys(run?.world?.maps ?? {})) far = Math.max(far, MAP_ORDER.indexOf(mapId))
+  return far
+}
+
+/**
+ * Le rang de la carte où `pid` ramasse ce qu'il trouve : la sienne, ou celle d'où il vient quand il
+ * est dans une zone à part (donjon secret) ; faute des deux, la plus lointaine que la campagne connaît.
+ */
+function findingMapIndex(run, pid) {
+  const index = progressionMapIndex(run, pid)
+  return index >= 0 ? index : farthestMapIndex(run)
+}
+
+/**
+ * Ce que `pid` ramasse vraiment quand `material` tombe là où il est : chaque matériau a sa région
+ * (MATERIAL_ORIGINS), et plus tôt on trouve à sa place un matériau des premières cartes. Tout ce qui
+ * se trouve — récolte, monstres, coffres, énigmes — passe par ici ; ce qu'on achète ou fabrique, non.
+ */
+function foundMaterial(run, pid, material) {
+  return materialFoundAt(material, findingMapIndex(run, pid))
 }
 
 export function maxRarityForRun(run, pid) {
@@ -6183,14 +7112,15 @@ function rollEquipmentPrimaryStats(slot, rarity, quality) {
   return { attack: rollInRange(range), defense: rollInRange(range) }
 }
 
-function enemyMaterialDrops(enemy) {
+/** Ce que laisse `enemy` à `pid` qui vient de le vaincre — dans les matériaux de la région où ils sont. */
+function enemyMaterialDrops(run, pid, enemy) {
   const drops = MATERIAL_FROM_ENEMY[enemy.templateId] ?? []
   const gained = []
   for (const drop of drops) {
     if (!chance(drop.chance)) {
       continue
     }
-    gained.push({ material: drop.material, quantity: randomInt(drop.min, drop.max) })
+    gained.push({ material: foundMaterial(run, pid, drop.material), quantity: randomInt(drop.min, drop.max) })
   }
   if (enemy.isBoss && chance(BOSS_DROP_SHARD_CHANCE)) {
     gained.push({ material: 'boss_shard', quantity: 1 })
@@ -6422,10 +7352,18 @@ export function openNearbyChest(run, pid, target = null) {
   }
 
   chest.opened = true
+  if (chest.purse) {
+    // une bourse tombée là : de l'or, rien d'autre
+    const gold = randomInt(40, 80) + 12 * Math.max(0, MAP_ORDER.indexOf(me.mapId))
+    me.gold += gold
+    appendLog(run, pid, `Une bourse oubliée : +${gold} or.`)
+    return { ok: true, chest, loots: [], gold, materials: [], chestEvent: { type: 'bonus', title: 'Une bourse oubliée', desc: `+${gold} or.` } }
+  }
   const chestState = currentMapState(run, pid)
   if (chest.coop && chestState.coop?.chestId === chest.id && chestState.coop.status === 'active') {
     shareCoopChest(run, pid, chestState)
   }
+  if (chest.shared) shareChest(run, pid, chest)
   if (isGroupCampaign(run) && chance(0.06)) {
     addMaterial(run, pid, 'resurrection_stone', 1)
     appendLog(run, pid, 'Une pierre de résurrection brille au fond du coffre.')
@@ -6581,7 +7519,7 @@ export function openNearbyChest(run, pid, target = null) {
   }
   const gold = randomInt(25, 75)
   me.gold += gold
-  const chestMaterial = randomChoice(['ore', 'wood', 'resin', 'herb', 'obsidian_fragment'])
+  const chestMaterial = foundMaterial(run, pid, randomChoice(['ore', 'wood', 'resin', 'herb', 'obsidian_fragment']))
   const materialQty = randomInt(1, 3)
   addMaterial(run, pid, chestMaterial, materialQty)
   const materials = [{ material: chestMaterial, quantity: materialQty }]
@@ -6782,7 +7720,7 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
   const share = Math.floor(gold / members.length)
 
   const materials = {}
-  for (const drop of enemyMaterialDrops(enemy)) {
+  for (const drop of enemyMaterialDrops(run, pid, enemy)) {
     materials[drop.material] = (materials[drop.material] ?? 0) + drop.quantity
   }
   // un élite laisse toujours une pièce, tirée comme celle d'un boss
@@ -7042,7 +7980,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   me.gold += gold
   grantXp(run, pid, xp)
 
-  const materialDrops = enemyMaterialDrops(enemy)
+  const materialDrops = enemyMaterialDrops(run, pid, enemy)
   for (const drop of materialDrops) {
     addMaterial(run, pid, drop.material, drop.quantity)
   }
@@ -7219,6 +8157,984 @@ export function usePortalAtPosition(run, pid) {
   return resolvePortal(run, pid, portal, mapState)
 }
 
+/* ───────── Bombes, tonneaux de poudre et murs fissurés ───────── */
+
+/** Les murs fissurés encore debout d'une carte. */
+function standingCracks(mapState) {
+  return (mapState.cracks ?? []).filter((crack) => !crack.broken)
+}
+
+/**
+ * Les fissures d'une carte qu'on vient de créer, et les tonneaux posés devant (voir CRACK_RULES).
+ * Une fissure tient une niche : une case de mur qui ne touche le sol que d'un côté — l'ouvrir ne crée
+ * jamais de raccourci, et rien de ce qui mène à la sortie ne passe par elle. `avoid` : les cases de mur
+ * qu'un levier ouvrira (la niche d'une cache, un passage secret) — ni dessus, ni contre : deux murs
+ * qui cèdent côte à côte feraient un tunnel, par où l'on contournerait un passage clé.
+ * `firstMap` : toujours un tonneau devant.
+ */
+function placeCracks(map, tiles, blocked, start, { avoid = [], firstMap = false } = {}) {
+  const floor = (x, y) => tiles[y]?.[x] === '.'
+  const reachable = walkingDistances(map, tiles, [start])
+  const taken = new Set()
+  for (const cell of avoid) {
+    taken.add(toKey(cell.x, cell.y))
+    for (const [nx, ny] of mapNeighbors(cell.x, cell.y)) taken.add(toKey(nx, ny))
+  }
+  const niches = []
+  // ni sur le bord ni dans la dernière colonne : c'est là que la carte s'agrandit à plusieurs
+  for (let y = 1; y < map.height - 1; y += 1) {
+    for (let x = 1; x < map.width - 2; x += 1) {
+      if (tiles[y][x] !== '#' || taken.has(toKey(x, y))) continue
+      // (pas contre l'obstacle d'une zone : la niche s'ouvrirait dessus)
+      if (mapNeighbors(x, y).some(([nx, ny]) => tiles[ny]?.[nx] === OBSTACLE_TILE)) continue
+      const doors = mapNeighbors(x, y).filter(([nx, ny]) => floor(nx, ny))
+      if (doors.length !== 1) continue
+      const door = { x: doors[0][0], y: doors[0][1] }
+      // devant la niche : du sol qu'on rejoint à pied, à quelques pas du départ
+      if (!reachable.has(toKey(door.x, door.y)) || (reachable.get(toKey(door.x, door.y)) ?? 0) < 3) continue
+      niches.push({ x, y, door })
+    }
+  }
+  const cracks = []
+  const barrels = []
+  const wanted = (chance(CRACK_RULES.chance) || firstMap ? 1 : 0) + (chance(CRACK_RULES.secondChance) ? 1 : 0)
+  for (const niche of shuffled(niches)) {
+    if (cracks.length >= wanted) break
+    // deux fissures ne se touchent pas, et ne partagent pas leur seuil
+    if (cracks.some((crack) => Math.abs(crack.x - niche.x) + Math.abs(crack.y - niche.y) <= 2)) continue
+    const crack = { id: uid('crack'), x: niche.x, y: niche.y, broken: false, hides: chance(CRACK_RULES.veinShare) ? 'vein' : 'chest' }
+    cracks.push(crack)
+    const doorKey = toKey(niche.door.x, niche.door.y)
+    if ((firstMap || chance(CRACK_RULES.barrelChance)) && !blocked.has(doorKey)) {
+      blocked.add(doorKey)
+      barrels.push({ id: uid('barrel'), x: niche.door.x, y: niche.door.y })
+    }
+  }
+  return { cracks, barrels }
+}
+
+/** Les parois de salpêtre d'une carte qu'on vient de créer : sur du sol qu'on rejoint, contre un mur. */
+/**
+ * Les ressources de la région de la carte de rang `mapIndex` (REGIONAL_NODES) : champignons, veines
+ * de gemmes, cristal de brume, ossements, cocons. Toujours sur du sol qu'on rejoint à pied depuis
+ * `start`. `fog` : l'étage est noyé de brume épaisse ; `sure` : seulement celles qu'une carte de la
+ * région porte à coup sûr, une de chaque (pour une partie de carte ajoutée).
+ */
+function placeRegionalNodes(map, tiles, pool, blocked, start, mapIndex, { fog = false, sure = false } = {}) {
+  const rules = REGIONAL_NODES.filter((rule) => mapIndex >= rule.fromMap && (!sure || rule.chance >= 1))
+  if (!rules.length) return []
+  const reachable = walkingDistances(map, tiles, [start])
+  const open = pool.filter((cell) => reachable.has(toKey(cell.x, cell.y)))
+  const byWall = open.filter((cell) => mapNeighbors(cell.x, cell.y).some(([nx, ny]) => tiles[ny]?.[nx] === '#'))
+  const nodes = []
+  for (const rule of rules) {
+    const wanted = sure ? 1 : (chance(rule.chance) ? 1 : 0) + (chance(rule.secondChance ?? 0) ? 1 : 0) + (rule.fog && fog ? 1 : 0)
+    for (let n = 0; n < wanted; n += 1) {
+      const cell = (rule.wall ? takeCellFromPool(byWall, blocked, start, 3) : null) ?? takeCellFromPool(open, blocked, start, 3)
+      if (!cell) break
+      nodes.push({ id: uid(rule.type), type: rule.type, x: cell.x, y: cell.y, charges: rule.charges })
+    }
+  }
+  return nodes
+}
+
+function placeSaltpeter(map, tiles, pool, blocked, start) {
+  const reachable = walkingDistances(map, tiles, [start])
+  const byWall = pool.filter((cell) => reachable.has(toKey(cell.x, cell.y)) && mapNeighbors(cell.x, cell.y).some(([nx, ny]) => tiles[ny]?.[nx] === '#'))
+  const veins = []
+  const wanted = (chance(SALTPETER_RULES.chance) ? 1 : 0) + (chance(SALTPETER_RULES.secondChance) ? 1 : 0)
+  for (let n = 0; n < wanted; n += 1) {
+    const cell = takeCellFromPool(byWall, blocked, start, 3)
+    if (!cell) break
+    blocked.add(toKey(cell.x, cell.y))
+    veins.push({ id: uid('saltpeter'), type: 'saltpeter', x: cell.x, y: cell.y, charges: SALTPETER_RULES.charges })
+  }
+  return veins
+}
+
+// ───────────────────────── Obstacles (data/obstacles.js) ─────────────────────────
+
+/** Remplace la case (x, y) du plan `tiles` (un tableau de lignes) par `tile`. */
+function setTile(tiles, x, y, tile) {
+  const row = tiles[y]
+  if (row && x >= 0 && x < row.length) tiles[y] = row.substring(0, x) + tile + row.substring(x + 1)
+}
+
+/** La case (x, y) est désormais connue de tous (sauf en brouillard total). */
+function discoverCell(run, mapState, x, y) {
+  if (isHardcoreFog(run)) return
+  const key = toKey(x, y)
+  if (!mapState.discovered.includes(key)) mapState.discovered.push(key)
+}
+
+/**
+ * Un effet à montrer sur chaque écran de la carte : un obstacle qui cède, un pont qui se bâtit, une
+ * corde qui lâche, un objet que la télékinésie déplace… Seuls les derniers sont gardés (`fxSeq` les numérote).
+ */
+function pushFx(mapState, fx) {
+  mapState.fxSeq = (mapState.fxSeq ?? 0) + 1
+  mapState.fx = [...(mapState.fx ?? []).slice(-7), { id: mapState.fxSeq, ...fx }]
+}
+
+/**
+ * L'obstacle `resource` — de ceux qu'on dégage à l'outil — cède : sa case s'ouvre, un tertre livre son
+ * coffre. `how` : 'tool', 'blast' (une explosion), 'fire' (le feu), 'lever'. Rend true s'il vient de céder.
+ */
+function clearWork(run, mapId, mapState, resource, how = 'tool') {
+  const table = WORK_TABLE[resource?.type]
+  if (!(table?.obstacle || table?.buried) || resource.cleared) return false
+  const timers = clockOf(run).maps[mapId]?.harvests
+  for (const worker of resource.workers ?? []) delete timers?.[worker]
+  delete resource.workers
+  delete resource.progress
+  resource.charges = 0
+  resource.cleared = true
+  if (table.obstacle) setTile(mapState.tiles, resource.x, resource.y, '.')
+  if (table.buried) {
+    // (un coffre enfoui est un butin commun : chacun de ceux qui sont là en a sa part, voir shareChest)
+    mapState.chests.push({ id: uid('chest_buried'), x: resource.x, y: resource.y, opened: false, icon: CHEST_ICON, rarityBias: MOUND_RULES.rarity, reward: true, shared: true, buried: true })
+  }
+  discoverCell(run, mapState, resource.x, resource.y)
+  pushFx(mapState, { kind: 'clear', type: resource.type, how, x: resource.x, y: resource.y })
+  return true
+}
+
+/** L'obstacle à mécanisme `obstacle` s'ouvre pour de bon : sa case devient du sol. Rend true s'il vient de s'ouvrir. */
+function openObstacle(run, mapState, obstacle, how) {
+  if (!obstacle || obstacle.open) return false
+  obstacle.open = true
+  setTile(mapState.tiles, obstacle.x, obstacle.y, '.')
+  discoverCell(run, mapState, obstacle.x, obstacle.y)
+  pushFx(mapState, { kind: 'open', type: obstacle.kind, how, x: obstacle.x, y: obstacle.y })
+  return true
+}
+
+/** Ce qu'un levier commande parmi les obstacles (`lever.opens`) s'ouvre : un pont-levis s'abaisse, une grille se lève. */
+function openByLever(run, mapId, mapState, lever) {
+  const obstacle = (mapState.obstacles ?? []).find((entry) => entry.id === lever.opens)
+  if (obstacle) return openObstacle(run, mapState, obstacle, 'lever') ? obstacle : null
+  const work = (mapState.resources ?? []).find((entry) => entry.id === lever.opens)
+  return work && clearWork(run, mapId, mapState, work, 'lever') ? work : null
+}
+
+/** Ce qu'il manque encore à un pont à bâtir, matériau par matériau. */
+function bridgeLeft(bridge) {
+  const left = {}
+  for (const [material, quantity] of Object.entries(bridge.cost ?? {})) {
+    const missing = quantity - (bridge.paid?.[material] ?? 0)
+    if (missing > 0) left[material] = missing
+  }
+  return left
+}
+
+/** « 3 Bois, 1 Minerai » : une liste de matériaux, pour le journal. */
+function materialList(bag) {
+  return Object.entries(bag).map(([material, quantity]) => `${quantity} ${MATERIAL_LABELS[material] ?? material}`).join(', ')
+}
+
+/** `pid` apporte ce qu'il a au pont `bridge` ; le pont est bâti quand tout y est. */
+function buildBridge(run, pid, mapState, bridge) {
+  const me = playerOf(run, pid)
+  if (bridge.open) return { ok: false, reason: 'Le pont est déjà bâti.' }
+  const left = bridgeLeft(bridge)
+  // (un pont à bâtir à plusieurs : chacun n'en apporte qu'une part)
+  let budget = bridge.share ? Math.max(0, bridge.share - (bridge.givers?.[pid] ?? 0)) : Infinity
+  if (budget <= 0) {
+    return { ok: false, obstacle: 'bridge', reason: `Tu as apporté ta part. Il manque encore ${materialList(left)} : à un allié de les poser.` }
+  }
+  let given = 0
+  bridge.paid ??= {}
+  for (const [material, quantity] of Object.entries(left)) {
+    const share = Math.min(quantity, me.materials[material] ?? 0, budget)
+    if (share <= 0) continue
+    me.materials[material] -= share
+    bridge.paid[material] = (bridge.paid[material] ?? 0) + share
+    given += share
+    budget -= share
+  }
+  if (!given) return { ok: false, obstacle: 'bridge', needs: left, reason: `Il faut ${materialList(left)} pour bâtir ce pont.` }
+  if (bridge.share) (bridge.givers ??= {})[pid] = (bridge.givers[pid] ?? 0) + given
+  const still = bridgeLeft(bridge)
+  if (!Object.keys(still).length) {
+    openObstacle(run, mapState, bridge, 'build')
+    tellFloor(run, me.mapId, `${me.name} pose la dernière planche : le pont est bâti.`)
+    return { ok: true, obstacle: 'bridge', built: true, given }
+  }
+  pushFx(mapState, { kind: 'plank', x: bridge.x, y: bridge.y })
+  appendLog(run, pid, `Tu poses ce que tu as sur le pont : il manque encore ${materialList(still)}.`)
+  return { ok: true, obstacle: 'bridge', built: false, given, left: still }
+}
+
+/** `pid` prend du feu au brasero : c'est une torche allumée (voir OBSTACLE_RULES.torchSteps). */
+function takeFire(run, pid, mapState, brazier) {
+  const me = playerOf(run, pid)
+  if ((me.visionBoostSteps ?? 0) >= OBSTACLE_RULES.torchSteps) return { ok: false, obstacle: 'brazier', reason: 'Ta torche brûle déjà.' }
+  me.visionBoostSteps = OBSTACLE_RULES.torchSteps
+  pushFx(mapState, { kind: 'fire', x: brazier.x, y: brazier.y, pid })
+  appendLog(run, pid, `Tu allumes une torche au brasero : ${torchStepsLeft(run, pid)} pas de lumière.`)
+  return { ok: true, obstacle: 'brazier', torch: me.visionBoostSteps }
+}
+
+/** `pid` porte du feu dans la galerie obscure dont `dark` est une case : elle s'éclaire tout entière, pour de bon. */
+function lightGallery(run, pid, mapState, dark) {
+  const me = playerOf(run, pid)
+  if (dark.open) return { ok: false, reason: 'La galerie est déjà éclairée.' }
+  if (!((me.visionBoostSteps ?? 0) > 0)) {
+    return { ok: false, obstacle: 'dark', reason: 'Il fait trop noir pour s’y engager : il faut du feu — une torche, ou la flamme d’un brasero.' }
+  }
+  for (const cell of mapState.obstacles.filter((entry) => entry.kind === 'dark' && entry.group === dark.group)) openObstacle(run, mapState, cell, 'light')
+  tellFloor(run, me.mapId, `${me.name} porte du feu dans la galerie obscure : on y voit clair.`)
+  return { ok: true, obstacle: 'dark', lit: true }
+}
+
+/** `pid` ouvre la porte runique, s'il a gagné la clé de l'étage. */
+function openRuneDoor(run, pid, mapState, door) {
+  const me = playerOf(run, pid)
+  if (door.open) return { ok: false, reason: 'La porte est déjà ouverte.' }
+  if (!mapState.runeKey) {
+    const carried = mapState.enemies.some((enemy) => enemy.alive && enemy.runeCarrier)
+    return {
+      ok: false,
+      obstacle: 'rune_door',
+      reason: carried
+        ? 'Les runes restent froides : un monstre de l’étage porte la clé.'
+        : 'Les runes restent froides : la clé se gagne en remportant l’événement de l’étage.',
+    }
+  }
+  openObstacle(run, mapState, door, 'rune')
+  tellFloor(run, me.mapId, `${me.name} présente la clé : les runes s’embrasent, la porte s’ouvre.`)
+  return { ok: true, obstacle: 'rune_door', opened: true }
+}
+
+/** La clé runique de l'étage est gagnée. */
+function grantRuneKey(run, mapId, mapState, line) {
+  if (mapState.runeKey) return
+  mapState.runeKey = true
+  for (const enemy of mapState.enemies) delete enemy.runeCarrier
+  const door = (mapState.obstacles ?? []).find((entry) => entry.kind === 'rune_door' && !entry.open)
+  if (door) pushFx(mapState, { kind: 'key', x: door.x, y: door.y })
+  tellFloor(run, mapId, line)
+}
+
+/**
+ * Ce qui, sur l'étage, dépend d'autre chose que d'un geste : la clé d'une porte runique (elle vient
+ * de l'événement de l'étage quand on le remporte ; faute d'événement, ou s'il est perdu, un monstre
+ * la porte), et les coffres enfouis que révèle une chasse au trésor menée à bien.
+ */
+function tickObstacles(run, mapId, mapState) {
+  const event = mapState.event
+  if (event?.kind === 'treasure' && event.status === 'done') {
+    for (const resource of mapState.resources) {
+      if (resource.type !== 'mound' || resource.revealed || !(resource.charges > 0)) continue
+      resource.revealed = true
+      discoverCell(run, mapState, resource.x, resource.y)
+    }
+  }
+  if (mapState.runeKey || !(mapState.obstacles ?? []).some((entry) => entry.kind === 'rune_door' && !entry.open)) return
+  if (event?.status === 'done') {
+    grantRuneKey(run, mapId, mapState, 'L’événement est remporté : une clé runique vous revient. La porte runique de l’étage peut s’ouvrir.')
+    return
+  }
+  if (event?.status === 'active' || mapState.enemies.some((enemy) => enemy.alive && enemy.runeCarrier)) return
+  const basics = mapState.enemies.filter((enemy) => enemy.alive && !enemy.isBoss && !enemy.wave && !enemyInCombat(run, mapId, enemy.id))
+  if (basics.length) randomChoice(basics).runeCarrier = true
+  else if (!mapState.enemies.some((enemy) => enemy.alive && !enemy.isBoss)) {
+    grantRuneKey(run, mapId, mapState, 'Une clé runique luit parmi les dépouilles : la porte runique de l’étage peut s’ouvrir.')
+  }
+}
+
+/** `pid` pousse le rocher lourd `rock` d'un pas (dx, dy) : il ne roule que le long de sa rigole, vers sa dalle. */
+function pushRock(run, pid, mapState, rock, dx, dy) {
+  const me = playerOf(run, pid)
+  if (rock.set) return { ok: false, obstacle: 'rock', reason: 'Le rocher est calé sur sa dalle.' }
+  const next = rock.lane?.[rock.at + 1]
+  if (!next || next.x - rock.x !== dx || next.y - rock.y !== dy) {
+    return { ok: false, obstacle: 'rock', reason: 'Le rocher ne roule que le long de sa rigole, vers la dalle.' }
+  }
+  // à plusieurs sur la carte, il est trop lourd pour un seul
+  if (playersOnMap(run, me.mapId).length >= 2) {
+    const helper = playersOnMap(run, me.mapId).find((player) => player.id !== pid && !combatOf(run, player.id) && manhattanDistance(player.position, me.position) <= OBSTACLE_RULES.rockHelpReach)
+    if (!helper) return { ok: false, obstacle: 'rock', reason: 'Ce rocher est trop lourd pour un seul : il faut un allié à tes côtés pour le pousser.' }
+  }
+  if (enemyAtPosition(run, next.x, next.y, me.mapId) || playersOnMap(run, me.mapId).some((player) => player.position.x === next.x && player.position.y === next.y)) {
+    return { ok: false, obstacle: 'rock', reason: 'Quelque chose encombre la rigole.' }
+  }
+  const from = [rock.x, rock.y]
+  setTile(mapState.tiles, rock.x, rock.y, '.')
+  rock.x = next.x
+  rock.y = next.y
+  rock.at += 1
+  setTile(mapState.tiles, rock.x, rock.y, OBSTACLE_TILE)
+  pushFx(mapState, { kind: 'push', x: rock.x, y: rock.y, from })
+  if (rock.at >= rock.lane.length - 1) {
+    rock.set = true
+    const slab = (mapState.obstacles ?? []).find((entry) => entry.id === rock.opens)
+    if (openObstacle(run, mapState, slab, 'plate')) tellFloor(run, me.mapId, 'Le rocher s’enfonce sur la dalle : une herse de pierre se lève.')
+  }
+  return { ok: true, obstacle: 'rock', pushed: true, set: rock.set }
+}
+
+/** Ce qu'on lit quand on bute contre un obstacle fermé. */
+const OBSTACLE_REFUSALS = {
+  bridge: 'L’eau barre le passage : il y a un pont à bâtir.',
+  drawbridge: 'Le pont-levis est relevé : un levier le commande.',
+  slab: 'Une herse de pierre : une dalle la commande, quelque part.',
+  rune_door: 'Une porte runique : sa clé se gagne sur l’étage.',
+}
+
+/**
+ * `pid` bute contre la case fermée (x, y) en avançant de (dx, dy) : s'il y a là un obstacle, ce qu'il
+ * en est (un rocher se pousse, une galerie obscure s'éclaire si l'on porte du feu) ; sinon null.
+ */
+function bumpObstacle(run, pid, mapState, x, y, dx, dy) {
+  const obstacle = (mapState.obstacles ?? []).find((entry) => !entry.open && entry.x === x && entry.y === y && OBSTACLES[entry.kind]?.blocks)
+  if (obstacle?.kind === 'rock') return pushRock(run, pid, mapState, obstacle, dx, dy)
+  if (obstacle?.kind === 'dark') return lightGallery(run, pid, mapState, obstacle)
+  if (obstacle) return { ok: false, obstacle: obstacle.kind, reason: OBSTACLE_REFUSALS[obstacle.kind] ?? 'Case bloquee.' }
+  const work = (mapState.resources ?? []).find((entry) => entry.x === x && entry.y === y && entry.charges > 0 && WORK_TABLE[entry.type]?.obstacle)
+  if (!work) return null
+  const table = WORK_TABLE[work.type]
+  return { ok: false, obstacle: work.type, reason: `${table.name} : ${TOOLS[table.tool].name.toLowerCase()} en main, on en vient à bout.` }
+}
+
+/** Le pont de cordes de la case (x, y) cède, si plus personne ne s'y tient : il ne supporte qu'un passage. */
+function snapRope(run, mapId, mapState, x, y) {
+  const rope = (mapState.obstacles ?? []).find((entry) => entry.kind === 'rope' && entry.open && entry.x === x && entry.y === y)
+  if (!rope || playersOnMap(run, mapId).some((player) => player.position.x === x && player.position.y === y)) return false
+  rope.open = false
+  rope.broken = true
+  setTile(mapState.tiles, x, y, '~')
+  pushFx(mapState, { kind: 'snap', x, y })
+  tellFloor(run, mapId, 'Le pont de cordes cède : plus moyen de repasser par là.')
+  return true
+}
+
+/**
+ * `pid` agit sur l'obstacle `obstacleId`, à sa portée : il apporte son bois au pont à bâtir, prend du
+ * feu au brasero, éclaire la galerie obscure, ouvre la porte runique.
+ */
+export function useObstacle(run, pid, obstacleId) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub' || me.snared) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const mapState = currentMapState(run, pid)
+  const obstacle = (mapState.obstacles ?? []).find((entry) => entry.id === obstacleId)
+  if (!obstacle || !withinReach(run, pid, obstacle)) return { ok: false, reason: 'Rien à faire ici.' }
+  if (obstacle.kind === 'bridge') return buildBridge(run, pid, mapState, obstacle)
+  if (obstacle.kind === 'brazier') return takeFire(run, pid, mapState, obstacle)
+  if (obstacle.kind === 'dark') return lightGallery(run, pid, mapState, obstacle)
+  if (obstacle.kind === 'rune_door') return openRuneDoor(run, pid, mapState, obstacle)
+  return { ok: false, obstacle: obstacle.kind, reason: OBSTACLE_REFUSALS[obstacle.kind] ?? 'Rien à faire ici.' }
+}
+
+/**
+ * Les obstacles à mécanisme que le bouton d'action propose à `pid` de là où il est : le pont à bâtir,
+ * la porte runique. Le brasero et la galerie obscure n'y sont pas : le feu se prend par le bouton de la
+ * torche (brazierInReach), la galerie s'éclaire en y entrant torche allumée (bumpObstacle).
+ */
+function obstaclesInReach(run, pid) {
+  const mapState = currentMapState(run, pid)
+  return (mapState.obstacles ?? []).filter((obstacle) => withinReach(run, pid, obstacle) && ['bridge', 'rune_door'].includes(obstacle.kind) && !obstacle.open && !obstacle.broken)
+}
+
+/** Le brasero où `pid` peut prendre du feu de là où il est — sa torche ne brûle pas déjà à plein —, ou null. */
+export function brazierInReach(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me || combatOf(run, pid) || me.dead || me.phase === 'hub' || me.snared) return null
+  if ((me.visionBoostSteps ?? 0) >= OBSTACLE_RULES.torchSteps) return null
+  return (currentMapState(run, pid).obstacles ?? []).find((obstacle) => obstacle.kind === 'brazier' && withinReach(run, pid, obstacle)) ?? null
+}
+
+/** Le coffre `chest` est un butin commun : chacun des autres joueurs présents sur la carte en reçoit sa part. */
+function shareChest(run, pid, chest) {
+  const me = playerOf(run, pid)
+  for (const other of playersOnMap(run, me.mapId)) {
+    if (other.id === pid) continue
+    const item = buildLootItem({ run, pid: other.id, isBoss: false, sourceName: 'Coffre', rarityBias: chest.rarityBias ?? null })
+    addInventoryItem(run, other.id, item)
+    const gold = randomInt(25, 75)
+    other.gold += gold
+    const line = `${me.name} ouvre un coffre enfoui. Ta part : ${item.baseName ?? item.name ?? 'un objet'} et ${gold} or.`
+    writeLog(run, other.id, line)
+    notifyPlayer(run, other.id, 'info', line)
+  }
+}
+
+/** Les obstacles encore fermés d'un étage : ceux qu'on dégage à l'outil, et ceux à mécanisme qui barrent le passage. */
+function standingObstacles(state) {
+  return [
+    ...(state.resources ?? []).filter((entry) => entry.charges > 0 && WORK_TABLE[entry.type]?.obstacle),
+    ...(state.obstacles ?? []).filter((entry) => !entry.open && !entry.set && OBSTACLES[entry.kind]?.blocks),
+  ]
+}
+
+/** Les cases d'un étage que tout le monde sait ouvrir : celles de son passage clé, tant qu'il tient. */
+function keyPassageCells(state) {
+  return [
+    ...(state.resources ?? []).filter((entry) => entry.passage === 'key' && entry.charges > 0),
+    ...(state.obstacles ?? []).filter((entry) => entry.passage === 'key' && !entry.open),
+  ]
+}
+
+/**
+ * Le plan de l'étage tel qu'on y marche pour de bon : un pont de cordes encore tendu y compte pour
+ * rompu — il cède derrière qui le passe, l'îlot où il mène n'est pas un endroit où l'on se rejoint.
+ * C'est sur ce plan qu'on pose celui qui arrive ou qui reprend (voir startCellFor, freeCellNear,
+ * respawnCell) : jamais au-delà d'un obstacle encore fermé.
+ */
+function arrivalTiles(state) {
+  const ropes = (state.obstacles ?? []).filter((entry) => entry.kind === 'rope' && entry.open)
+  if (!ropes.length) return state.tiles
+  const tiles = [...state.tiles]
+  for (const rope of ropes) setTile(tiles, rope.x, rope.y, '~')
+  return tiles
+}
+
+/**
+ * Le plan de l'étage une fois son passage clé ouvert — on l'ouvre toujours : c'est ce plan-là qui dit
+ * ce qu'on rejoint à pied quand il s'agit d'agrandir la carte ou d'y poser un PNJ, un piège, un boss.
+ * (Les ponts de cordes y comptent pour rompus, comme dans arrivalTiles.)
+ */
+function openedTiles(state) {
+  const cells = keyPassageCells(state)
+  const tiles = arrivalTiles(state)
+  if (!cells.length) return tiles
+  const opened = [...tiles]
+  for (const cell of cells) setTile(opened, cell.x, cell.y, '.')
+  return opened
+}
+
+/**
+ * Le plan d'un étage où tout ce qui s'ouvre est ouvert — obstacles des zones, recoins, murs fissurés,
+ * murs à levier, herses —, sauf son passage clé s'il tient encore : ce qu'on y rejoint depuis le départ
+ * est « du côté du départ ». Rien ne doit jamais relier ce côté-là à l'autre (voir addMapPart).
+ */
+function keySideTiles(map, state) {
+  const passage = new Set(keyPassageCells(state).map((cell) => toKey(cell.x, cell.y)))
+  const rows = state.tiles.map((row) => [...String(row)].map((tile) => (tile === GATE_TILE ? '.' : tile)))
+  const open = (cell) => {
+    if (cell && !passage.has(toKey(cell.x, cell.y)) && rows[cell.y]?.[cell.x] !== undefined) rows[cell.y][cell.x] = '.'
+  }
+  for (const entry of state.obstacles ?? []) open(entry)
+  for (const entry of state.resources ?? []) if (WORK_TABLE[entry.type]?.obstacle) open(entry)
+  for (const crack of state.cracks ?? []) open(crack)
+  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) open(wall)
+  open(state.coop?.gate)
+  return rows.map((row) => row.join(''))
+}
+
+/**
+ * Dit si, sur l'étage `state`, on va de `from` à `to` avec ce que tout le monde a toujours sur soi :
+ * la pioche et la hache de départ (éboulis, ronces, toiles, grilles, gués), les leviers et les
+ * braseros qu'on rejoint. Ni bombe, ni bois, ni pelle, ni classe particulière ; un pont de cordes
+ * compte pour rompu. C'est la règle des passages clés : on ne reste jamais bloqué.
+ */
+function floorOpens(map, state, from, to) {
+  const width = state.tiles[0]?.length ?? map.width
+  const wide = width === map.width ? map : { ...map, width }
+  // (une herse retombée se relève d'elle-même ; un mur à levier s'ouvre avec son levier : ce n'est pas l'affaire des obstacles)
+  const tiles = state.tiles.map((row) => String(row).replaceAll(GATE_TILE, '.'))
+  for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) {
+    if (tiles[wall.y]?.[wall.x] === '#') setTile(tiles, wall.x, wall.y, '.')
+  }
+  for (const resource of state.resources ?? []) {
+    const table = WORK_TABLE[resource.type]
+    if (!table?.obstacle || !(resource.charges > 0)) continue
+    if ((TOOLS[table.tool]?.start ?? 0) >= (table.minTier ?? 1)) setTile(tiles, resource.x, resource.y, '.')
+  }
+  for (const rope of (state.obstacles ?? []).filter((entry) => entry.kind === 'rope' && entry.open)) setTile(tiles, rope.x, rope.y, '~')
+  const closed = (state.obstacles ?? []).filter((entry) => !entry.open && (entry.kind === 'drawbridge' || entry.kind === 'dark'))
+  const levers = [...(state.obstacleLevers ?? [])]
+  const braziers = (state.obstacles ?? []).filter((entry) => entry.kind === 'brazier')
+  for (;;) {
+    const reach = walkingDistances(wide, tiles, [from])
+    if (reach.has(toKey(to.x, to.y))) return true
+    const near = (cell) => reach.has(toKey(cell.x, cell.y)) || mapNeighbors(cell.x, cell.y).some(([x, y]) => reach.has(toKey(x, y)))
+    let opened = false
+    for (const obstacle of closed) {
+      if (tiles[obstacle.y][obstacle.x] === '.') continue
+      const lit = obstacle.kind === 'dark' && braziers.some(near) && near(obstacle)
+      const lowered = obstacle.kind === 'drawbridge' && levers.some((lever) => lever.opens === obstacle.id && near(lever))
+      if (!lit && !lowered) continue
+      setTile(tiles, obstacle.x, obstacle.y, '.')
+      opened = true
+    }
+    if (!opened) return false
+  }
+}
+
+/** Dit si la sortie de la carte `mapId` se rejoint depuis son départ sans rien d'autre que les outils de départ (voir floorOpens). */
+export function exitStaysOpen(run, mapId) {
+  const state = run.world?.maps?.[mapId]
+  if (!state?.exit) return true
+  return floorOpens(mapOf(run, mapId), state, state.start, state.exit)
+}
+
+/**
+ * Le plus petit barrage entre `start` et `exit` : les cases de sol, parmi celles qu'accepte `allowed`,
+ * qu'il suffit de fermer pour que plus aucun chemin ne mène de l'un à l'autre. Null s'il en faut plus
+ * de `max`, ou si un chemin ne passe par aucune case qu'on puisse fermer.
+ * (Un flot maximal sur la grille, où chaque case qu'on peut fermer ne laisse passer qu'un chemin.)
+ */
+function smallestCut(map, tiles, start, exit, allowed, max) {
+  const index = new Map()
+  const cells = []
+  for (let y = 0; y < map.height; y += 1) {
+    for (let x = 0; x < map.width; x += 1) {
+      if (!mapIsWalkable(map, x, y, tiles)) continue
+      index.set(toKey(x, y), cells.length)
+      cells.push({ x, y })
+    }
+  }
+  const s = index.get(toKey(start.x, start.y))
+  const t = index.get(toKey(exit.x, exit.y))
+  if (s == null || t == null || s === t) return null
+  // chaque case : une entrée (2i) et une sortie (2i + 1), reliées par un arc qui vaut 1 si on peut la fermer
+  const BIG = 1e6
+  const graph = Array.from({ length: cells.length * 2 }, () => [])
+  const link = (from, to, room) => {
+    graph[from].push({ to, room, back: graph[to].length })
+    graph[to].push({ to: from, room: 0, back: graph[from].length - 1 })
+  }
+  cells.forEach((cell, i) => {
+    link(2 * i, 2 * i + 1, i === s || i === t || !allowed(cell) ? BIG : 1)
+    for (const [nx, ny] of mapNeighbors(cell.x, cell.y)) {
+      const j = index.get(toKey(nx, ny))
+      if (j != null) link(2 * i + 1, 2 * j, BIG)
+    }
+  })
+  const source = 2 * s
+  const sink = 2 * t + 1
+  let flow = 0
+  for (;;) {
+    const prev = new Array(graph.length).fill(null)
+    prev[source] = { node: -1, at: -1 }
+    const queue = [source]
+    for (let head = 0; head < queue.length && !prev[sink]; head += 1) {
+      const node = queue[head]
+      for (let at = 0; at < graph[node].length; at += 1) {
+        const edge = graph[node][at]
+        if (edge.room <= 0 || prev[edge.to]) continue
+        prev[edge.to] = { node, at }
+        queue.push(edge.to)
+      }
+    }
+    // plus de chemin : le barrage, ce sont les cases où l'on entre encore sans pouvoir en sortir
+    if (!prev[sink]) return cells.filter((cell, i) => prev[2 * i] && !prev[2 * i + 1])
+    let room = Infinity
+    for (let node = sink; node !== source; node = prev[node].node) room = Math.min(room, graph[prev[node].node][prev[node].at].room)
+    if (room >= BIG) return null
+    for (let node = sink; node !== source; node = prev[node].node) {
+      const edge = graph[prev[node].node][prev[node].at]
+      edge.room -= room
+      graph[node][edge.back].room += room
+    }
+    flow += room
+    if (flow > max) return null
+  }
+}
+
+/** Dit si `cells` forment une ligne droite sans trou (une rangée ou une colonne de cases qui se suivent). */
+function straightLine(cells) {
+  if (cells.length < 2) return true
+  for (const [along, across] of [['x', 'y'], ['y', 'x']]) {
+    if (!cells.every((cell) => cell[across] === cells[0][across])) continue
+    const sorted = cells.map((cell) => cell[along]).sort((a, b) => a - b)
+    if (sorted.every((value, at) => at === 0 || value === sorted[at - 1] + 1)) return true
+  }
+  return false
+}
+
+/**
+ * Le passage clé d'un étage qu'on vient de créer : un obstacle en travers du chemin de la sortie
+ * (voir PASSAGE_RULES). Il barre toutes les routes à la fois — un barrage d'éboulis, de ronces ou de
+ * toiles, une grille, une rivière et son pont, un pont-levis, une galerie obscure — et s'ouvre
+ * toujours avec ce que chacun a sur soi : la pioche, la hache, un levier ou un brasero posé du côté
+ * du départ. `tiles` est modifié sur place ; `into` : les listes de l'étage, qu'on complète
+ * ({ resources, barrels, obstacles, obstacleLevers }).
+ * Rend { kind, cells: [[x, y]…] }, ou null s'il n'y en a pas.
+ */
+function placeKeyPassage(map, mapIndex, tiles, start, exit, blocked, into, { traps = [], modifiers = [], event = null, cracks = [], walls = [] } = {}) {
+  if (!exit || mapIndex < 0) return null
+  if (mapIndex > 0 && !chance(PASSAGE_RULES.chance)) return null
+  if (modifiers.some((id) => PASSAGE_RULES.pressured.modifiers.includes(id)) || PASSAGE_RULES.pressured.events.includes(event?.kind)) return null
+  if (!walkingDistances(map, tiles, [start]).has(toKey(exit.x, exit.y))) return null
+  // on cherche le barrage sur le plan « tout ouvert » : les obstacles des zones levés, tous les murs
+  // fissurés et les murs à levier tombés — sinon un pont-levis qu'on abaisse, une bombe et un levier
+  // offriraient un détour
+  const plan = [...tiles]
+  for (const cell of [...into.obstacles, ...into.resources.filter((entry) => WORK_TABLE[entry.type]?.obstacle), ...cracks, ...walls]) {
+    setTile(plan, cell.x, cell.y, '.')
+  }
+  const fromStart = walkingDistances(map, plan, [start])
+  const fromExit = walkingDistances(map, plan, [exit])
+  const exitSteps = fromStart.get(toKey(exit.x, exit.y))
+  if (!exitSteps) return null
+  const nearFlame = (cell) => traps.some((trap) => trap.type === 'flame' && manhattanDistance(trap, cell) <= 1)
+  let cut = null
+  let nearSide = null
+  // plus ou moins loin du départ, pour que le passage ne tombe pas toujours au même endroit
+  for (let attempt = 0; attempt < 3 && !cut; attempt += 1) {
+    const reach = randomInt(PASSAGE_RULES.startDistance, Math.max(PASSAGE_RULES.startDistance, Math.floor(exitSteps / 2)))
+    const allowed = (cell) => {
+      const key = toKey(cell.x, cell.y)
+      // (du vrai sol : jamais un mur que le plan « tout ouvert » suppose tombé)
+      return mapIsWalkable(map, cell.x, cell.y, tiles) && !blocked.has(key) && (fromStart.get(key) ?? 0) >= reach && (fromExit.get(key) ?? 0) >= 2 && !nearFlame(cell)
+    }
+    const found = smallestCut(map, plan, start, exit, allowed, PASSAGE_RULES.lineMax)
+    if (!found?.length) continue
+    const shut = [...tiles]
+    for (const cell of found) setTile(shut, cell.x, cell.y, '#')
+    const side = walkingDistances(map, shut, [start])
+    if (side.size < PASSAGE_RULES.nearMin) continue
+    cut = found
+    nearSide = side
+  }
+  if (!cut) return null
+
+  // ce qu'on peut poser du côté du départ (un levier, un brasero, un tonneau), à tant de pas du barrage
+  const nearCells = (min, max) => shuffled([...nearSide.keys()].map((key) => {
+    const [x, y] = key.split(',').map(Number)
+    return { x, y }
+  }).filter((cell) => {
+    if (blocked.has(toKey(cell.x, cell.y))) return false
+    const gap = Math.min(...cut.map((entry) => manhattanDistance(entry, cell)))
+    return gap >= min && gap <= max
+  }))
+  const line = straightLine(cut)
+  const kinds = mapIndex === 0
+    ? [{ kind: PASSAGE_RULES.firstMap, weight: 1 }]
+    : PASSAGE_RULES.kinds.filter((rule) => {
+      if (mapIndex < rule.from) return false
+      if (rule.single && cut.length !== 1) return false
+      if (rule.max && cut.length > rule.max) return false
+      if (rule.kind === 'bridge') return line && cut.length >= 2
+      if (rule.kind === 'drawbridge' || rule.kind === 'dark') return line && nearCells(2, 6).length > 0
+      return true
+    })
+  const kind = weightedChoice(kinds.map((rule) => ({ value: rule.kind, weight: rule.weight }))) ?? 'rubble'
+  const cells = shuffled(cut)
+  const hold = (cell) => blocked.add(toKey(cell.x, cell.y))
+  cells.forEach(hold)
+
+  if (kind === 'bridge' || kind === 'drawbridge') {
+    for (const cell of cells) setTile(tiles, cell.x, cell.y, '~')
+    if (kind === 'bridge') {
+      // un pont à bâtir avec du bois ; sans bois, un gué à combler à la pioche, un peu plus loin
+      into.obstacles.push({ id: uid('bridge'), kind: 'bridge', x: cells[0].x, y: cells[0].y, open: false, cost: { wood: OBSTACLE_RULES.bridgeWood }, paid: {}, passage: 'key' })
+      into.resources.push({ id: uid('ford'), type: 'ford', x: cells[1].x, y: cells[1].y, charges: 1, passage: 'key' })
+    } else {
+      const bridge = { id: uid('drawbridge'), kind: 'drawbridge', x: cells[0].x, y: cells[0].y, open: false, passage: 'key' }
+      const spot = nearCells(2, 6)[0]
+      into.obstacles.push(bridge)
+      into.obstacleLevers.push({ id: uid('lever'), x: spot.x, y: spot.y, opens: bridge.id })
+      hold(spot)
+    }
+  } else if (kind === 'dark') {
+    const group = uid('dark')
+    for (const cell of cells) {
+      setTile(tiles, cell.x, cell.y, OBSTACLE_TILE)
+      into.obstacles.push({ id: uid('dark'), kind: 'dark', x: cell.x, y: cell.y, open: false, group, passage: 'key' })
+    }
+    const spot = nearCells(2, 6)[0]
+    into.obstacles.push({ id: uid('brazier'), kind: 'brazier', x: spot.x, y: spot.y, open: true })
+    hold(spot)
+  } else {
+    for (const cell of cells) {
+      setTile(tiles, cell.x, cell.y, OBSTACLE_TILE)
+      into.resources.push({ id: uid(kind), type: kind, x: cell.x, y: cell.y, charges: 1, passage: 'key' })
+    }
+    // devant un éboulis, parfois, un tonneau de poudre pour qui veut aller vite
+    if (kind === 'rubble' && chance(PASSAGE_RULES.barrelChance)) {
+      const spot = nearCells(1, 1)[0]
+      if (spot) {
+        into.barrels.push({ id: uid('barrel'), x: spot.x, y: spot.y, passage: 'key' })
+        hold(spot)
+      }
+    }
+  }
+  return { kind, cells: cut.map((cell) => [cell.x, cell.y]) }
+}
+
+/** Les coffres enfouis d'un étage qu'on vient de créer : des tertres de terre retournée, sur du sol qu'on rejoint. */
+function placeMounds(map, tiles, pool, blocked, start) {
+  const reachable = walkingDistances(map, tiles, [start])
+  const open = pool.filter((cell) => reachable.has(toKey(cell.x, cell.y)))
+  const mounds = []
+  const wanted = (chance(MOUND_RULES.chance) ? 1 : 0) + (chance(MOUND_RULES.secondChance) ? 1 : 0)
+  for (let n = 0; n < wanted; n += 1) {
+    const cell = takeCellFromPool(open, blocked, start, MOUND_RULES.startDistance)
+    if (!cell) break
+    mounds.push({ id: uid('mound'), type: 'mound', x: cell.x, y: cell.y, charges: 1 })
+  }
+  return mounds
+}
+
+/**
+ * Un recoin scellé, sur un étage qu'on vient de créer : un coffre ou un filon, et devant lui un
+ * obstacle qu'on dégage (éboulis, ronces, toile selon la région). Facultatif, toujours.
+ * Deux formes : le fond d'un cul-de-sac, fermé sur son seuil ; ou, dans une salle ouverte, un angle
+ * de mur dont on ferme les deux côtés — sans jamais couper le reste de l'étage.
+ * Complète `into` ({ resources, chests }) et modifie `tiles` sur place. Rend true s'il en a posé un.
+ */
+function placeNook(map, mapIndex, tiles, blocked, start, into) {
+  if (!chance(NOOK_RULES.chance)) return false
+  const reachable = walkingDistances(map, tiles, [start])
+  const floor = (x, y) => mapIsWalkable(map, x, y, tiles)
+  const free = (cell) => !blocked.has(toKey(cell.x, cell.y))
+  const spots = []
+  for (const key of reachable.keys()) {
+    const [x, y] = key.split(',').map(Number)
+    // ni dans les dernières colonnes (la carte s'agrandit par là), ni près du départ
+    if (x >= map.width - 2 || (reachable.get(key) ?? 0) < 4 || !free({ x, y })) continue
+    const doors = mapNeighbors(x, y).filter(([nx, ny]) => floor(nx, ny)).map(([nx, ny]) => ({ x: nx, y: ny }))
+    if (doors.length === 1) {
+      // un cul-de-sac : le seuil est une case de couloir, entre le fond et le reste de la carte
+      const sill = doors[0]
+      if (free(sill) && mapNeighbors(sill.x, sill.y).filter(([nx, ny]) => floor(nx, ny)).length === 2) spots.push({ end: { x, y }, sills: [sill] })
+    } else if (doors.length === 2 && doors[0].x !== doors[1].x && doors[0].y !== doors[1].y && doors.every(free)) {
+      // un angle de salle : on ferme ses deux côtés, si le reste de l'étage se rejoint toujours
+      const shut = [...tiles]
+      for (const cell of [{ x, y }, ...doors]) setTile(shut, cell.x, cell.y, '#')
+      if (walkingDistances(map, shut, [start]).size === reachable.size - 3) spots.push({ end: { x, y }, sills: doors })
+    }
+  }
+  const spot = randomChoice(spots)
+  if (!spot) return false
+  const kind = randomChoice(mapIndex >= 13 ? ['web', 'web', 'rubble'] : ['rubble', 'brambles'])
+  for (const sill of spot.sills) {
+    setTile(tiles, sill.x, sill.y, OBSTACLE_TILE)
+    into.resources.push({ id: uid(kind), type: kind, x: sill.x, y: sill.y, charges: 1 })
+    blocked.add(toKey(sill.x, sill.y))
+  }
+  if (chance(NOOK_RULES.veinShare)) {
+    into.resources.push(regionalRareNode(mapIndex, spot.end))
+  } else {
+    into.chests.push({ id: uid('chest_nook'), x: spot.end.x, y: spot.end.y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true })
+  }
+  blocked.add(toKey(spot.end.x, spot.end.y))
+  return true
+}
+
+/** Le mur fissuré `crack` cède : la case devient du sol, et ce qu'il cachait apparaît. */
+function breakCrack(run, mapId, mapState, crack) {
+  const row = mapState.tiles[crack.y]
+  if (crack.broken || !row || row[crack.x] !== '#') return false
+  mapState.tiles[crack.y] = row.substring(0, crack.x) + '.' + row.substring(crack.x + 1)
+  crack.broken = true
+  if (crack.hides === 'vein') {
+    mapState.resources.push({ id: uid('resource'), type: 'ore', x: crack.x, y: crack.y, charges: CRACK_RULES.veinCharges })
+  } else if (crack.hides !== 'room') {
+    // (une fissure qui ferme une salle n'a rien dans son épaisseur : le butin est derrière)
+    mapState.chests.push({ id: uid('chest_crack'), x: crack.x, y: crack.y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true })
+  }
+  if (!isHardcoreFog(run)) {
+    const key = toKey(crack.x, crack.y)
+    if (!mapState.discovered.includes(key)) mapState.discovered.push(key)
+  }
+  return true
+}
+
+/** Les cases que souffle une explosion partie de (x, y) : une croix, dont chaque bras s'arrête au premier mur (qu'il touche). */
+function blastCells(map, mapState, x, y) {
+  const cells = [{ x, y, wall: false }]
+  for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+    for (let step = 1; step <= BOMB_RULES.reach; step += 1) {
+      const cx = x + dx * step
+      const cy = y + dy * step
+      if (!mapIsWalkable(map, cx, cy, mapState.tiles)) {
+        cells.push({ x: cx, y: cy, wall: true })
+        break
+      }
+      cells.push({ x: cx, y: cy, wall: false })
+    }
+  }
+  return cells
+}
+
+/**
+ * La bombe ou le tonneau `charge` explose sur la carte `mapId`. Le souffle : casse les murs fissurés,
+ * blesse les joueurs (hors combat) et les monstres qu'il touche, fait sauter les autres charges,
+ * désamorce les pieux, décroche le rocher d'une dalle, et réveille les dormeurs alentour.
+ * Rend le compte rendu de l'explosion (aussi gardé dans `mapState.blasts`, pour que chaque écran l'anime).
+ */
+function explode(run, mapId, mapState, charge, chain = new Set()) {
+  chain.add(charge.id)
+  mapState.bombs = (mapState.bombs ?? []).filter((entry) => entry.id !== charge.id)
+  mapState.barrels = (mapState.barrels ?? []).filter((entry) => entry.id !== charge.id)
+  delete mapClockOf(run, mapId).bombs?.[charge.id]
+  const map = mapOf(run, mapId)
+  const cells = blastCells(map, mapState, charge.x, charge.y)
+  const hit = (entity) => cells.some((cell) => !cell.wall && cell.x === entity.x && cell.y === entity.y)
+  const owner = run.players[charge.owner]
+  const blast = { x: charge.x, y: charge.y, barrel: Boolean(charge.barrel), owner: charge.owner ?? null, cells: cells.filter((cell) => !cell.wall).map((cell) => [cell.x, cell.y]), broken: [], hurt: [], enemies: [], traps: [], woke: [], chain: [] }
+
+  for (const cell of cells) {
+    if (!cell.wall) continue
+    const crack = standingCracks(mapState).find((entry) => entry.x === cell.x && entry.y === cell.y)
+    if (crack && breakCrack(run, mapId, mapState, crack)) blast.broken.push({ x: crack.x, y: crack.y, hides: crack.hides })
+  }
+  // le souffle balaie les éboulis et met le feu aux ronces et aux toiles qu'il touche
+  for (const cell of cells) {
+    for (const resource of mapState.resources) {
+      if (resource.x !== cell.x || resource.y !== cell.y || !(resource.charges > 0)) continue
+      const table = WORK_TABLE[resource.type]
+      if (!table?.obstacle || !(table.blast || table.burns)) continue
+      clearWork(run, mapId, mapState, resource, table.blast ? 'blast' : 'fire')
+    }
+  }
+  for (const player of playersOnMap(run, mapId)) {
+    if (player.dead || player.away || player.phase === 'hub' || combatOf(run, player.id) || !hit(player.position)) continue
+    const { hpLost, fell } = woundOnMap(run, player.id, derivedStats(run, player.id).maxHp * BOMB_RULES.playerDamage)
+    appendLog(run, player.id, `L’explosion te souffle ! (−${hpLost} PV)`)
+    if (fell) fallOnMap(run, player.id, 'L’explosion t’a tué.', `${player.name} a été soufflé par une explosion.`)
+    blast.hurt.push({ pid: player.id, hpLost, fell, dead: Boolean(player.dead) })
+  }
+  for (const enemy of mapState.enemies) {
+    if (!enemy.alive || enemyInCombat(run, mapId, enemy.id) || !hit(enemy)) continue
+    const template = enemyById(enemy.templateId)
+    const loss = Math.max(1, Math.floor((template?.maxHp ?? 1) * (enemy.isBoss ? BOMB_RULES.bossDamage : BOMB_RULES.enemyDamage)))
+    const before = enemy.currentHp
+    // (il lui reste toujours un souffle de vie : une bombe ne remplace pas le combat)
+    enemy.currentHp = Math.max(1, enemy.currentHp - loss)
+    enemy.shaken = true
+    blast.enemies.push({ id: enemy.id, hpLost: before - enemy.currentHp })
+  }
+  for (const trap of mapState.traps ?? []) {
+    if (trap.triggered || !hit(trap)) continue
+    if (trap.type === 'spike' || trap.type === 'snare') {
+      trap.triggered = true
+      blast.traps.push({ id: trap.id, type: trap.type })
+    } else if (trap.type === 'boulder' && owner && owner.mapId === mapId && !owner.away) {
+      dropBoulder(run, owner.id, trap)
+      blast.traps.push({ id: trap.id, type: trap.type })
+    }
+  }
+  blast.woke = makeNoise(run, mapId, charge, BOMB_RULES.noise)
+  // les voisins voient ce qui a sauté, sauf en brouillard total
+  mapState.blastSeq = (mapState.blastSeq ?? 0) + 1
+  blast.id = mapState.blastSeq
+  mapState.blasts = [
+    ...(mapState.blasts ?? []).slice(-5),
+    // (ce que chaque écran doit en montrer : la croix, les murs tombés, et qui a été soufflé)
+    { id: blast.id, x: blast.x, y: blast.y, barrel: blast.barrel, cells: blast.cells, broken: blast.broken.map((cell) => [cell.x, cell.y]), hurt: blast.hurt.map((entry) => ({ ...entry })) },
+  ]
+  // les autres charges prises dans le souffle sautent à leur tour
+  for (const other of [...(mapState.bombs ?? []), ...(mapState.barrels ?? [])]) {
+    if (chain.has(other.id) || !hit(other)) continue
+    blast.chain.push(explode(run, mapId, mapState, { ...other, owner: other.owner ?? charge.owner, barrel: other.barrel ?? !('fuse' in other) }, chain))
+  }
+  return blast
+}
+
+/** `pid` pose une bombe sur sa case : la mèche brûle pendant ses prochains pas (voir BOMB_RULES). */
+export function placeBomb(run, pid) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub' || me.snared) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  if ((me.materials.bomb ?? 0) < 1) {
+    return { ok: false, reason: 'Tu n’as pas de bombe.' }
+  }
+  const mapState = currentMapState(run, pid)
+  const { x, y } = me.position
+  mapState.bombs ??= []
+  if (mapState.bombs.some((bomb) => bomb.x === x && bomb.y === y)) {
+    return { ok: false, reason: 'Une mèche brûle déjà ici.' }
+  }
+  me.materials.bomb -= 1
+  const bomb = lightFuse(run, me.mapId, { id: uid('bomb'), x, y, owner: pid })
+  mapState.bombs.push(bomb)
+  appendLog(run, pid, `Bombe posée : elle saute dans ${bomb.fuse} secondes. Écarte-toi.`)
+  tellOthersHere(run, pid, `${me.name} pose une bombe : écartez-vous !`)
+  return { ok: true, bomb }
+}
+
+/** Les tonneaux de poudre que `pid` peut faire sauter : ceux à portée de main, et pour un archer ou un mage ceux en ligne droite dégagée. */
+export function barrelsInReach(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me?.position || me.phase === 'hub') return []
+  const mapState = currentMapState(run, pid)
+  const map = currentMap(run, pid)
+  const ranged = BOMB_RULES.igniteClasses.includes(me.classId)
+  const list = []
+  for (const barrel of mapState.barrels ?? []) {
+    const dx = barrel.x - me.position.x
+    const dy = barrel.y - me.position.y
+    const steps = Math.abs(dx) + Math.abs(dy)
+    if (steps <= 1) {
+      list.push({ barrel, far: false })
+      continue
+    }
+    if (!ranged || (dx !== 0 && dy !== 0) || steps > BOMB_RULES.igniteRange) continue
+    let clear = true
+    for (let step = 1; step < steps; step += 1) {
+      const cx = me.position.x + Math.sign(dx) * step
+      const cy = me.position.y + Math.sign(dy) * step
+      if (!mapIsWalkable(map, cx, cy, mapState.tiles)) clear = false
+    }
+    if (clear) list.push({ barrel, far: true })
+  }
+  return list
+}
+
+/**
+ * `pid` met le feu au tonneau `barrelId`. À portée de main : la mèche brûle comme celle d'une bombe.
+ * De loin (archer, mage, en ligne droite dégagée) : il saute tout de suite.
+ */
+export function igniteBarrel(run, pid, barrelId) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub' || me.snared) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const entry = barrelsInReach(run, pid).find((option) => option.barrel.id === barrelId)
+  if (!entry) {
+    return { ok: false, reason: 'Ce tonneau n’est pas à portée.' }
+  }
+  const mapState = currentMapState(run, pid)
+  if (entry.far) {
+    appendLog(run, pid, me.classId === 'archer' ? 'Ta flèche enflammée fait sauter le tonneau.' : 'Ton trait de feu fait sauter le tonneau.')
+    return { ok: true, far: true, blast: explode(run, me.mapId, mapState, { ...entry.barrel, owner: pid, barrel: true }) }
+  }
+  mapState.barrels = mapState.barrels.filter((barrel) => barrel.id !== barrelId)
+  mapState.bombs ??= []
+  const bomb = lightFuse(run, me.mapId, { id: entry.barrel.id, x: entry.barrel.x, y: entry.barrel.y, owner: pid, barrel: true })
+  mapState.bombs.push(bomb)
+  appendLog(run, pid, `Mèche allumée : le tonneau saute dans ${bomb.fuse} secondes. Écarte-toi.`)
+  tellOthersHere(run, pid, `${me.name} allume un tonneau de poudre : écartez-vous !`)
+  return { ok: true, far: false, bomb }
+}
+
+/**
+ * Allume la mèche de `bomb` (une bombe qu'on pose, un tonneau qu'on enflamme) sur la carte `mapId` :
+ * elle brûle BOMB_RULES.fuseMs, que son poseur bouge ou non. `bomb.fuse` : les secondes qu'il lui
+ * reste, arrondies au-dessus — c'est le compte à rebours que chaque écran affiche.
+ */
+function lightFuse(run, mapId, bomb) {
+  const clock = mapClockOf(run, mapId)
+  clock.bombs ??= {}
+  clock.bombs[bomb.id] = clockOf(run).t + BOMB_RULES.fuseMs
+  bomb.fuse = Math.ceil(BOMB_RULES.fuseMs / 1000)
+  return bomb
+}
+
+/** Les mèches brûlent avec l'horloge : le compte à rebours descend seconde après seconde, puis la charge saute. */
+function tickBombs(run, mapId, mapState, mapClock, now, events) {
+  if (!mapState.bombs?.length) return
+  mapClock.bombs ??= {}
+  for (const bomb of [...mapState.bombs]) {
+    // (l'horloge ne survit ni à un chargement ni à une carte désertée : la mèche reprend alors où son compte à rebours en était)
+    const due = (mapClock.bombs[bomb.id] ??= now + Math.min(BOMB_RULES.fuseMs, Math.max(1, bomb.fuse) * 1000))
+    if (!mapState.bombs.includes(bomb)) continue
+    if (now < due) {
+      bomb.fuse = Math.max(1, Math.ceil((due - now) / 1000))
+      continue
+    }
+    events.push({ type: 'blast', mapId, blast: explode(run, mapId, mapState, bomb) })
+  }
+}
+
 export function attemptMove(run, pid, dx, dy, options = {}) {
   const me = playerOf(run, pid)
   if (run.gameOver) {
@@ -7242,7 +9158,7 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   const ny = py + dy
 
   if (!mapIsWalkable(map, nx, ny, mapState.tiles)) {
-    return pushCoopGate(run, pid, mapState, nx, ny) ?? { ok: false, reason: 'Case bloquee.' }
+    return pushCoopGate(run, pid, mapState, nx, ny) ?? bumpObstacle(run, pid, mapState, nx, ny, dx, dy) ?? { ok: false, reason: 'Case bloquee.' }
   }
   // Un ennemi déjà aux prises avec un autre joueur garde sa case : s'en approcher, c'est rejoindre son combat.
   const occupant = enemyAtPosition(run, nx, ny, map.id)
@@ -7252,6 +9168,10 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
 
   me.position = { x: nx, y: ny }
+  // (un pas : il lâche ce qu'il récoltait)
+  stopHarvest(run, pid)
+  // un pont de cordes cède derrière celui qui le quitte
+  snapRope(run, map.id, mapState, px, py)
   // furtif : ce pas-ci, personne ne le remarque ; il lui en reste un de moins
   const sneaking = Boolean(me.stealth)
   if (sneaking) {
@@ -8077,7 +9997,7 @@ function applySkillNow(run, pid, side, skill) {
   } else if (skill.effect === 'heal') {
     const maxHp = side === 'player' ? playerStats.maxHp : battle.enemyStats.maxHp
     const rawHeal = Math.floor(
-      (attacker.attack * (skill.healRatio ?? 0.7) + attacker.maxHp * 0.05) *
+      (attacker.attack * (skill.healRatio ?? 0.7) + attacker.maxHp * SKILL_HEAL_HP_SHARE[side]) *
       (1 + (side === 'player' ? playerStats.healingDonePercent : 0)),
     )
     if (side === 'player') {
@@ -8113,7 +10033,7 @@ function applySkillNow(run, pid, side, skill) {
     }
     const maxHp = side === 'player' ? playerStats.maxHp : battle.enemyStats.maxHp
     const rawHeal = Math.floor(
-      (attacker.attack * (skill.healRatio ?? 0.5) + attacker.maxHp * 0.05) *
+      (attacker.attack * (skill.healRatio ?? 0.5) + attacker.maxHp * SKILL_HEAL_HP_SHARE[side]) *
       (1 + (side === 'player' ? playerStats.healingDonePercent : 0)),
     )
     if (side === 'player') {
@@ -8803,7 +10723,7 @@ export function startCombat(run, pid, enemy) {
   const sneak = Boolean(me.stealth)
   preparedBuffs.push(...takeFieldEffects(run, pid))
 
-  const ambush = !sneak && Boolean(enemy.stealth) && !enemy.asleep && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
+  const ambush = !sneak && Boolean(enemy.stealth) && !enemy.asleep && !enemy.shaken && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
   openCombat(run, pid, {
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
@@ -8827,7 +10747,7 @@ export function startCombat(run, pid, enemy) {
     patternPhase: enemy.phase ?? 0,
     ...(enemy.step ? { patternStep: enemy.step } : {}),
     // un monstre furtif frappe le premier, sauf si une torche le trahit
-    actor: enemy.asleep || sneak ? 'player' : ambush ? 'enemy' : playerStats.speed + effectAmount(preparedBuffs, 'buff', 'speed') + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
+    actor: enemy.asleep || sneak || enemy.shaken ? 'player' : ambush ? 'enemy' : playerStats.speed + effectAmount(preparedBuffs, 'buff', 'speed') + randomInt(0, 6) >= scaled.speed + randomInt(0, 6) ? 'player' : 'enemy',
     turn: 1,
   })
   if (enemy.stealth) {
@@ -8839,6 +10759,11 @@ export function startCombat(run, pid, enemy) {
     enemy.asleep = false
     delete enemy.lulled
     appendLog(run, pid, `${template.name} dormait : tu le prends par surprise.`)
+  }
+  if (enemy.shaken) {
+    // encore sonné par une explosion : l'initiative est au joueur, une fois
+    delete enemy.shaken
+    appendLog(run, pid, `${template.name} est encore sonné par l’explosion : tu frappes le premier.`)
   }
   if (sneak) {
     appendLog(run, pid, `Tu surgis de l’ombre : ${template.name} ne t’a pas vu venir.`)
@@ -8915,6 +10840,13 @@ export function playerUseSkill(run, pid, skillId) {
   return withThreat(run, pid, () => applySkill(run, pid, 'player', skill))
 }
 
+/**
+ * La part de vie maximale qu'un soin de compétence ajoute à son ratio d'attaque. Les soins des joueurs
+ * ont été réduits de 15 % (décision du 2026-12-09) : leurs ratios dans classes.js et cette part ont
+ * baissé ensemble, pour que la baisse soit bien de 15 % à tout niveau. Les soins des monstres n'ont pas changé.
+ */
+export const SKILL_HEAL_HP_SHARE = Object.freeze({ player: 0.0425, enemy: 0.05 })
+
 /** Un soin de groupe (guérisseur) : mêmes coûts qu'un sort, mêmes soins qu'un soin ordinaire. */
 function groupHeal(run, pid, skill) {
   const combat = combatOf(run, pid)
@@ -8927,7 +10859,7 @@ function groupHeal(run, pid, skill) {
   const standing = combat.participants.filter((member) => !party[member]?.down)
   const ratio = (member) => playerOf(run, member).hp / Math.max(1, derivedStats(run, member).maxHp)
   const targets = skill.allyTarget === 'all' ? standing : [...standing].sort((a, b) => ratio(a) - ratio(b)).slice(0, 1)
-  const raw = Math.floor((stats.attack * (skill.healRatio ?? 0.7) + stats.maxHp * 0.05) * (1 + stats.healingDonePercent))
+  const raw = Math.floor((stats.attack * (skill.healRatio ?? 0.7) + stats.maxHp * SKILL_HEAL_HP_SHARE.player) * (1 + stats.healingDonePercent))
   const lines = []
   let total = 0
   for (const member of targets) {
@@ -9662,7 +11594,15 @@ export function recycleItem(run, pid, itemId) {
     return { ok: false, reason: 'Seuls les equipements peuvent etre recycles.' }
   }
 
-  const gained = recycleMaterialEntriesForItem(item)
+  // (on ne tire d'un objet que des matériaux des régions que la campagne a déjà atteintes)
+  const far = farthestMapIndex(run)
+  const gained = []
+  for (const entry of recycleMaterialEntriesForItem(item)) {
+    const material = materialFoundAt(entry.material, far)
+    const known = gained.find((other) => other.material === material)
+    if (known) known.quantity += entry.quantity
+    else gained.push({ material, quantity: entry.quantity })
+  }
   for (const entry of gained) {
     addMaterial(run, pid, entry.material, entry.quantity)
   }
@@ -9687,6 +11627,46 @@ export function sellItem(run, pid, itemId) {
   removeInventoryItem(run, pid, item.id)
   appendLog(run, pid, `${item.name} vendu pour ${value} or.`)
   return { ok: true }
+}
+
+/**
+ * `pid` peut-il vendre à un marchand ? Devant celui de la carte, ou devant un marchand de passage.
+ * Le marchand de passage ne tient pas en place : une fois son étal ouvert (son stock est tiré), il
+ * rachète où qu'il ait erré sur la carte, comme il vend (`buyWanderingItem` ne demande pas non plus
+ * d'être à côté de lui). Sans cela, l'étal resté ouvert refuserait la vente dès qu'il a fait un pas.
+ */
+function atMerchant(run, pid) {
+  if (playerOf(run, pid).phase === 'hub') return false
+  return (currentMapState(run, pid).npcs ?? []).some((npc) => {
+    if (npc.role === 'merchant') return withinReach(run, pid, npc)
+    if (npc.role === 'wandering_merchant') return withinReach(run, pid, npc) || Boolean(npc.stock)
+    return false
+  })
+}
+
+/**
+ * `pid` vend `quantity` unités du matériau `material` : au campement, ou au marchand devant lequel il
+ * se tient. Seuls les matériaux qui ont un prix se vendent (MATERIAL_PRICES) : les gemmes.
+ * Rend { ok, material, quantity, gold }.
+ */
+export function sellMaterial(run, pid, material, quantity = 1) {
+  const me = playerOf(run, pid)
+  const price = Object.hasOwn(MATERIAL_PRICES, material) ? MATERIAL_PRICES[material] : 0
+  if (!price) {
+    return { ok: false, reason: 'Cela ne se vend pas.' }
+  }
+  if (me.phase !== 'hub' && !atMerchant(run, pid)) {
+    return { ok: false, reason: 'Cela se vend au campement, ou chez un marchand.' }
+  }
+  const owned = me.materials[material] ?? 0
+  const count = Number.isInteger(quantity) && quantity > 0 ? Math.min(quantity, owned) : 0
+  if (count < 1) {
+    return { ok: false, reason: `Tu n’as rien à vendre : ${MATERIAL_LABELS[material]}.` }
+  }
+  me.materials[material] = owned - count
+  me.gold += price * count
+  appendLog(run, pid, `${count} ${MATERIAL_LABELS[material]} vendu${count > 1 ? 's' : ''} pour ${price * count} or.`)
+  return { ok: true, material, quantity: count, gold: price * count }
 }
 
 export function sellValueForItem(item) {
@@ -9738,39 +11718,9 @@ function recipeById(recipeId) {
   return findRecipe(recipeId)
 }
 
-function recipeUsesBaseCost(recipe) {
-  if (!recipe) {
-    return true
-  }
-  if (recipe.category === 'camp') {
-    return true
-  }
-  if (recipe.rarity === 'legendary' || recipe.result?.rarity === 'legendary') {
-    return true
-  }
-  if (recipe.result?.kind === 'consumable' && (recipe.result?.effect === 'heal_80' || recipe.result?.effect === 'mana_60')) {
-    return true
-  }
-  if (recipe.id === 'recipe_stability_shard' || recipe.category === 'runic') {
-    return true
-  }
-  return false
-}
-
+/** Ce que coûte une recette : exactement ce que dit sa fiche (data/economy.js). */
 function effectiveRecipeMaterials(recipe) {
-  if (!recipe) {
-    return {}
-  }
-  if (recipeUsesBaseCost(recipe)) {
-    return { ...recipe.materials }
-  }
-
-  const scaled = {}
-  for (const [material, quantity] of Object.entries(recipe.materials)) {
-    const base = Number(quantity) || 0
-    scaled[material] = Math.max(base + 1, Math.ceil(base * CRAFT_COST_MULTIPLIER))
-  }
-  return scaled
+  return recipe ? { ...recipe.materials } : {}
 }
 
 export function recipeMaterialRequirements(recipeId) {
@@ -9800,16 +11750,44 @@ export function atRunicForge(run, pid) {
   return (currentMapState(run, pid).npcs ?? []).some((npc) => npc.role === 'runic_forge' && withinReach(run, pid, npc))
 }
 
+/**
+ * Ce qui manque à `pid` pour faire la recette `recipeId` là où il est : { building, level, reason },
+ * ou null s'il peut (matériaux à part). Une recette s'apprend dans un bâtiment du campement, à un
+ * niveau (`recipe.camp`) :
+ *   - elle se fait au campement, dans ce bâtiment à ce niveau — et nulle part ailleurs : il n'y a
+ *     plus de forgeron sur les cartes (décision de l'utilisateur, 2026-12-10) ;
+ *   - une recette runique ne se forge qu'à une forge runique, sans bâtiment ; l'éclat de stabilité
+ *     (`recipe.runic`) s'y forge aussi.
+ */
+export function recipeLockOf(run, pid, recipeId) {
+  const recipe = recipeById(recipeId)
+  if (!recipe) return null
+  const runic = atRunicForge(run, pid)
+  if (recipe.category === 'runic') {
+    return runic ? null : { building: null, level: 0, reason: 'Cette recette ne se forge qu’à une forge runique.' }
+  }
+  if (!recipe.camp || (recipe.runic && runic)) return null
+  const { building, level = 1 } = recipe.camp
+  if (playerOf(run, pid).phase !== 'hub') {
+    return { building, level, reason: `Cela se fabrique au campement : ${BUILDINGS[building].name.toLowerCase()}.` }
+  }
+  const reason = buildingRefusal(run, building, level)
+  return reason ? { building, level, reason } : null
+}
+
 export function craftItem(run, pid, recipeId, options = {}) {
   const me = playerOf(run, pid)
   const recipe = recipeById(recipeId)
   if (!recipe) {
     return { ok: false, reason: 'Recette inconnue.' }
   }
-  // les recettes runiques ne se forgent qu'à une forge runique
-  if (recipe.category === 'runic' && !atRunicForge(run, pid)) {
-    return { ok: false, reason: 'Cette recette ne se forge qu’à une forge runique.' }
+  const lock = recipeLockOf(run, pid, recipeId)
+  if (lock) {
+    return { ok: false, reason: lock.reason }
   }
+  // (un bâtiment monté en niveau sort plusieurs pièces d'une même fabrication, au campement)
+  const atCamp = Boolean(recipe.camp) && me.phase === 'hub'
+  const batch = atCamp ? campBatchOf(run, recipe.camp.building) : 1
   // on ne forge que les armes de sa classe : c'est ce qui rend les recettes équitables
   if (recipe.result.slot === 'weapon' && !canWield(me.classId, { kind: 'equipment', slot: 'weapon', weaponType: recipe.result.weaponType })) {
     return { ok: false, reason: 'Cette arme n’est pas de ta classe.' }
@@ -9825,14 +11803,14 @@ export function craftItem(run, pid, recipeId, options = {}) {
   let craftedItem = null
 
   if (recipe.result.kind === 'material') {
-    addMaterial(run, pid, recipe.result.material, recipe.result.quantity ?? 1)
+    addMaterial(run, pid, recipe.result.material, (recipe.result.quantity ?? 1) * batch)
   } else if (recipe.result.kind === 'consumable') {
     addInventoryItem(run, pid, {
       id: uid('consumable'),
       kind: 'consumable',
       name: recipe.result.name,
       effect: recipe.result.effect,
-      quantity: recipe.result.quantity,
+      quantity: (recipe.result.quantity ?? 1) * batch,
       rarity: recipe.rarity,
       value: 30,
       icon: recipe.result.icon ?? '/assets/Icons/potion.png',
@@ -10042,7 +12020,7 @@ export function answerNpcRiddle(run, pid, npcId, optionId) {
   }
   if (reward.materials) {
     for (const [material, qty] of Object.entries(reward.materials)) {
-      addMaterial(run, pid, material, qty)
+      addMaterial(run, pid, foundMaterial(run, pid, material), qty)
     }
   }
   if (reward.revealSecretPortal && mapState.secretPortal) {
@@ -10254,8 +12232,11 @@ function tickMap(run, mapId, events) {
 
   // 4. Les pièges qui vivent : jets de flammes, murs de herse. Puis le défi à plusieurs : dalle, leviers.
   tickTraps(run, mapId, mapState, mapClock, now, events)
+  tickBombs(run, mapId, mapState, mapClock, now, events)
+  tickObstacles(run, mapId, mapState)
   tickCoop(run, mapId, mapState, mapClock, now, events)
   tickSnares(run, mapId, mapClock, now, events)
+  tickHarvests(run, mapId, mapState, mapClock, now, events)
 
   // 4b. Les ennemis endormis par une flèche se réveillent à leur heure.
   wakeLulled(run, mapId, mapState, mapClock, now)
@@ -10311,6 +12292,17 @@ function tickTraps(run, mapId, mapState, mapClock, now, events) {
       if (trap.phase === phase) continue
       trap.phase = phase
       if (phase !== 'fire') continue
+      // un jet de flammes embrase les ronces et les toiles qui le touchent
+      for (const resource of mapState.resources ?? []) {
+        if (!(resource.charges > 0) || !WORK_TABLE[resource.type]?.burns || Math.abs(resource.x - trap.x) + Math.abs(resource.y - trap.y) !== 1) continue
+        clearWork(run, mapId, mapState, resource, 'fire')
+      }
+      // un jet de flammes met le feu à la poudre posée dessus
+      for (const charge of [...(mapState.bombs ?? []), ...(mapState.barrels ?? [])]) {
+        if (charge.x !== trap.x || charge.y !== trap.y) continue
+        if (![...(mapState.bombs ?? []), ...(mapState.barrels ?? [])].includes(charge)) continue
+        events.push({ type: 'blast', mapId, blast: explode(run, mapId, mapState, { ...charge, barrel: charge.barrel ?? !('fuse' in charge) }) })
+      }
       for (const player of playersOnMap(run, mapId)) {
         // en plein combat, on a d'autres soucis : le jet épargne ceux qui se battent
         if (player.position.x !== trap.x || player.position.y !== trap.y || combatOf(run, player.id)) continue
@@ -10469,6 +12461,8 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'boulderCrashed', mapId, trapId, x, y }              un rocher s'est fracassé contre une paroi
  *   { type: 'coopLeverReset', mapId, leverId, x, y }             un levier de réserve s'est relâché (le second n'a pas suivi)
  *   { type: 'snareReleased', mapId, pid }                        un joueur pris au piège, que personne ne pouvait libérer, s'est dégagé seul
+ *   { type: 'harvested', mapId, pid, x, y, resourceType, resourceName, gained }   une récolte est arrivée à son terme : la part de `pid` (un événement par joueur servi)
+ *   { type: 'harvestCrit', mapId, pid, x, y, crit }              un coup d'outil heureux pendant une récolte : un éclat en prime pour `pid`
  * Seules les cartes où se trouve au moins un personnage présent sont simulées.
  */
 export function tickWorld(run, elapsedMs) {
@@ -10938,19 +12932,218 @@ function sleepTargets(run, pid) {
     .sort((a, b) => a.far - b.far)
 }
 
-/** La case libre, contre `pid`, où son portail peut s'ouvrir — ou null. */
-function portalCell(run, pid) {
+/*
+ * Télékinésie (le sort de terrain du mage). Il saisit un objet léger jusqu'à FIELD_RULES.telekinesisRange
+ * cases, en ligne de vue, et le déplace : un levier (il le tire), un coffre, une bourse ou une ressource
+ * légère (elle vient se poser contre lui), un tonneau de poudre ou une bombe allumée (posé contre un mur
+ * fissuré ou un éboulis, loin de lui : c'est l'explosion qui l'ouvre, pas le sort), un monstre (repoussé
+ * s'il est éveillé ; attiré hors de son groupe s'il dort — il se réveille). Rien de lourd : ni le rocher
+ * qu'on pousse à deux, ni ce qu'enferment un défi à plusieurs ou un mur à faire sauter (reachWithoutBombs).
+ */
+
+/** Ce qui bouche la vue du mage. L'eau, les ronces, la toile, une grille, un pont relevé : on voit au travers. */
+function blocksSight(mapState, x, y) {
+  const tile = mapState.tiles[y]?.[x]
+  if (tile === undefined || tile === '#' || tile === GATE_TILE) return true
+  if ((mapState.resources ?? []).some((entry) => entry.type === 'rubble' && entry.charges > 0 && entry.x === x && entry.y === y)) return true
+  return (mapState.obstacles ?? []).some((entry) => !entry.open && ['dark', 'slab', 'rune_door', 'rock'].includes(entry.kind) && entry.x === x && entry.y === y)
+}
+
+/** Vrai si rien ne bouche la vue entre les cases `from` et `to` (elles-mêmes ne comptent pas). */
+function inSight(mapState, from, to) {
+  let { x, y } = from
+  const dx = Math.abs(to.x - x)
+  const dy = -Math.abs(to.y - y)
+  const sx = Math.sign(to.x - x)
+  const sy = Math.sign(to.y - y)
+  let err = dx + dy
+  for (let guard = 0; guard < 64; guard += 1) {
+    if (x === to.x && y === to.y) return true
+    const twice = 2 * err
+    if (twice >= dy) {
+      err += dy
+      x += sx
+    }
+    if (twice <= dx) {
+      err += dx
+      y += sy
+    }
+    if ((x !== to.x || y !== to.y) && blocksSight(mapState, x, y)) return false
+  }
+  return false
+}
+
+/**
+ * Les cases que `pid` rejoindrait à pied en ouvrant tout ce qui s'ouvre sans bombe ni aide : ponts à
+ * bâtir, pont-levis, grilles, éboulis, ronces, galeries, portes runiques, herses, murs à levier. Restent
+ * fermés les murs fissurés (une bombe), les ponts qu'on bâtit à plusieurs et la herse d'un défi à
+ * plusieurs : ce qu'ils enferment, la télékinésie n'y touche pas.
+ */
+function reachWithoutBombs(run, pid) {
   const me = playerOf(run, pid)
   const map = currentMap(run, pid)
   const state = currentMapState(run, pid)
-  for (const [dx, dy] of [[0, 1], [1, 0], [-1, 0], [0, -1]]) {
-    const x = me.position.x + dx
-    const y = me.position.y + dy
-    if (!isCellFreeForEnemy(run, map.id, x, y)) continue
-    if (portalAtPosition(run, state, x, y) || chestAtPosition(run, x, y, map.id) || trapAtPosition(run, x, y, map.id)) continue
-    return { x, y }
+  const rows = state.tiles.map((row) => [...String(row)])
+  const open = (x, y) => {
+    if (rows[y]?.[x] !== undefined && rows[y][x] !== GATE_TILE) rows[y][x] = '.'
   }
-  return null
+  for (const obstacle of state.obstacles ?? []) if (!(obstacle.kind === 'bridge' && obstacle.share)) open(obstacle.x, obstacle.y)
+  for (const resource of state.resources ?? []) if (WORK_TABLE[resource.type]?.obstacle && resource.charges > 0) open(resource.x, resource.y)
+  for (const lever of leversOf(map, state)) for (const cell of lever.opensWalls ?? []) open(cell.x, cell.y)
+  for (const cell of map.leverPuzzle?.opensWalls ?? []) open(cell.x, cell.y)
+  for (const cell of state.passage?.cells ?? []) open(cell[0] ?? cell.x, cell[1] ?? cell.y)
+  return walkingDistances(map, rows.map((row) => row.join('')), [me.position])
+}
+
+/** Vrai si l'on peut poser quelque chose sur la case (x, y) : du sol nu, sans personne, rien dessus. */
+function clearSpot(run, mapId, mapState, x, y) {
+  if (mapState.tiles[y]?.[x] !== '.') return false
+  if (enemyAtPosition(run, x, y, mapId) || playersOnMap(run, mapId).some((player) => player.position.x === x && player.position.y === y)) return false
+  const things = [
+    mapState.exit, mapState.secretPortal, mapState.backPortal, mapState.campPortal,
+    ...(mapState.npcs ?? []), ...(mapState.chests ?? []).filter((chest) => !chest.opened), ...(mapState.resources ?? []).filter((entry) => entry.charges > 0),
+    ...(mapState.obstacles ?? []), ...(mapState.barrels ?? []), ...(mapState.bombs ?? []), ...leversOf(currentMapById(mapId), mapState), ...coopCells(mapState),
+    ...(mapState.traps ?? []).filter((trap) => !trap.triggered).flatMap((trap) => [trap, trap.gate, trap.from]),
+  ]
+  return !things.some((entry) => entry && entry.x === x && entry.y === y)
+}
+
+/** Où se pose ce que le mage ramène : contre lui, du côté d'où l'objet vient. */
+function landingBeside(run, mapId, mapState, me, entity) {
+  return mapNeighbors(me.position.x, me.position.y)
+    .map(([x, y]) => ({ x, y }))
+    .filter((cell) => clearSpot(run, mapId, mapState, cell.x, cell.y))
+    .sort((a, b) => manhattanDistance(a, entity) - manhattanDistance(b, entity))[0] ?? null
+}
+
+/**
+ * Où le mage pose un tonneau ou une bombe : contre un mur fissuré ou un éboulis qu'il voit, à portée,
+ * le plus loin de lui possible (jamais là où le souffle l'atteindrait). Null s'il n'y en a pas, ou si la charge y est déjà.
+ */
+function blastSpot(run, mapId, mapState, me, charge) {
+  const from = me.position
+  const range = FIELD_RULES.telekinesisRange
+  const walls = [...standingCracks(mapState), ...(mapState.resources ?? []).filter((entry) => entry.type === 'rubble' && entry.charges > 0)]
+  if (walls.some((wall) => manhattanDistance(wall, charge) === 1)) return null
+  const spots = []
+  for (const wall of walls) {
+    for (const [x, y] of mapNeighbors(wall.x, wall.y)) {
+      const cell = { x, y }
+      const far = manhattanDistance(cell, from)
+      // (hors du souffle : la croix d'une explosion ne l'atteint pas)
+      if (far <= BOMB_RULES.reach || far > range || !clearSpot(run, mapId, mapState, x, y) || !inSight(mapState, from, cell)) continue
+      spots.push({ ...cell, far, near: manhattanDistance(cell, charge) })
+    }
+  }
+  const best = spots.sort((a, b) => b.far - a.far || a.near - b.near)[0]
+  return best ? { x: best.x, y: best.y } : null
+}
+
+/** Où va un monstre que le mage déplace : repoussé tout droit, ou (un dormeur) attiré vers lui, sans jamais venir à son contact. */
+function shoveSpot(run, mapId, me, enemy) {
+  const from = me.position
+  const dx = enemy.x - from.x
+  const dy = enemy.y - from.y
+  const along = Math.abs(dx) >= Math.abs(dy) ? [Math.sign(dx), 0] : [0, Math.sign(dy)]
+  const step = enemy.asleep ? [-along[0], -along[1]] : along
+  let spot = null
+  let at = { x: enemy.x, y: enemy.y }
+  for (let n = 0; n < FIELD_RULES.telekinesisShove; n += 1) {
+    const next = { x: at.x + step[0], y: at.y + step[1] }
+    if (enemy.asleep && manhattanDistance(next, from) < 2) break
+    if (ensureMapState(run, mapId).tiles[next.y]?.[next.x] !== '.' || !isCellFreeForEnemy(run, mapId, next.x, next.y, enemy.id)) break
+    spot = next
+    at = next
+  }
+  return spot
+}
+
+/**
+ * Ce que la télékinésie de `pid` peut saisir de là où il est, le plus proche d'abord :
+ * [{ id, kind, x, y, to, label, entity }]. `id` : « nature:identifiant », ce que l'écran renvoie pour choisir.
+ */
+function telekinesisTargets(run, pid) {
+  const me = playerOf(run, pid)
+  const mapId = me.mapId
+  const map = currentMapById(mapId)
+  const mapState = currentMapState(run, pid)
+  const from = me.position
+  const range = FIELD_RULES.telekinesisRange
+  const seen = (entry, min = 2) => {
+    const far = manhattanDistance(entry, from)
+    return far >= min && far <= range && isTileDiscovered(run, pid, mapId, entry.x, entry.y) && inSight(mapState, from, entry)
+  }
+  const list = []
+  const add = (kind, entity, to, label) => list.push({ id: `${kind}:${entity.id}`, kind, x: entity.x, y: entity.y, to, label, entity })
+  // (ce qu'enferment un mur fissuré ou un défi à plusieurs : hors de portée du sort — calculé au premier besoin)
+  let reach = null
+  const free = (entry) => {
+    reach ??= reachWithoutBombs(run, pid)
+    return [[0, 0], ...mapNeighbors(0, 0)].some(([dx, dy]) => reach.has(toKey(entry.x + dx, entry.y + dy)))
+  }
+  for (const lever of leversOf(map, mapState)) {
+    // (les leviers d'un défi à plusieurs se tirent à deux : la télékinésie ne les remplace pas)
+    if (lever.coop || (mapState.coop?.levers ?? []).some((entry) => entry.id === lever.id) || mapState.levers?.[lever.id] || !seen(lever) || !free(lever)) continue
+    add('lever', lever, { x: lever.x, y: lever.y }, 'Tirer le levier')
+  }
+  for (const chest of mapState.chests ?? []) {
+    if (chest.opened || chest.coop || chest.id === mapState.coop?.chestId || !seen(chest) || !free(chest)) continue
+    const to = landingBeside(run, mapId, mapState, me, chest)
+    if (to) add('chest', chest, to, chest.purse ? 'Ramener la bourse' : 'Ramener le coffre')
+  }
+  for (const resource of mapState.resources ?? []) {
+    if (!TELEKINESIS_LIGHT.includes(resource.type) || !(resource.charges > 0) || resource.workers?.length || !seen(resource) || !free(resource)) continue
+    const to = landingBeside(run, mapId, mapState, me, resource)
+    if (to) add('resource', resource, to, `Ramener : ${WORK_TABLE[resource.type]?.name ?? 'la ressource'}`)
+  }
+  for (const [kind, charges] of [['barrel', mapState.barrels ?? []], ['bomb', mapState.bombs ?? []]]) {
+    for (const charge of charges) {
+      // (une bombe allumée sous ses pieds, il peut l'emporter aussi)
+      if (!seen(charge, kind === 'bomb' ? 0 : 2)) continue
+      const to = blastSpot(run, mapId, mapState, me, charge)
+      if (to) add(kind, charge, to, kind === 'bomb' ? 'Porter la bombe contre le mur' : 'Porter le tonneau contre le mur')
+    }
+  }
+  for (const enemy of mapState.enemies ?? []) {
+    if (!enemy.alive || enemy.isBoss || enemy.leader || enemy.wave || ENEMY_TEMPLATES[enemy.templateId]?.giant || enemyInCombat(run, mapId, enemy.id) || !enemyInSight(run, pid, enemy) || !seen(enemy, 1)) continue
+    const to = shoveSpot(run, mapId, me, enemy)
+    const name = enemyById(enemy.templateId)?.name ?? 'le monstre'
+    if (to) add('enemy', enemy, to, enemy.asleep ? `Attirer : ${name}` : `Repousser : ${name}`)
+  }
+  return list.sort((a, b) => manhattanDistance(a, from) - manhattanDistance(b, from))
+}
+
+/** `pid` déplace par télékinésie la cible `target` (voir telekinesisTargets) ; rend ce qui a bougé, et d'où à où. */
+function castTelekinesis(run, pid, target) {
+  const me = playerOf(run, pid)
+  const mapState = currentMapState(run, pid)
+  const from = { x: target.x, y: target.y }
+  const entity = target.entity
+  if (target.kind === 'lever') {
+    const pulled = pullLever(run, pid, entity.id, true)
+    if (!pulled.ok) return pulled
+    appendLog(run, pid, 'Ta télékinésie tire le levier à distance.')
+    pushFx(mapState, { kind: 'lift', what: 'lever', x: entity.x, y: entity.y, from: [me.position.x, me.position.y] })
+    return { ok: true, lever: pulled, from, to: from }
+  }
+  entity.x = target.to.x
+  entity.y = target.to.y
+  if (target.kind === 'enemy' && entity.asleep) {
+    // un dormeur qu'on arrache à son groupe se réveille
+    entity.asleep = false
+    delete entity.lulled
+    delete mapClockOf(run, me.mapId).lulled?.[entity.id]
+  }
+  discoverCell(run, mapState, entity.x, entity.y)
+  pushFx(mapState, { kind: 'lift', what: target.kind, x: entity.x, y: entity.y, from: [from.x, from.y] })
+  appendLog(run, pid, {
+    chest: entity.purse ? 'Ta télékinésie ramène la bourse jusqu’à toi.' : 'Ta télékinésie ramène le coffre jusqu’à toi.',
+    resource: 'Ta télékinésie ramène la ressource jusqu’à toi.',
+    barrel: 'Ta télékinésie pose le tonneau de poudre contre le mur. Reste à y mettre le feu.',
+    bomb: 'Ta télékinésie emporte la bombe contre le mur.',
+    enemy: target.label.startsWith('Attirer') ? 'Ta télékinésie arrache le monstre à son sommeil et l’attire hors de son groupe.' : 'Ta télékinésie repousse le monstre.',
+  }[target.kind])
+  return { ok: true, from, to: { x: entity.x, y: entity.y } }
 }
 
 /** Pourquoi `pid` ne peut pas lancer son sort de terrain maintenant — null s'il le peut. */
@@ -10964,12 +13157,7 @@ function fieldSkillBlock(run, pid) {
   if (combatOf(run, pid)) return 'Pas en plein combat.'
   if (me.snared) return 'Tu es pris au piège.'
   if (me.fieldSpent) return 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
-  if (skill.kind === 'portal') {
-    const map = currentMap(run, pid)
-    if (!MAP_ORDER.includes(map.id) || map.id === TUTORIAL_MAP_ID) return 'Le portail ne s’ouvre pas ici.'
-    if (currentMapState(run, pid).campPortal) return 'Un portail vers le campement est déjà ouvert sur cette carte.'
-    if (!portalCell(run, pid)) return 'Pas de place à côté de toi pour ouvrir le portail.'
-  }
+  if (skill.kind === 'telekinesis' && !telekinesisTargets(run, pid).length) return `Rien de léger à saisir à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue.`
   if (skill.kind === 'summon' && me.summon) return `${me.summon.name} est encore à tes côtés.`
   if (skill.kind === 'stealth' && me.stealth) return 'Tu es déjà furtif.'
   if (skill.kind === 'sleep' && !sleepTargets(run, pid).length) return 'Aucun ennemi à portée de flèche.'
@@ -10983,7 +13171,10 @@ export function fieldSkillState(run, pid) {
   const skill = FIELD_SKILLS[me?.classId] ?? null
   if (!skill) return null
   const reason = fieldSkillBlock(run, pid)
-  return { skill, ready: !reason, spent: Boolean(me.fieldSpent), reason }
+  const state = { skill, ready: !reason, spent: Boolean(me.fieldSpent), reason }
+  // (la télékinésie : ce qu'elle peut saisir, pour que l'écran le montre et laisse choisir)
+  if (skill.kind === 'telekinesis' && !reason) state.targets = telekinesisTargets(run, pid).map(({ entity, ...target }) => target)
+  return state
 }
 
 /** Un effet de terrain posé sur `player` pour son prochain combat. Rien ne se cumule : le bouclier garde le plus fort, le reste se remplace. */
@@ -10994,9 +13185,10 @@ function giveFieldBuff(player, key, value) {
 
 /**
  * `pid` lance le sort de terrain de sa classe. Rend { ok, kind, … } — ou { ok: false, reason }.
- * Le sort attend ensuite un combat, le campement ou un niveau.
+ * Le sort attend ensuite un combat, le campement ou un niveau. `targetId` : pour la télékinésie, ce
+ * qu'il saisit (un `id` de fieldSkillState().targets) ; sans lui, la cible la plus proche.
  */
-export function useFieldSkill(run, pid) {
+export function useFieldSkill(run, pid, targetId = '') {
   const reason = fieldSkillBlock(run, pid)
   if (reason) {
     return { ok: false, reason }
@@ -11005,12 +13197,13 @@ export function useFieldSkill(run, pid) {
   const skill = FIELD_SKILLS[me.classId]
   const stats = derivedStats(run, pid)
   const result = { ok: true, kind: skill.kind, skillId: skill.id }
-  if (skill.kind === 'portal') {
-    const cell = portalCell(run, pid)
-    currentMapState(run, pid).campPortal = { x: cell.x, y: cell.y, mage: pid, away: [] }
-    result.at = cell
-    appendLog(run, pid, 'Un portail vers le campement s’ouvre à côté de toi.')
-    for (const ally of nearbyAllies(run, pid, 99)) writeLog(run, ally.id, `${me.name} ouvre un portail vers le campement.`)
+  if (skill.kind === 'telekinesis') {
+    const targets = telekinesisTargets(run, pid)
+    const target = targetId ? targets.find((entry) => entry.id === targetId) : targets[0]
+    if (!target) return { ok: false, reason: 'Hors de portée de ta télékinésie.' }
+    const moved = castTelekinesis(run, pid, target)
+    if (!moved.ok) return moved
+    Object.assign(result, { target: target.kind, id: target.entity.id, from: moved.from, to: moved.to, ...(moved.lever ? { lever: moved.lever } : {}) })
   } else if (skill.kind === 'summon') {
     const kind = SUMMONS[skill.summon]
     const maxHp = Math.max(1, Math.round(stats.maxHp * kind.hp))
@@ -11406,6 +13599,8 @@ export function stabilityShardCost(item) {
  */
 export function upgradeItem(run, pid, itemId, useStabilityShard = false) {
   const me = playerOf(run, pid)
+  const closed = forgeRefusal(run, pid)
+  if (closed) return { ok: false, reason: closed }
   const item = findItemAnywhere(run, pid, itemId)
   if (!item) return { ok: false, reason: 'Objet introuvable.' }
   if (item.kind !== 'equipment') return { ok: false, reason: 'Seuls les équipements peuvent être améliorés.' }
@@ -11487,6 +13682,8 @@ function rarityUpgradeCost(item) {
 
 export function upgradeItemRarity(run, pid, itemId) {
   const me = playerOf(run, pid)
+  const closed = forgeRefusal(run, pid)
+  if (closed) return { ok: false, reason: closed }
   const item = findItemAnywhere(run, pid, itemId)
   if (!item) return { ok: false, reason: 'Objet introuvable.' }
   if (item.kind !== 'equipment') return { ok: false, reason: 'Seuls les équipements peuvent être élevés en rareté.' }
@@ -11702,6 +13899,8 @@ export function socketInfoForItem(run, pid, itemId, options = {}) {
 
 export function insertSpiritStone(run, pid, itemId, socketIndex, stoneItemId, options = {}) {
   const me = playerOf(run, pid)
+  const closed = forgeRefusal(run, pid)
+  if (closed) return { ok: false, reason: closed }
   const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const sockets = item.sockets ?? []
@@ -11734,6 +13933,8 @@ export function insertSpiritStone(run, pid, itemId, socketIndex, stoneItemId, op
 }
 
 export function removeSpiritStone(run, pid, itemId, socketIndex) {
+  const closed = forgeRefusal(run, pid)
+  if (closed) return { ok: false, reason: closed }
   const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const sockets = item.sockets ?? []
@@ -11748,6 +13949,8 @@ export function removeSpiritStone(run, pid, itemId, socketIndex) {
 
 export function addSocketToItem(run, pid, itemId) {
   const me = playerOf(run, pid)
+  const closed = forgeRefusal(run, pid)
+  if (closed) return { ok: false, reason: closed }
   const item = findItemAnywhere(run, pid, itemId)
   if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
   const cap = SOCKET_CAP_BY_RARITY[item.rarity] ?? 0

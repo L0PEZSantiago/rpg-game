@@ -32,6 +32,11 @@
  *                       les dégâts cumulés avant chaque tour, pour régler les points de vie
  *   --plan=fichier.json multiplicateurs à l'essai, par rang de carte, appliqués par-dessus le moteur :
  *                       { "basicHp": [..18], "basicAttack": [..18], "bossHp": [..18], "bossAttack": [..18] }
+ *   --fabrique          le joueur automatique monte la forge du campement, améliore ses outils et
+ *                       forge son équipement dès qu'il le peut : dit à quelle carte chaque palier
+ *                       (rare, épique, légendaire) est vraiment forgé, et si la pièce est portée.
+ *                       Il rate le jeu de la forge (« bonne » facture) ; --fabrique=parfait : il le
+ *                       réussit toujours (facture « parfaite »)
  *   --detail            tableau par classe
  *   --calibrer          calcule le réglage des monstres (ENEMY_TUNING) qui suit l'escalier de
  *                       staircase.mjs, dans les trois difficultés, et l'affiche pour le recopier dans
@@ -50,7 +55,7 @@ import { applyStatFloors, calibrateBasic, calibrateBosses, measureMaps, tuningSo
 /* ── Options ─────────────────────────────────────────────────────────────────────────────── */
 
 function readOptions(argv) {
-  const options = { runs: 20, classes: null, profil: 'les-deux', difficulte: 'normal', niveau: 'jeu', ordre: 'coffres', ressources: 'pleines', cible: 4, immortel: false, calibrer: false, seulement: '', mannequin: false, plan: null, detail: false, json: false }
+  const options = { runs: 20, classes: null, profil: 'les-deux', difficulte: 'normal', niveau: 'jeu', ordre: 'coffres', ressources: 'pleines', cible: 4, immortel: false, fabrique: false, calibrer: false, seulement: '', mannequin: false, plan: null, detail: false, json: false }
   for (const arg of argv) {
     const [key, value] = arg.replace(/^--/, '').split('=')
     if (key === 'runs' || key === 'cible') options[key] = Number(value)
@@ -85,6 +90,45 @@ function printDummy(title, rows) {
     if (!c[2]) continue
     console.log(
       `${row.label.padEnd(28)} ${num(s.level)} ${num(s.enemyHp, 0).padStart(8)}   | ${c.map((entry) => num(entry?.median ?? NaN, 0).padStart(7)).join(' ')}                         | ${num(c[2].p75, 0).padStart(12)} ${num(c[2].p90, 0).padStart(6)} | ×${(c[2].p90 / s.enemyHp).toFixed(2)}`,
+    )
+  }
+}
+
+/**
+ * Ce que le joueur « fabrique » a réussi : pour chaque étape (niveau de forge, rang d'outil, premier
+ * équipement forgé de chaque palier), la carte où elle arrive — au plus tôt, médiane, au plus tard —
+ * et la part des campagnes qui y arrivent. Les cartes sont comptées à partir de 1, comme le joueur les voit.
+ */
+function craftReport(works) {
+  const line = (label, maps, extra = {}) => {
+    const sorted = maps.filter((value) => value != null).map((value) => value + 1).sort((a, b) => a - b)
+    return { label, share: sorted.length / Math.max(1, works.length), first: sorted[0] ?? null, median: sorted[Math.floor((sorted.length - 1) / 2)] ?? null, last: sorted.at(-1) ?? null, ...extra }
+  }
+  const firstForged = (work, rarity) => work.forged.find((piece) => piece.rarity === rarity)?.mapIndex
+  const rows = [
+    line('Forge niveau 2', works.map((work) => work.forge[2])),
+    line('Forge niveau 3', works.map((work) => work.forge[3])),
+    line('Pioche en fer', works.map((work) => work.tools.pickaxe2)),
+    line('Pioche en obsidienne', works.map((work) => work.tools.pickaxe3)),
+    line('Faucille runique', works.map((work) => work.tools.sickle4)),
+  ]
+  for (const [rarity, label] of [['uncommon', 'peu commun'], ['rare', 'rare'], ['epic', 'épique'], ['legendary', 'légendaire']]) {
+    const pieces = works.flatMap((work) => work.forged.filter((piece) => piece.rarity === rarity))
+    rows.push(line(`Premier équipement ${label}`, works.map((work) => firstForged(work, rarity)), {
+      pieces: pieces.length / Math.max(1, works.length),
+      worn: pieces.length ? pieces.filter((piece) => piece.worn).length / pieces.length : NaN,
+    }))
+  }
+  return rows
+}
+
+function printCraft(rows, runs) {
+  console.log(`\nFabrique (${runs} campagnes) : à quelle carte chaque étape arrive`)
+  console.log('étape                            campagnes | carte : au plus tôt  médiane  au plus tard | pièces par campagne | portées')
+  for (const row of rows) {
+    const map = (value) => (value == null ? '  —' : String(value).padStart(3))
+    console.log(
+      `${row.label.padEnd(32)} ${pct(row.share)}    |        ${map(row.first)}          ${map(row.median)}       ${map(row.last)}        | ${row.pieces == null ? '                   ' : `       ${num(row.pieces)}       `} | ${row.worn == null ? '' : pct(row.worn)}`,
     )
   }
 }
@@ -126,11 +170,13 @@ const output = {}
 for (const profile of profiles) {
   const all = []
   const levels = []
+  const works = []
   for (const classId of classes) {
     for (let seed = 1; seed <= options.runs; seed += 1) {
       const result = playCampaign({ engine, data, classId, seed: seed * 7919 + classes.indexOf(classId) * 104729, profile, options })
       for (const fight of result.fights) all.push({ ...fight, classId })
       levels.push(result.level)
+      works.push({ classId, ...result.works, left: result.materials })
     }
   }
 
@@ -150,6 +196,7 @@ for (const profile of profiles) {
     secrets: byMap(hidden),
     byClass: Object.fromEntries(classes.map((classId) => [classId, byMap(basic.filter((fight) => fight.classId === classId))])),
     finalLevel: mean(levels),
+    ...(options.fabrique ? { fabrique: craftReport(works) } : {}),
   }
 
   if (options.json) continue
@@ -162,6 +209,7 @@ for (const profile of profiles) {
   }
   printTable('Boss', output[profile.id].bosses, wear)
   if (hidden.length && !options.mannequin) printTable('Monstres de base des zones secrètes (rang de la carte d’origine)', output[profile.id].secrets, wear)
+  if (options.fabrique) printCraft(output[profile.id].fabrique, works.length)
   if (options.detail) {
     console.log('\nMédiane des tours par classe (monstres de base)')
     console.log(`carte                        ${classes.map((classId) => classId.slice(0, 8).padStart(9)).join('')}`)

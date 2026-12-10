@@ -37,15 +37,26 @@ function withFloor(modifier, body, { index = 3, players = 1, from = 1, keep = fa
         found.state.traps = []
         for (const enemy of found.state.enemies) {
           if (!enemy.isBoss) enemy.alive = false
+          // (un étage qui avait aussi tiré « monstres furtifs » : cette règle-là est mesurée ailleurs)
+          if (modifier !== 'stalkers') delete enemy.stealth
         }
       }
-      body({ ...found, seed })
+      try {
+        body({ ...found, seed })
+      } catch (error) {
+        // (un étage dont le plan ne se prête pas à la mesure : le suivant)
+        if (error instanceof NoPair) return false
+        throw error
+      }
       return true
     })
     if (done) return
   }
   assert.fail(`aucune graine ne donne « ${modifier} »`)
 }
+
+/** L'étage tiré n'offre pas les deux cases qu'il faut à la mesure : `withFloor` essaie la graine suivante. */
+class NoPair extends Error {}
 
 /** Deux cases de sol voisines qui remplissent `wanted(a, b)`, sans portail, coffre ni boss dessus ou à côté. */
 function pairOf(run, mapId, wanted) {
@@ -61,7 +72,7 @@ function pairOf(run, mapId, wanted) {
       if (calm(b) && wanted(a, b)) return { a, b, dx, dy }
     }
   }
-  return assert.fail('pas de paire de cases qui convienne')
+  throw new NoPair('pas de paire de cases qui convienne')
 }
 
 /** `pid` fait `count` pas en allant et venant entre deux cases calmes de la zone claire. */
@@ -178,7 +189,7 @@ test('dans la brume : chaque pas ronge 4 % des points de vie ; on n’y voit qu�
     assert.equal(engine.attemptMove(run, 'p1', edge.dx, edge.dy).ok, true)
     assert.equal(me.hp, before - bite)
     assert.equal(me.eventLog.filter((line) => /Tu es dans la brume/.test(line)).length, 1, 'prévenu en entrant')
-    const deeper = AROUND.map(([dx, dy]) => ({ dx, dy, x: me.position.x + dx, y: me.position.y + dy })).find((cell) => state.tiles[cell.y]?.[cell.x] === '.' && far(cell, storm) > storm.radius + 0.2 && !(cell.x === edge.a.x && cell.y === edge.a.y))
+    const deeper = AROUND.map(([dx, dy]) => ({ dx, dy, x: me.position.x + dx, y: me.position.y + dy })).find((cell) => state.tiles[cell.y]?.[cell.x] === '.' && far(cell, storm) > storm.radius + 0.2 && ![state.exit, state.secretPortal, state.backPortal, state.campPortal].some((portal) => portal && portal.x === cell.x && portal.y === cell.y) && !(cell.x === edge.a.x && cell.y === edge.a.y))
     if (deeper) {
       engine.attemptMove(run, 'p1', deeper.dx, deeper.dy)
       assert.equal(me.eventLog.filter((line) => /Tu es dans la brume/.test(line)).length, 1, 'pas redit à chaque pas')
@@ -293,7 +304,8 @@ test('monstres furtifs : la moitié des monstres de base, deux au moins, jamais 
       // (sans la brume, qui retire des monstres après coup)
       if (!state.modifiers.includes('stalkers') || state.modifiers.includes('thick_mist')) return
       floors += 1
-      const basics = state.enemies.filter((enemy) => !enemy.isBoss && !enemy.elite && !enemy.wave)
+      // (les dormeurs d'une zone à obstacles sont posés après coup, endormis sur leur trésor)
+      const basics = state.enemies.filter((enemy) => !enemy.isBoss && !enemy.elite && !enemy.wave && !enemy.zone)
       const hidden = basics.filter((enemy) => enemy.stealth).length
       assert.equal(hidden, Math.min(basics.length, Math.max(2, Math.ceil(basics.length * 0.5))), `graine ${seed} : ${hidden} furtifs sur ${basics.length}`)
       assert.ok(state.enemies.filter((enemy) => enemy.isBoss).every((enemy) => !enemy.stealth), 'le boss ne se cache pas')

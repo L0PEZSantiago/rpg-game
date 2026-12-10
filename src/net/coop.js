@@ -65,7 +65,12 @@ export const GUEST_ACTIONS = new Set([
   'removeSpiritStone',
   'identifySpiritStone',
   'addSocketToItem',
-  'harvestNearbyAllCharges',
+  'startHarvest',
+  'stopHarvest',
+  'placeBomb',
+  'igniteBarrel',
+  'useObstacle',
+  'upgradeTool',
   'openNearbyChest',
   'claimChallengeReward',
   'performChallengeRoll',
@@ -107,11 +112,16 @@ export const GUEST_ACTIONS = new Set([
   'freePrisoner',
   'interruptRitual',
   'defendAltar',
+  'helpArtisan',
+  'contributeToBuilding',
+  'storeItem',
+  'takeStoredItem',
+  'sellMaterial',
 ])
 
 /** Ce qui désigne une chose de la carte voyage par ses coordonnées : l'hôte retrouve la sienne. */
 function resolveArgs(engine, run, pid, name, args) {
-  if (name === 'openNearbyChest' || name === 'harvestNearbyAllCharges') {
+  if (name === 'openNearbyChest' || name === 'startHarvest') {
     const target = args[0]
     if (target && typeof target === 'object') {
       const state = engine.currentMapState(run, pid)
@@ -124,6 +134,19 @@ function resolveArgs(engine, run, pid, name, args) {
   if (name === 'appendLog') {
     args[0] = String(args[0] ?? '').slice(0, 300)
   }
+  if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'storeItem' || name === 'takeStoredItem') {
+    // un identifiant, rien d'autre
+    args[0] = String(args[0] ?? '').slice(0, 80)
+    args.length = 1
+  }
+  if (name === 'sellMaterial') {
+    // un matériau, un nombre entier d'unités
+    const material = typeof args[0] === 'string' ? args[0].slice(0, 80) : ''
+    const quantity = Math.floor(Number(args[1]))
+    args.length = 0
+    args.push(material, Number.isFinite(quantity) ? quantity : 0)
+  }
+  if (name === 'placeBomb') args.length = 0
   if (name === 'attemptMove') {
     // un pas, d'une case, dans une des quatre directions : rien d'autre ne vient d'un invité
     const dx = Math.sign(Number(args[0]) || 0)

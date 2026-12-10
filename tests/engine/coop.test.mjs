@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -74,8 +74,9 @@ test('une campagne accueille jusqu’à quatre personnages, pas un de plus', () 
   })
 })
 
-test('les nouveaux venus ne commencent pas côte à côte', () => {
+test('les nouveaux venus ne commencent pas côte à côte — mais jamais au-delà du passage clé', () => {
   const { engine, data } = game
+  let roomy = 0
   for (let seed = 1; seed <= 12; seed += 1) {
     seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
@@ -84,10 +85,18 @@ test('les nouveaux venus ne commencent pas côte à côte', () => {
       const state = run.world.maps[map.id]
       const players = engine.playerList(run)
       assert.deepEqual(players[0].position, state.start, 'le premier personnage garde le départ de la carte')
+      // tous du côté du départ : l'éboulis de la première carte est encore debout
+      const side = walkSteps(game, run, map.id, state.start, { arrival: true })
+      assert.ok(state.passage, `graine ${seed} : la première carte a son passage clé`)
+      // là où le côté du départ est vaste (la deuxième partie s'y rattache), six pas au moins entre
+      // deux arrivants ; dans le recoin que ferme l'éboulis, ils sont plus serrés, jamais côte à côte
+      const apart = side.size >= 100 ? 6 : 3
+      if (side.size >= 100) roomy += 1
       for (const [index, player] of players.entries()) {
         assert.ok(data.mapIsWalkable(map, player.position.x, player.position.y, state.tiles), `graine ${seed} : ${player.id} est sur une case praticable`)
+        assert.ok(side.has(`${player.position.x},${player.position.y}`), `graine ${seed} : ${player.id} est du côté du départ`)
         for (const other of players.slice(index + 1)) {
-          assert.ok(steps(player.position, other.position) >= 6, `graine ${seed} : ${player.id} et ${other.id} sont à ${steps(player.position, other.position)} pas`)
+          assert.ok(steps(player.position, other.position) >= apart, `graine ${seed} : ${player.id} et ${other.id} sont à ${steps(player.position, other.position)} pas (côté du départ : ${side.size} cases)`)
         }
       }
       for (const player of players.slice(1)) {
@@ -98,6 +107,7 @@ test('les nouveaux venus ne commencent pas côte à côte', () => {
       }
     })
   }
+  assert.ok(roomy >= 3 && roomy <= 9, `des deux sortes de premières cartes (${roomy} vastes sur 12)`)
 })
 
 test('chacun a sa fiche : or, sac, équipement et journal ne se mélangent pas', () => {

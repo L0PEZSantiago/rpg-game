@@ -4,7 +4,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { calmFloor, campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
+import { calmFloor, campaignProblems, openPlan, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -79,7 +79,7 @@ test('pièges : posés sur du sol libre, jamais sur un portail, un PNJ, un coffr
         for (const trap of gates) claim(trap.gate, 'le mur de la herse')
         if (flames.length) {
           if (plain) seen.flame += 1
-          if (plain && flames.every((trap) => isCorridor(data, map, state.tiles, trap.x, trap.y))) seen.flameInCorridor += 1
+          if (plain && flames.every((trap) => isCorridor(data, map, openPlan(state), trap.x, trap.y))) seen.flameInCorridor += 1
           // une file : des cases voisines, alignées
           // (un sol piégé en a deux rangées : chacune est alignée)
           const sets = new Map()
@@ -102,7 +102,8 @@ test('pièges : posés sur du sol libre, jamais sur un portail, un PNJ, un coffr
   const share = (count) => count / seen.maps
   // (une carte sans aucun piège reçoit des jets d'office : un peu plus de la moitié des cartes en ont)
   assert.ok(share(seen.flame) > 0.4 && share(seen.flame) < 0.85, `des jets de flammes sur ${Math.round(share(seen.flame) * 100)} % des cartes`)
-  assert.ok(share(seen.gate) > 0.08 && share(seen.gate) < 0.5, `une herse sur ${Math.round(share(seen.gate) * 100)} % des cartes`)
+  // (une chance sur deux au plus, sur deux cents cartes environ : la borne laisse trois écarts-types au tirage)
+  assert.ok(share(seen.gate) > 0.08 && share(seen.gate) < 0.6, `une herse sur ${Math.round(share(seen.gate) * 100)} % des cartes`)
   assert.ok(seen.flameInCorridor > seen.flame * 0.5, `jets dans un couloir : ${seen.flameInCorridor} cartes sur ${seen.flame}`)
 })
 
@@ -136,8 +137,9 @@ test('jet de flammes : il rougeoie, brûle une seconde, s’éteint, et recommen
     assert.equal(data.flamePhaseAt(trap, trap.offset + flameCycle - flameWarn), 'warn')
     assert.equal(data.flamePhaseAt(trap, trap.offset + flameCycle), 'fire')
     assert.equal(data.flamePhaseAt(trap, trap.offset - 1), 'warn')
-    // les voisines s'allument l'une après l'autre
-    flames.forEach((other, index) => assert.equal(other.offset - trap.offset, index * flameStagger))
+    // les voisines s'allument l'une après l'autre (une rangée = un même identifiant, numéroté)
+    const row = flames.filter((other) => other.id.replace(/_\d+$/, '') === trap.id.replace(/_\d+$/, ''))
+    row.forEach((other, index) => assert.equal(other.offset - trap.offset, index * flameStagger))
     // le monde le fait vivre : l'écran lit trap.phase
     tickUntil(run, () => trap.phase === 'idle')
     const order = []
@@ -390,7 +392,7 @@ test('herse : dans un couloir, la dalle juste après le passage en venant du dé
         if (!trap) return
         checked += 1
         assert.equal(Math.abs(trap.x - trap.gate.x) + Math.abs(trap.y - trap.gate.y), 1, 'dalle et mur voisins')
-        assert.ok(isCorridor(data, map, state.tiles, trap.gate.x, trap.gate.y), `${mapId} : le mur tombe dans un couloir`)
+        assert.ok(isCorridor(data, map, openPlan(state), trap.gate.x, trap.gate.y), `${mapId} : le mur tombe dans un couloir`)
         const from = walkSteps(game, run, mapId, state.start)
         const gateSteps = from.get(`${trap.gate.x},${trap.gate.y}`)
         const plateSteps = from.get(`${trap.x},${trap.y}`)
@@ -587,7 +589,7 @@ test('rocher : la dalle à trois ou quatre cases de la voûte d’où il tombe, 
         assert.equal(Math.abs(trap.dir.dx) + Math.abs(trap.dir.dy), 1)
         const lane = Array.from({ length: distance + 1 }, (_, step) => ({ x: trap.from.x + trap.dir.dx * step, y: trap.from.y + trap.dir.dy * step }))
         for (const cell of lane) assert.ok(data.mapIsWalkable(map, cell.x, cell.y, state.tiles), `${mapId} : du sol tout du long`)
-        const inCorridor = lane.every((cell) => isCorridor(data, map, state.tiles, cell.x, cell.y))
+        const inCorridor = lane.every((cell) => isCorridor(data, map, openPlan(state), cell.x, cell.y))
         if (inCorridor) walled += 1
         assert.equal(trap.triggered, false)
         assert.equal(trap.boulder, undefined, 'rien ne roule avant qu’on marche sur la dalle')

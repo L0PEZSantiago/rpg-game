@@ -52,7 +52,7 @@ const TOUGHNESS_WEIGHTS = {
   maxManaPercent: 0.1,
 }
 
-function createPlayer({ engine, data, run, profile, classId }) {
+function createPlayer({ engine, data, run, profile, classId, options = {}, where = { mapIndex: 0 } }) {
   const me = engine.playerOf(run, PID)
   const playerClass = data.CLASS_DEFINITIONS.find((entry) => entry.id === classId)
   const attackSkills = playerClass.skills.filter((skill) => ['damage', 'control', 'execute', 'dot', 'lifesteal', 'heal_and_damage', 'debuff'].includes(skill.effect))
@@ -120,12 +120,90 @@ function createPlayer({ engine, data, run, profile, classId }) {
     }
   }
 
+  /** La faucille se fabrique dès qu'on a de quoi : sans elle, les herbes cueillies à la main donnent moitié moins de rare. */
+  function craftTools() {
+    if ((me.tools?.sickle ?? 0) > 0 || !call('toolUpgradeOf', 'sickle')?.enough) return
+    // (le joueur automatique ne joue pas ses passages au campement : on fait comme s'il y était)
+    const phase = me.phase
+    me.phase = 'hub'
+    call('upgradeTool', 'sickle')
+    me.phase = phase
+  }
+
+  /* ── « Fabrique » : le joueur automatique monte sa forge, ses outils, et forge son équipement ── */
+
+  const RARITY_RANK = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'mythic', 'unique']
+  const rankOf = (rarity) => Math.max(0, RARITY_RANK.indexOf(rarity))
+  /** Ce qu'il a fait, et sur quelle carte (rang) : pièces forgées, niveaux de la forge, rangs des outils. */
+  const works = { forged: [], forge: {}, tools: {} }
+  /** (le joueur automatique ne joue pas ses allers-retours au campement : on fait comme s'il y était) */
+  const atCamp = (work) => {
+    const phase = me.phase
+    me.phase = 'hub'
+    try {
+      return work()
+    } finally {
+      me.phase = phase
+    }
+  }
+  const upgradeToolTo = (toolId, top) => {
+    for (let guard = 0; guard < 4 && (me.tools?.[toolId] ?? 0) < top; guard += 1) {
+      if (!call('upgradeTool', toolId).ok) return
+      works.tools[`${toolId}${me.tools[toolId]}`] ??= where.mapIndex
+    }
+  }
+
+  /**
+   * Un passage au campement d'un joueur qui veut forger : la pioche suit (elle ouvre gemmes, cristal
+   * et ossements), puis la forge monte — au niveau 2 dès que possible, au niveau 3 une fois les
+   * pièces rares faites —, puis il forge, palier le plus haut d'abord, la première pièce de chaque
+   * palier quoi qu'il porte et les suivantes quand elles valent mieux que ce qu'il a ; la faucille
+   * (pour la soie du bout du jeu) passe après. Il vend ses gemmes en trop.
+   */
+  function workAtCamp() {
+    atCamp(() => {
+      upgradeToolTo('sickle', 1)
+      upgradeToolTo('pickaxe', 3)
+      const forgeLevel = () => engine.buildingLevelOf(run, 'forge')
+      const tierDone = (rarity) => works.forged.some((piece) => piece.rarity === rarity)
+      if (forgeLevel() >= 1 && (forgeLevel() < 2 || tierDone('rare'))) {
+        const before = forgeLevel()
+        call('contributeToBuilding', 'forge')
+        if (forgeLevel() > before) works.forge[forgeLevel()] ??= where.mapIndex
+      }
+      upgradeToolTo('pickaxe', 3)
+      const recipes = engine.recipesFor(classId).filter((recipe) => recipe.result.kind === 'equipment')
+      for (const rarity of ['legendary', 'epic', 'rare', 'uncommon']) {
+        for (const slot of ['weapon', 'armor', 'trinket']) {
+          const recipe = recipes.find((entry) => entry.rarity === rarity && entry.result.slot === slot)
+          if (!recipe || call('recipeLockOf', recipe.id) || !call('canCraft', recipe.id)) continue
+          // (jamais deux fois la même pièce : si la première n'a pas été portée, la suivante ne le serait pas non plus)
+          if (works.forged.some((piece) => piece.rarity === rarity && piece.slot === slot)) continue
+          if (tierDone(rarity) && rankOf(me.equipment[slot]?.rarity) >= rankOf(rarity)) continue
+          // (le jeu de la forge : « bonne » facture quand on rate, « parfaite » quand on réussit ses trois frappes)
+          const made = call('craftItem', recipe.id, { quality: options.fabrique === 'parfait' ? 'perfect' : 'good' })
+          if (made.ok) works.forged.push({ mapIndex: where.mapIndex, rarity, slot, id: made.item.id })
+        }
+      }
+      upgradeToolTo('sickle', 4)
+      const spare = (me.materials.gem ?? 0) - 3
+      if (spare > 0) call('sellMaterial', 'gem', spare)
+    })
+  }
+
   function prepare() {
     me.pendingLootModal = null
     me.levelUpModal = null
     spendPassives()
     equipBest()
+    if (options.fabrique) {
+      workAtCamp()
+      equipBest()
+      // (ce qui vient d'être forgé est-il porté ? sinon c'est que le butin valait mieux)
+      for (const piece of works.forged) piece.worn ??= Object.values(me.equipment).some((item) => item?.id === piece.id)
+    }
     sellSpareGear()
+    craftTools()
     upgradeGear()
   }
 
@@ -202,7 +280,7 @@ function createPlayer({ engine, data, run, profile, classId }) {
     return Boolean(result?.ok)
   }
 
-  return { me, call, prepare, act, powerIndex }
+  return { me, call, prepare, act, powerIndex, works }
 }
 
 /* ── Une campagne ────────────────────────────────────────────────────────────────────────── */
@@ -218,7 +296,9 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
   const fights = []
   try {
     const run = engine.createRun({ name: 'Essai', classId, difficulty: options.difficulte ?? 'normal' })
-    const player = createPlayer({ engine, data, run, profile, classId })
+    /** La carte (rang) où en est la campagne : ce que le joueur fabrique est daté par elle. */
+    const where = { mapIndex: 0 }
+    const player = createPlayer({ engine, data, run, profile, classId, options, where })
     const { me, call } = player
 
     /*
@@ -465,8 +545,13 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       if (options.ordre === 'monstres') {
         for (const enemy of state.enemies.filter((entry) => entry.alive && !entry.isBoss)) fight(enemy, mapIndex, secret)
       }
+      // (le simulateur ne dégage pas les obstacles : ce qu'ils cachent — coffres des zones et des recoins,
+      // bourses, coffres enfouis, filons scellés — est du butin en plus, qu'il ne compte pas ; il mesure
+      // le parcours de celui qui va droit au but)
+      const hidden = (entry) => Boolean(entry.zone) || /^chest_(zone|nook|buried)/.test(entry.id ?? '') || Boolean(data.OBSTACLE_WORKS[entry.type])
       for (let pass = 0; pass <= (secret ? 0 : profile.farm); pass += 1) {
         for (const chest of state.chests) {
+          if (hidden(chest)) continue
           if (pass === 0 && chest.opened) continue
           chest.opened = false
           me.position = { x: chest.x, y: chest.y }
@@ -477,6 +562,7 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         player.prepare()
       }
       for (const resource of state.resources) {
+        if (hidden(resource)) continue
         me.position = { x: resource.x, y: resource.y }
         call('harvestNearbyAllCharges', resource)
       }
@@ -486,10 +572,18 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       // un autel assiégé, si on le demande (`autels: [cartes]`) : après les monstres, avant le boss
       if (!secret && options.autels?.includes(mapIndex)) siege(zoneId, mapIndex)
       for (const enemy of state.enemies.filter((entry) => entry.alive && entry.isBoss)) fight(enemy, mapIndex, secret)
+      // les artisans du campement croisés ici : la cage s'ouvre (le geôlier est tombé avec les autres),
+      // l'artificier reçoit son salpêtre si on en a assez — comme le ferait un joueur qui nettoie l'étage
+      for (const npc of state.npcs.filter((entry) => entry.artisan)) {
+        me.position = { x: npc.x, y: npc.y }
+        call(npc.role === 'prisoner' ? 'freePrisoner' : 'helpArtisan', npc.id)
+      }
+      me.position = { ...state.start }
     }
 
     for (let mapIndex = 0; mapIndex < data.MAP_ORDER.length; mapIndex += 1) {
       const mapId = data.MAP_ORDER[mapIndex]
+      where.mapIndex = mapIndex
       if (mapIndex > 0) call('navigateToMap', mapId)
       // étages sans modificateur, sauf si on les demande (`modificateurs: true`, ou une liste à imposer)
       if (Array.isArray(options.modificateurs)) run.world.maps[mapId].modifiers = mapIndex > 0 ? [...options.modificateurs] : []
@@ -497,10 +591,11 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       // … et sans événement (élite, dormeurs), sauf si on les demande (`evenements: true`)
       if (!options.evenements) {
         const floor = run.world.maps[mapId]
-        floor.event = null
+        // (la cage d'un artisan du campement reste : ce n'est pas un événement tiré au hasard)
+        if (!floor.event?.artisan) floor.event = null
         floor.enemies = floor.enemies.filter((enemy) => !enemy.elite)
         for (const enemy of floor.enemies) delete enemy.asleep
-        floor.npcs = floor.npcs.filter((npc) => !['prisoner', 'ritual', 'defense_altar'].includes(npc.role))
+        floor.npcs = floor.npcs.filter((npc) => npc.artisan || !['prisoner', 'ritual', 'defense_altar'].includes(npc.role))
       }
       if (options.niveau === 'carte') {
         const wanted = Number.parseInt(String(data.MAPS[mapId].levelRange ?? '1').split('-')[0], 10) || 1
@@ -530,7 +625,7 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         if (me.mapId !== mapId) call('navigateToMap', mapId)
       }
     }
-    return { fights, level: me.level, deaths: me.deaths }
+    return { fights, level: me.level, deaths: me.deaths, works: player.works, materials: { ...me.materials }, tools: { ...me.tools } }
   } finally {
     restore()
   }

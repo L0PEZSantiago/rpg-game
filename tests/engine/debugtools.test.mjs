@@ -132,6 +132,12 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
               run.combats.length = 0
             }
           }
+        } else if (family === 'camp') {
+          // (les campagnes d'essai partent d'un campement bâti : rien ne se ferme, les niveaux ne font que monter)
+          const levels = Object.fromEntries(Object.entries(run.world.camp.buildings).map(([id, building]) => [id, building.level]))
+          if (name === 'up') assert.deepEqual(levels, { tent: 1, forge: 2, apothecary: 2, workshop: 2, storage: 2 }, label)
+          else assert.deepEqual(levels, { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 }, label)
+          if (name === 'mats') assert.deepEqual([me.materials.wood >= 30, me.materials.saltpeter >= 30, me.materials.boss_shard >= 3], [true, true, true], label)
         } else if (tool.id === 'next') {
           assert.equal(me.mapId, data.MAP_ORDER[3], label)
         } else if (tool.id === 'clear') {
@@ -199,5 +205,31 @@ test('les outils du héros, et ce qu’ils refusent', async () => {
     const fresh = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
     assert.equal(tools.runTestTool({ engine, run: fresh, pid: 'p1' }, 'mod:night').ok, true)
     assert.equal(fresh.players.p1.mapId, data.MAP_ORDER[1])
+  })
+})
+
+test('les outils du campement : sur un campement nu, les artisans arrivent, puis les bâtiments montent jusqu’au bout', async () => {
+  const { engine, data } = game
+  const tools = await game.load('/src/game/debugTools.js')
+  seeded(5, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal', camp: 'bare' })
+    const ctx = { engine, run, pid: 'p1' }
+    const levels = () => Object.fromEntries(Object.entries(run.world.camp.buildings).map(([id, building]) => [id, building.level]))
+    const first = run.world.maps[run.players.p1.mapId]
+    assert.ok(first.npcs.some((npc) => npc.artisan === 'smith'), 'le forgeron est en cage sur la première carte')
+    // monter les niveaux avant les artisans : seul le coffre se bâtit
+    assert.equal(tools.runTestTool(ctx, 'camp:up').ok, true)
+    assert.deepEqual(levels(), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 1 })
+    const arrived = tools.runTestTool(ctx, 'camp:artisans')
+    assert.match(arrived.message, /Forge, Apothicaire, Artificier/)
+    assert.deepEqual(levels(), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
+    assert.equal(first.npcs.some((npc) => npc.artisan), false, 'sa cage a quitté la carte')
+    assert.equal(first.event, null)
+    assert.match(tools.runTestTool(ctx, 'camp:artisans').message, /déjà au campement/)
+    for (let n = 0; n < 4; n += 1) assert.equal(tools.runTestTool(ctx, 'camp:up').ok, true)
+    assert.deepEqual(levels(), { tent: 1, ...Object.fromEntries(['forge', 'apothecary', 'workshop', 'storage'].map((id) => [id, data.BUILDINGS[id].maxLevel])) })
+    assert.match(tools.runTestTool(ctx, 'camp:up').message, /plus haut/)
+    assert.equal(tools.runTestTool(ctx, 'camp:inconnu').ok, false)
+    assert.deepEqual(campaignProblems(engine, run), [])
   })
 })

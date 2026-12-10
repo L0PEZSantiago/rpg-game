@@ -14,6 +14,8 @@
     "build:android:debug": "npm run build && npx cap sync android && cd android && .\\gradlew assembleDebug",
     "preview": "vite preview",
     "gen:ui": "node scripts/gen-ui-assets.mjs",
+    "gen:explore": "node scripts/gen-explore-assets.mjs",
+    "gen:camp": "node scripts/gen-camp-assets.mjs",
     "test:engine": "node tests/engine/run.mjs",
     "sim:balance": "node tests/engine/sim/balance.mjs",
     "lint": "run-s lint:*",

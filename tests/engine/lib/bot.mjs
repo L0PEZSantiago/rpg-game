@@ -212,6 +212,20 @@ export function createBot({ session: S, data, rng }) {
       out.push(S.call('leaveTwentyOne'))
       return ['npc', out]
     }
+    if (npc.artisan) {
+      // un artisan du campement : en cage (on trouve parfois la clé), ou qui demande des matériaux (on en a parfois)
+      const artisan = data.ARTISANS[npc.artisan]
+      if (npc.role === 'prisoner') {
+        const event = S.mapState().event
+        if (event && roll(0.5)) event.key = true
+        out.push(S.call('freePrisoner', npc.id)?.ok ?? null)
+      } else {
+        if (roll(0.5)) for (const [material, quantity] of Object.entries(artisan.wants ?? {})) S.me().materials[material] = (S.me().materials[material] ?? 0) + quantity
+        out.push(S.call('helpArtisan', npc.id)?.ok ?? null)
+      }
+      out.push(S.call('artisanAtCamp', npc.artisan))
+      return ['npc', out]
+    }
     if (npc.role === 'runic_forge') {
       // la forge runique : on y tente ses recettes (éclat de boss, éclat de stabilité)
       out.push(S.call('atRunicForge'))
@@ -250,7 +264,9 @@ export function createBot({ session: S, data, rng }) {
     if (state.npcs.length) kinds.push('npc')
     if (state.chests.some((chest) => !chest.opened)) kinds.push('chest')
     if (state.resources.some((resource) => resource.charges > 0)) kinds.push('resource')
-    if ((map.levers ?? []).length) kinds.push('lever')
+    const levers = [...(map.levers ?? []), ...(state.obstacleLevers ?? [])]
+    if (levers.length) kinds.push('lever')
+    if ((state.obstacles ?? []).length) kinds.push('obstacle')
     if (state.enemies.some((enemy) => enemy.alive)) kinds.push('enemy')
     const portals = [state.exit, state.secretPortal, state.backPortal, state.campPortal].filter(Boolean)
     if (portals.length) kinds.push('portal')
@@ -271,14 +287,25 @@ export function createBot({ session: S, data, rng }) {
       const resource = pick(state.resources.filter((entry) => entry.charges > 0))
       placeNear(resource)
       const target = roll(0.5) ? resource : null
-      return roll(0.5)
-        ? ['harvestNearby', S.call('harvestNearby', target)]
-        : ['harvestNearbyAllCharges', S.call('harvestNearbyAllCharges', target)]
+      // (se mettre à récolter — l'horloge fait le reste, s'il ne bouge pas —, lâcher, ou tout prendre d'une traite)
+      if (roll(0.4)) return ['startHarvest', S.call('startHarvest', target)]
+      if (roll(0.2)) return ['stopHarvest', [S.call('startHarvest', target), S.call('stopHarvest')]]
+      return ['harvestNearbyAllCharges', S.call('harvestNearbyAllCharges', target)]
     }
     if (kind === 'lever') {
-      const lever = pick(map.levers)
+      const lever = pick(levers)
       placeNear(lever)
       return ['activateLever', S.call('activateLever', lever.id)]
+    }
+    if (kind === 'obstacle') {
+      // un pont à bâtir, un brasero, une galerie obscure, une porte runique : il essaie ; un rocher : il s'y cogne
+      const obstacle = pick(state.obstacles)
+      placeNear(obstacle)
+      if (roll(0.3)) {
+        const me = S.me()
+        return ['attemptMove', S.call('attemptMove', Math.sign(obstacle.x - me.position.x), Math.sign(obstacle.y - me.position.y))]
+      }
+      return ['useObstacle', S.call('useObstacle', obstacle.id)]
     }
     if (kind === 'enemy') {
       const enemy = pick(state.enemies.filter((entry) => entry.alive))
@@ -346,14 +373,35 @@ export function createBot({ session: S, data, rng }) {
     return ['appendLog', S.call('appendLog', `note ${int(1, 999)}`)]
   }
 
+  /** Au campement : un chantier (avec, parfois, de quoi le payer), ou le coffre commun. */
+  function campStep() {
+    const me = S.me()
+    if (roll(0.5)) {
+      const id = pick(data.BUILDING_IDS)
+      const plan = S.call('buildingPlanOf', id)
+      if (roll(0.6)) {
+        for (const [material, quantity] of Object.entries(plan?.missing ?? {})) me.materials[material] = (me.materials[material] ?? 0) + int(0, quantity + 1)
+      }
+      return ['contributeToBuilding', [id, plan?.next ?? null, S.call('contributeToBuilding', id)?.ok ?? null, S.call('buildingLevelOf', id)]]
+    }
+    const storage = S.call('campStorageOf')
+    if (roll(0.5)) {
+      const item = pick(me.inventory)
+      return ['storeItem', [storage.slots, item ? S.call('storeItem', item.id)?.ok ?? null : null]]
+    }
+    const item = pick(storage.items)
+    return ['takeStoredItem', [storage.used, item ? S.call('takeStoredItem', item.id)?.ok ?? null : null]]
+  }
+
   function hubStep() {
     const r = rng()
-    if (r < 0.45) return inventoryStep()
-    if (r < 0.55) return questStep()
-    if (r < 0.62) return passiveStep()
-    if (r < 0.7) return cheatStep()
-    if (r < 0.78) return readStep()
-    if (r < 0.82) return ['reload', S.reload()]
+    if (r < 0.42) return inventoryStep()
+    if (r < 0.52) return questStep()
+    if (r < 0.59) return passiveStep()
+    if (r < 0.66) return cheatStep()
+    if (r < 0.73) return readStep()
+    if (r < 0.81) return campStep()
+    if (r < 0.85) return ['reload', S.reload()]
     return ['startNextLevel', S.call('startNextLevel')]
   }
 

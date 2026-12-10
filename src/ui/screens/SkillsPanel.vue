@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { GLYPHS } from '../icons/glyphs'
+import FieldSkillCard from '../components/FieldSkillCard.vue'
 
 /**
  * Compétences de classe : une frise de médaillons rangés par niveau de
@@ -8,18 +9,27 @@ import { GLYPHS } from '../icons/glyphs'
  *
  *   skills : [{ id, name, description, icon, unlocked, unlockLevel,
  *               apCost, manaCost, cooldown }]
+ *   field  : le sort de terrain de la classe (hors combat), au bout de la frise —
+ *            { skill: { name, icon, text }, recharge, state } ou null
  */
 const props = defineProps({
   className: { type: String, default: '' },
   level: { type: Number, default: 1 },
   skills: { type: Array, required: true },
+  field: { type: Object, default: null },
 })
 
 const emit = defineEmits(['select', 'close'])
 
 const root = ref(null)
 const selectedId = ref('')
-const selected = computed(() => props.skills.find((skill) => skill.id === selectedId.value) ?? props.skills[0] ?? null)
+const FIELD_ID = '__field'
+const fieldSelected = computed(() => Boolean(props.field) && selectedId.value === FIELD_ID)
+const selected = computed(() => (fieldSelected.value ? null : props.skills.find((skill) => skill.id === selectedId.value) ?? props.skills[0] ?? null))
+
+function selectField() {
+  selectedId.value = FIELD_ID
+}
 
 function select(skill) {
   if (selectedId.value !== skill.id) emit('select', skill.id)
@@ -62,9 +72,28 @@ onMounted(() => {
         </button>
         <small class="skills__level">Niv. {{ skill.unlockLevel }}</small>
       </li>
+      <!-- le sort de terrain : à part de la frise des niveaux, il se lance hors combat -->
+      <li v-if="field" class="skills__step skills__step--field is-on" :class="{ 'is-selected': fieldSelected }">
+        <button
+          type="button"
+          class="rpg-node is-on"
+          :class="{ 'is-selected': fieldSelected }"
+          :aria-label="`${field.skill.name} — sort de terrain, hors combat`"
+          :aria-pressed="fieldSelected"
+          @click="selectField"
+          @focus="selectField"
+        >
+          <img :src="field.skill.icon" alt="" />
+        </button>
+        <small class="skills__level">Terrain</small>
+      </li>
     </ol>
 
-    <section v-if="selected" class="skills__detail rpg-well-dark" aria-live="polite">
+    <section v-if="fieldSelected" class="skills__detail rpg-well-dark" aria-live="polite">
+      <FieldSkillCard :skill="field.skill" :recharge="field.recharge" :state="field.state" />
+    </section>
+
+    <section v-else-if="selected" class="skills__detail rpg-well-dark" aria-live="polite">
       <header class="skills__card">
         <span class="rpg-node skills__card-node" :class="{ 'is-on': selected.unlocked }"><img :src="selected.icon" alt="" /></span>
         <div class="skills__card-title">
@@ -146,6 +175,30 @@ onMounted(() => {
 
 .skills .skills__step .rpg-node {
   --node: var(--skill-node);
+}
+
+/* le sort de terrain : au bout de la rangée, sans trait qui le relie aux niveaux, en bleu */
+.skills.skills .skills__step--field {
+  flex: 0 0 auto;
+  justify-items: center;
+  margin-left: calc(var(--px-ui) * 6);
+}
+
+.skills__step--field .skills__level {
+  width: auto;
+  min-width: var(--skill-node);
+}
+
+.skills__step--field::before {
+  display: none;
+}
+
+.skills .skills__step--field .rpg-node {
+  filter: drop-shadow(0 0 calc(var(--px-ui) * 3) rgba(140, 222, 255, 0.8));
+}
+
+.skills__step.skills__step--field .skills__level {
+  color: #9fd6ff;
 }
 
 .skills__level {

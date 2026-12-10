@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
+import { campaignProblems, openPlan, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -181,8 +181,9 @@ test('la réserve : un coffre derrière une herse, dans un recoin ; rien d’aut
 
         // tout ce qu'on rejoignait à pied se rejoint encore — sauf la réserve, sa herse et son mur
         const plain = withoutCoop(saved(state))
-        const before = reach(plain.tiles, state.start)
-        const after = reach(state.tiles, state.start)
+        // (obstacles ouverts : un passage clé retarde, il ne ferme rien)
+        const before = reach(openPlan(plain), state.start)
+        const after = reach(openPlan(state), state.start)
         const closed = [coop.vault, coop.gate, ...coop.walls].map(key)
         assert.deepEqual([...before].filter((cell) => !after.has(cell)).sort(), closed.sort(), `${label} : seule la réserve est fermée`)
         assert.ok(!after.has(key(coop.vault)), `${label} : on n’atteint pas le coffre herse baissée`)
@@ -425,7 +426,8 @@ test('les deux leviers : tirés par deux joueurs à quelques secondes d’écart
     assert.equal(engine.nearbyLever(run, 'p1'), null)
     // le coffre s'ouvre : défi réussi
     stepTo(run, state, mapId, 'p1', coop.gate, [coop.vault])
-    assert.equal(engine.openNearbyChest(run, 'p1').ok, true)
+    // (le coffre du groupe, pas un autre qui se trouverait à côté de la herse)
+    assert.equal(engine.openNearbyChest(run, 'p1', state.chests.find((chest) => chest.id === coop.chestId)).ok, true)
     assert.equal(coop.status, 'done')
     assert.deepEqual(campaignProblems(engine, run), [])
   })
@@ -683,7 +685,8 @@ test('la réserve ne touche jamais un mur qu’un levier ouvrira : ni raccourci 
         const puzzle = data.MAPS[mapId].leverPuzzle?.opensWalls ?? []
         if (!walls.length && !puzzle.length) return
         seen += 1
-        const tiles = [...state.tiles]
+        // (obstacles ouverts : un passage clé retarde, il ne ferme rien)
+        const tiles = openPlan(state)
         for (const wall of [...walls, ...puzzle]) tiles[wall.y] = tiles[wall.y].slice(0, wall.x) + '.' + tiles[wall.y].slice(wall.x + 1)
         const open = reach(tiles, state.start)
         assert.ok(!open.has(key(coop.vault)), `${mapId}, graine ${seed * 13 + index} : aucun mur ouvert ne donne dans la réserve`)

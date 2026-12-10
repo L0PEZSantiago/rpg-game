@@ -25,6 +25,8 @@ const props = defineProps({
   spriteFit: { type: Function, default: null },
   /** (classId) => [{ id, label, icon }] : les types d'armes que manie la classe. */
   classWeapons: { type: Function, default: null },
+  /** Le sort de terrain de chaque classe : { [classId]: { name, icon, summary } }. */
+  fieldSkills: { type: Object, default: () => ({}) },
   classLabel: { type: Function, required: true },
   /**
    * Campagnes enregistrées sur l'appareil, la dernière jouée en premier :
@@ -84,6 +86,12 @@ const difficultyOptions = computed(() =>
 const selectedClass = computed(() => props.classes.find((entry) => entry.id === classId.value) ?? props.classes[0])
 const innate = computed(() => selectedClass.value?.innatePassive ?? null)
 const arms = computed(() => props.classWeapons?.(selectedClass.value?.id) ?? [])
+const field = computed(() => props.fieldSkills?.[selectedClass.value?.id] ?? null)
+/**
+ * Ce que la classe a en propre : son passif inné et son sort de terrain. Sur un écran haut, les deux se
+ * lisent l'un sous l'autre ; sur un écran bas, un seul à la fois — on passe de l'un à l'autre par leurs icônes.
+ */
+const trait = ref('field')
 const history = computed(() =>
   props.runHistory.map((entry) => ({
     ...entry,
@@ -382,10 +390,37 @@ watch(preview, (now, before) => {
           </span>
         </h2>
         <p class="title-side__fantasy">{{ selectedClass.fantasy }}</p>
-        <p v-if="innate" class="title-side__innate">
-          <img :src="`${ICON}/skills.png`" alt="" />
-          <span><strong>{{ innate.name }}</strong> · {{ innate.description }}</span>
-        </p>
+        <div
+          v-if="innate || field"
+          class="title-traits"
+          :class="`is-${field && (trait === 'field' || !innate) ? 'field' : 'innate'}`"
+          @click="trait = trait === 'field' ? 'innate' : 'field'"
+        >
+          <template v-if="innate">
+            <button
+              type="button"
+              class="title-trait__tab title-trait__tab--innate"
+              :aria-pressed="trait === 'innate'"
+              aria-label="Passif inné de la classe"
+              @click.stop="trait = 'innate'"
+            >
+              <img :src="`${ICON}/skills.png`" alt="" />
+            </button>
+            <p class="title-trait__text title-trait__text--innate"><strong>{{ innate.name }}</strong> · {{ innate.description }}</p>
+          </template>
+          <template v-if="field">
+            <button
+              type="button"
+              class="title-trait__tab title-trait__tab--field"
+              :aria-pressed="trait === 'field'"
+              aria-label="Sort de terrain de la classe"
+              @click.stop="trait = 'field'"
+            >
+              <img :src="field.icon" alt="" />
+            </button>
+            <p class="title-trait__text title-trait__text--field"><strong>{{ field.name }}</strong> <i>(sort de terrain)</i> · {{ field.summary }}</p>
+          </template>
+        </div>
 
         <div class="title-actions" :class="{ 'has-save': latest }">
           <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" class="title-actions__play" @click="requestStart">
@@ -821,10 +856,12 @@ watch(preview, (now, before) => {
   font-style: italic;
 }
 
-.title-side__innate {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+/* Ce que la classe a en propre : passif inné et sort de terrain, chacun avec son icône */
+.title-traits {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 6px 8px;
   margin: 10px 0 0;
   padding: 6px 10px;
   background: rgba(0, 0, 0, 0.28);
@@ -834,14 +871,47 @@ watch(preview, (now, before) => {
   text-align: left;
 }
 
-.title-side__innate img {
-  flex: none;
+.title-traits .title-trait__tab {
+  display: grid;
+  place-items: center;
   width: 24px;
   height: 24px;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  transform: none;
+  /* (écran haut : les deux textes sont là, l'icône n'est qu'une icône) */
+  pointer-events: none;
 }
 
-.title-side__innate strong {
+.title-trait__tab img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+
+.title-trait__tab--field img {
+  filter: drop-shadow(0 0 3px rgba(140, 222, 255, 0.85));
+}
+
+.title-trait__text {
+  margin: 0;
+}
+
+.title-trait__text strong {
   color: var(--gold-hi);
+}
+
+.title-trait__text--field strong,
+.title-trait__text i {
+  color: #9fd6ff;
+}
+
+.title-trait__text i {
+  font-style: normal;
 }
 
 .title-actions {
@@ -1227,18 +1297,64 @@ watch(preview, (now, before) => {
   filter: drop-shadow(0 0 4px rgba(255, 170, 60, 0.9));
 }
 
-.title-screen--compact .title-side__innate {
+.title-screen--compact .title-traits {
   grid-area: innate;
-  justify-self: center;
+  justify-self: stretch;
+  gap: 4px 8px;
   margin: 0;
   padding: 4px 8px;
   font-size: 0.9rem;
   line-height: 1.2;
 }
 
-.title-screen--compact .title-side__innate img {
-  width: 20px;
-  height: 20px;
+.title-screen--compact .title-traits .title-trait__tab {
+  width: 22px;
+  height: 22px;
+}
+
+/*
+ * Écran bas : un seul des deux textes à la fois, pour que tout tienne sans défiler. Les deux icônes
+ * s'empilent à gauche et servent d'onglets ; le sort de terrain est montré d'abord.
+ */
+@media (max-height: 739px) {
+  /* (toute la plaque se touche, pas seulement les icônes : on passe de l'un à l'autre) */
+  .title-screen--compact .title-traits {
+    grid-template-rows: auto auto;
+    align-items: center;
+    cursor: pointer;
+  }
+
+  .title-screen--compact .title-traits .title-trait__tab {
+    grid-column: 1;
+    opacity: 0.5;
+    cursor: pointer;
+    pointer-events: auto;
+  }
+
+  .title-screen--compact .title-traits .title-trait__tab--innate {
+    grid-row: 1;
+  }
+
+  .title-screen--compact .title-traits .title-trait__tab--field {
+    grid-row: 2;
+  }
+
+  .title-screen--compact .title-traits.is-innate .title-trait__tab--innate,
+  .title-screen--compact .title-traits.is-field .title-trait__tab--field {
+    opacity: 1;
+    box-shadow: 0 0 0 var(--px-ui) var(--gold-hi);
+  }
+
+  .title-screen--compact .title-trait__text {
+    display: none;
+    grid-column: 2;
+    grid-row: 1 / span 2;
+  }
+
+  .title-screen--compact .title-traits.is-innate .title-trait__text--innate,
+  .title-screen--compact .title-traits.is-field .title-trait__text--field {
+    display: block;
+  }
 }
 
 /* Nom et difficulté côte à côte, sur le bois sombre du bloc */
@@ -1361,7 +1477,7 @@ watch(preview, (now, before) => {
     height: 56px;
   }
 
-  .title-screen--compact .title-side__innate {
+  .title-screen--compact .title-traits {
     padding: 6px 12px;
     font-size: 0.95rem;
   }
@@ -1417,6 +1533,12 @@ watch(preview, (now, before) => {
 @media (max-width: 599px) and (max-height: 619px) {
   .title-screen--compact .title-actions__save {
     display: none;
+  }
+
+  /* (le texte du passif ou du sort : un cran plus serré, pour tenir en trois ou quatre lignes) */
+  .title-screen--compact .title-traits {
+    font-size: 0.84rem;
+    line-height: 1.15;
   }
 
   .title-screen--compact .title-name > .rpg-label,

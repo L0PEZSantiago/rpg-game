@@ -282,10 +282,15 @@ test('à trois, chacun voit la même campagne pendant que le monde tourne', asyn
   await until(() => bo.mirror.roster.length === 2, 'la liste des joueurs')
   assert.deepEqual(holder.run.playerOrder, ['p1', 'p2', 'p3'])
   const bots = botsFor(game, holder, 11)
-  for (let step = 0; step < 300; step += 1) {
+  // (la campagne est tirée au hasard : si le monde n'a rien eu à dire en trois cents pas, on continue un peu)
+  let shared = 0
+  for (let step = 0; step < 300 || (shared === 0 && step < 1500); step += 1) {
     bots[step % bots.length].bot.step()
     const events = engine.tickWorld(holder.run, 150)
-    if (events.length) host.shareEvents(events)
+    if (events.length) {
+      host.shareEvents(events)
+      shared += events.length
+    }
     if (step % 5 === 0) host.flush()
   }
   host.flush()
@@ -806,6 +811,251 @@ test('discussion à plusieurs : chacun écrit par l’hôte, tous lisent la mêm
   host.flush()
   await until(() => mirror.run.chat.length === 4, 'Bo lit Cy')
   assert.deepEqual([mirror.run.chat.at(-1).name, mirror.run.chat.at(-1).text], ['Cy', 'Salut tout le monde'])
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('ceinture d’outils chez un invité : il récolte, pose sa bombe et allume un tonneau par l’hôte ; la récolte d’une traite lui est fermée', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const state = holder.run.world.maps[me().mapId]
+  const copy = () => mirror.run.world.maps[me().mapId]
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  // (rien d'autre à récolter à portée de main : un champignon poussé là ferait une autre cible)
+  Object.assign(state, { traps: [], barrels: [], cracks: [], bombs: [], resources: [] })
+  // un arbre sous ses pieds
+  const tree = { id: 'res_essai', type: 'tree', x: me().position.x, y: me().position.y, charges: 1 }
+  state.resources.push(tree)
+  host.flush()
+
+  // la récolte d'une traite (celle des joueurs automatiques) n'est pas ouverte aux invités : il faut y passer le temps
+  assert.equal(net.GUEST_ACTIONS.has('harvestNearbyAllCharges'), false)
+  assert.equal(net.GUEST_ACTIONS.has('strikeResource'), false, 'l’ancienne récolte par coups n’existe plus')
+  assert.equal((await guest.act('harvestNearbyAllCharges', [{ x: tree.x, y: tree.y }])).ok, false)
+  assert.deepEqual([tree.charges, tree.hits ?? 0, tree.workers], [1, 0, undefined])
+  for (const name of ['startHarvest', 'stopHarvest', 'placeBomb', 'igniteBarrel', 'upgradeTool']) assert.ok(net.GUEST_ACTIONS.has(name), `${name} est ouverte aux invités`)
+  // il désigne l'arbre par ses coordonnées : l'hôte retrouve le sien, quoi que dise le reste de la demande
+  const begun = await guest.act('startHarvest', [{ id: 'un_autre', x: tree.x, y: tree.y, charges: 99, hits: 3, progress: 0.99, workers: ['p1'] }])
+  assert.deepEqual([begun.ok, begun.already, begun.type, begun.seconds, begun.left], [true, false, 'tree', data.RESOURCE_TABLE.tree.seconds, data.RESOURCE_TABLE.tree.seconds])
+  assert.deepEqual([tree.hits, tree.workers, tree.progress], [1, ['p2'], undefined])
+  assert.deepEqual(copy().resources.find((entry) => entry.id === 'res_essai').workers, ['p2'], 'sa copie le voit à l’ouvrage')
+  // une cible qui n'existe pas : c'est ce qu'il a sous la main, jamais plus loin — et appuyer encore ne change rien
+  assert.equal((await guest.act('startHarvest', [{ x: -5, y: -5 }])).already, true)
+  assert.equal(tree.hits, 1)
+  // le temps passe chez l'hôte : la jauge avance sur sa copie, il peut lâcher et s'y remettre
+  for (let beat = 0; beat < 40; beat += 1) host.shareEvents(engine.tickWorld(holder.run, 50))
+  host.flush()
+  await until(() => copy().resources.find((entry) => entry.id === 'res_essai').progress > 0.3, 'la jauge avance chez l’invité')
+  assert.equal((await guest.act('stopHarvest', [])).stopped, true)
+  assert.equal(tree.workers, undefined)
+  for (let beat = 0; beat < 40; beat += 1) host.shareEvents(engine.tickWorld(holder.run, 50))
+  assert.ok(tree.progress > 0.3 && tree.progress < 0.36, `lâchée, elle n’avance plus (${tree.progress})`)
+  assert.equal((await guest.act('startHarvest', [{ x: tree.x, y: tree.y }])).ok, true)
+  // au bout du temps : le butin est dans son sac, et l'événement arrive chez lui
+  const wood = me().materials.wood
+  mirror.events.length = 0
+  for (let beat = 0; beat < 85 && tree.charges > 0; beat += 1) host.shareEvents(engine.tickWorld(holder.run, 50))
+  host.flush()
+  assert.equal(tree.charges, 0)
+  assert.ok(me().materials.wood > wood, 'le bois est pour lui')
+  await until(() => mirror.events.some((event) => event.type === 'harvested'), 'l’invité apprend que sa récolte est finie')
+  const told = mirror.events.find((event) => event.type === 'harvested')
+  assert.deepEqual([told.pid, told.resourceName, told.gained.some((entry) => entry.material === 'wood')], ['p2', 'Arbre', true])
+
+  // forger un outil : pas depuis la carte, et seulement le sien
+  me().materials.ore = 50
+  me().materials.wood = 50
+  host.flush()
+  assert.equal((await guest.act('upgradeTool', ['pickaxe', 'p1'])).ok, false)
+  assert.deepEqual([me().tools.pickaxe, holder.run.players.p1.tools.pickaxe], [1, 1])
+
+  // sa bombe : posée sous ses pieds à lui, où qu'il prétende la poser
+  me().materials.bomb = 1
+  host.flush()
+  const placed = await guest.act('placeBomb', [{ x: 1, y: 1 }, 'p1'])
+  assert.equal(placed.ok, true)
+  assert.deepEqual(state.bombs.map((bomb) => [bomb.owner, bomb.x, bomb.y, bomb.fuse]), [['p2', me().position.x, me().position.y, Math.ceil(data.BOMB_RULES.fuseMs / 1000)]])
+  assert.deepEqual([me().materials.bomb, copy().bombs.length, mirror.run.players.p2.materials.bomb], [0, 1, 0])
+  assert.equal(holder.run.players.p1.materials.bomb, 0)
+
+  // un tonneau : hors de portée il ne s'allume pas ; à côté, la mèche part
+  state.barrels.push({ id: 'barrel_loin', x: me().position.x + 9, y: me().position.y }, { id: 'barrel_pres', x: me().position.x, y: me().position.y })
+  host.flush()
+  assert.equal((await guest.act('igniteBarrel', ['barrel_loin'])).ok, false)
+  assert.equal((await guest.act('igniteBarrel', [{ id: 'barrel_pres' }])).ok, false, 'un identifiant, rien d’autre')
+  const lit = await guest.act('igniteBarrel', ['barrel_pres'])
+  assert.deepEqual([lit.ok, lit.far], [true, false])
+  assert.deepEqual([state.barrels.map((barrel) => barrel.id), state.bombs.length, copy().bombs.length, copy().barrels.length], [['barrel_loin'], 2, 2, 1])
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('télékinésie chez un invité : le mage choisit sa cible, l’hôte la déplace ; un identifiant, rien d’autre', async () => {
+  await modules()
+  const { engine } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  assert.equal(me().classId, 'mage')
+  const state = holder.run.world.maps[me().mapId]
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  Object.assign(state, { traps: [], barrels: [], cracks: [], bombs: [], chests: [], resources: [], npcs: [] })
+  // trois cases de sol devant lui, connues, et un coffre au bout
+  const { x, y } = me().position
+  const width = state.tiles[y].length
+  const dx = x + 4 < width - 1 ? 1 : -1
+  for (let n = 1; n <= 3; n += 1) {
+    const cx = x + dx * n
+    state.tiles[y] = state.tiles[y].slice(0, cx) + '.' + state.tiles[y].slice(cx + 1)
+    if (!state.discovered.includes(`${cx},${y}`)) state.discovered.push(`${cx},${y}`)
+  }
+  for (const other of holder.run.playerOrder) if (other !== 'p2') holder.run.players[other].position = { x: x - dx, y: y + 1 }
+  const chest = { id: 'chest_tk', x: x + dx * 3, y, opened: false, rarityBias: 'rare', reward: true }
+  state.chests.push(chest)
+  host.flush()
+  assert.equal((await guest.act('useFieldSkill', [{ id: 'chest:chest_tk' }])).ok, false, 'un identifiant, rien d’autre')
+  assert.equal(me().fieldSpent, undefined)
+  const cast = await guest.act('useFieldSkill', ['chest:chest_tk', { x: 0, y: 0 }])
+  assert.deepEqual([cast.ok, cast.kind, cast.target], [true, 'telekinesis', 'chest'])
+  assert.deepEqual([chest.x, chest.y], [x + dx, y], 'posé contre lui')
+  host.flush()
+  await until(() => mirror.run.world.maps[me().mapId].chests.some((entry) => entry.id === 'chest_tk' && entry.x === x + dx), 'sa copie le voit arriver')
+  assert.equal(mirror.run.world.maps[me().mapId].fx.at(-1).kind, 'lift', 'et l’anime')
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('campement chez un invité : il libère le forgeron, aide l’artificier, apporte au chantier et se sert du coffre commun, par l’hôte', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal', camp: 'bare' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const camp = () => holder.run.world.camp
+  const levels = (source) => Object.fromEntries(Object.entries(source.world.camp.buildings).map(([id, building]) => [id, building.level]))
+  for (const name of ['helpArtisan', 'contributeToBuilding', 'storeItem', 'takeStoredItem']) assert.ok(net.GUEST_ACTIONS.has(name), `${name} est ouverte aux invités`)
+  assert.deepEqual(levels(mirror.run), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 }, 'l’invité voit le campement nu')
+
+  // le forgeron est en cage sur la première carte : l'invité se place devant, la clé trouvée, et ouvre
+  const first = holder.run.world.maps[me().mapId]
+  for (const enemy of first.enemies) if (enemy.alive && !enemy.jailer) Object.assign(enemy, { x: -40, y: -40 })
+  const cage = first.npcs.find((npc) => npc.artisan === 'smith')
+  assert.ok(cage, 'la cage du forgeron est là')
+  me().position = { x: cage.x, y: cage.y }
+  host.flush()
+  assert.equal((await guest.act('freePrisoner', [cage.id])).ok, false, 'sans la clé, la cage reste fermée')
+  first.event.key = true
+  host.flush()
+  const freed = await guest.act('freePrisoner', [cage.id])
+  assert.deepEqual([freed.ok, freed.artisan, freed.building], [true, 'smith', 'forge'])
+  assert.equal(levels(mirror.run).forge, 1, 'sa copie voit la forge ouverte')
+  assert.equal(mirror.run.world.maps[me().mapId].npcs.some((npc) => npc.artisan === 'smith'), false, 'la cage a quitté sa carte')
+
+  // l'artificier attend sur la carte suivante : il veut du salpêtre, celui de l'invité
+  engine.navigateToMap(holder.run, 'p2', data.MAP_ORDER[1])
+  const second = holder.run.world.maps[data.MAP_ORDER[1]]
+  const asker = second.npcs.find((npc) => npc.artisan === 'artificer')
+  assert.ok(asker, 'l’artificier est là')
+  me().position = { x: asker.x, y: asker.y }
+  me().materials.saltpeter = 0
+  holder.run.players.p1.materials.saltpeter = 9
+  host.flush()
+  const short = await guest.act('helpArtisan', [asker.id])
+  assert.equal(short.ok, false, 'le salpêtre de l’hôte ne compte pas')
+  me().materials.saltpeter = 6
+  host.flush()
+  assert.equal((await guest.act('helpArtisan', [{ id: asker.id }])).ok, false, 'un identifiant, rien d’autre')
+  const helped = await guest.act('helpArtisan', [asker.id, 'p1'])
+  assert.deepEqual([helped.ok, helped.artisan, helped.building], [true, 'artificer', 'workshop'])
+  assert.deepEqual([me().materials.saltpeter, holder.run.players.p1.materials.saltpeter, mirror.run.players.p2.materials.saltpeter], [6 - data.ARTISANS.artificer.wants.saltpeter, 9, 6 - data.ARTISANS.artificer.wants.saltpeter])
+  assert.equal(levels(mirror.run).workshop, 1)
+
+  // le chantier du coffre : pas depuis la carte ; au campement, il n'apporte que ses matériaux à lui
+  const cost = data.BUILDINGS.storage.levels[1].cost
+  Object.assign(me().materials, { wood: 6, ore: 1 })
+  Object.assign(holder.run.players.p1.materials, { wood: 50, ore: 50 })
+  host.flush()
+  assert.equal((await guest.act('contributeToBuilding', ['storage'])).ok, false, 'les chantiers se mènent au campement')
+  engine.enterHub(holder.run, 'p2', null)
+  engine.enterHub(holder.run, 'p1', null)
+  host.flush()
+  assert.equal((await guest.act('contributeToBuilding', [{ id: 'storage' }])).ok, false)
+  const part = await guest.act('contributeToBuilding', ['storage', 'p1'])
+  assert.deepEqual([part.ok, part.built, part.given], [true, false, { wood: 6, ore: 1 }])
+  assert.deepEqual([camp().buildings.storage.paid, me().materials.wood, me().materials.ore, holder.run.players.p1.materials.wood], [{ wood: 6, ore: 1 }, 0, 0, 50])
+  assert.deepEqual(mirror.run.world.camp.buildings.storage.paid, { wood: 6, ore: 1 }, 'sa copie voit ce que le groupe a apporté')
+  assert.equal((await guest.act('contributeToBuilding', ['storage'])).ok, false, 'plus rien à apporter')
+  // l'hôte finit : le coffre est bâti chez les deux
+  const done = engine.contributeToBuilding(holder.run, 'p1', 'storage')
+  assert.deepEqual([done.ok, done.built, done.given], [true, true, { wood: cost.wood - 6, ore: cost.ore - 1 }])
+  host.flush()
+  await until(() => levels(mirror.run).storage === 1, 'le coffre bâti chez l’invité')
+
+  // le coffre commun : il range un objet à lui, jamais celui d'un autre ; il reprend ce que l'hôte a rangé
+  const mine = engine.buildUniqueItem(holder.run, 'p2', 'weapon')
+  const hers = engine.buildUniqueItem(holder.run, 'p1', 'armor')
+  me().inventory.push(mine)
+  holder.run.players.p1.inventory.push(hers)
+  host.flush()
+  assert.equal((await guest.act('storeItem', [hers.id])).ok, false, 'l’objet de l’hôte n’est pas dans son sac')
+  assert.equal((await guest.act('storeItem', [{ id: mine.id }])).ok, false)
+  const stored = await guest.act('storeItem', [mine.id, 'p1'])
+  assert.equal(stored.ok, true)
+  assert.deepEqual([camp().storage.map((item) => item.id), me().inventory.some((item) => item.id === mine.id)], [[mine.id], false])
+  assert.equal(engine.storeItem(holder.run, 'p1', hers.id).ok, true)
+  host.flush()
+  await until(() => mirror.run.world.camp.storage.length === 2, 'le coffre à deux objets chez l’invité')
+  const taken = await guest.act('takeStoredItem', [hers.id])
+  assert.equal(taken.ok, true)
+  assert.deepEqual([camp().storage.map((item) => item.id), me().inventory.some((item) => item.id === hers.id), holder.run.players.p1.inventory.some((item) => item.id === hers.id)], [[mine.id], true, false])
+  assert.equal((await guest.act('takeStoredItem', [hers.id])).ok, false, 'on ne reprend pas deux fois le même objet')
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
+test('gemmes chez un invité : il vend les siennes par l’hôte, jamais celles d’un autre ni plus qu’il n’en a', async () => {
+  await modules()
+  const { engine } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const ana = holder.run.players.p1
+  assert.ok(net.GUEST_ACTIONS.has('sellMaterial'))
+  Object.assign(me(), { gold: 0 })
+  Object.assign(ana, { gold: 0 })
+  me().materials.gem = 3
+  me().materials.ore = 9
+  ana.materials.gem = 7
+  for (const enemy of holder.run.world.maps[me().mapId].enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  host.flush()
+  // sur la carte, loin de tout marchand : refusé
+  holder.run.world.maps[me().mapId].npcs = holder.run.world.maps[me().mapId].npcs.filter((npc) => !/merchant/.test(npc.role))
+  assert.deepEqual(await guest.act('sellMaterial', ['gem', 1]), { ok: false, reason: 'Cela se vend au campement, ou chez un marchand.' })
+  // au campement : les siennes, une demande trafiquée ne touche pas le sac de l'hôte
+  engine.enterHub(holder.run, 'p2', null)
+  host.flush()
+  assert.deepEqual(await guest.act('sellMaterial', ['gem', 2, 'p1']), { ok: true, material: 'gem', quantity: 2, gold: 90 })
+  assert.deepEqual([me().materials.gem, me().gold, ana.materials.gem, ana.gold], [1, 90, 7, 0])
+  assert.equal(mirror.run.players.p2.gold, 90, 'sa copie voit l’or gagné')
+  // une quantité bancale, un matériau qui ne se vend pas, un nom trafiqué : rien ne bouge
+  for (const args of [['gem', -4], ['gem', 'beaucoup'], ['gem', { n: 9 }], ['ore', 1], [{ material: 'gem' }, 1], ['__proto__', 1], []]) {
+    assert.equal((await guest.act('sellMaterial', args)).ok, false, JSON.stringify(args))
+  }
+  assert.deepEqual([me().materials.gem, me().materials.ore, me().gold], [1, 9, 90])
+  // il en demande un million : il vend ce qu'il a
+  assert.deepEqual(await guest.act('sellMaterial', ['gem', 1e6]), { ok: true, material: 'gem', quantity: 1, gold: 45 })
+  assert.deepEqual([me().materials.gem, me().gold, ana.materials.gem, ana.gold], [0, 135, 7, 0])
   assert.deepEqual(mirror.run, sharedView(holder.run))
   host.close()
 })

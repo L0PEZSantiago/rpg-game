@@ -3,10 +3,14 @@
  * est assemblé à partir de quatre salles dessinées à la main, reliées par des couloirs. La région
  * garde son décor, ses monstres et son boss, qui tient la salle dégagée près de la sortie. Jamais sur
  * la première carte, la dernière, le tutoriel, les zones secrètes, ni les cartes à énigme.
+ *
+ * Hors de la salle du boss, un quart de carte reçoit six fois sur dix une « zone » à obstacles au lieu
+ * d'une salle ordinaire (éboulis, ponts, galeries… : leurs règles sont dans obstacles.test.mjs). Ici on
+ * juge le plan obstacles ouverts : ce qu'on rejoint à pied une fois tout dégagé.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
+import { botsFor, campaignProblems, openPlan, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -59,9 +63,15 @@ function corridorsOf(tiles, part = 0) {
   return { top: rows([1, 2, 3, 4]), bottom: rows([7, 8, 9, 10]), left: cols([1, 2, 3, 4, 5, 6]), right: cols([9, 10, 11, 12, 13, 14]) }
 }
 
-/** Vrai si ces 16 × 12 cases sont un plan assemblé : quatre salles de la bibliothèque, des murs, des couloirs. */
+/** Le tracé d'une zone à obstacles, obstacles ouverts : ses murs et son eau ; tout le reste est du sol. */
+const zonePlan = (zone) => zone.tiles.map((row) => [...row].map((mark) => (mark === '#' || mark === '~' ? mark : '.')).join(''))
+
+/** Tous les tracés qu'un quart de carte peut porter : les salles et les zones, retournées ou non. */
+const knownQuarters = () => [...game.data.ROOMS.flatMap((room) => flips(room.tiles)), ...game.data.ZONES.flatMap((zone) => flips(zonePlan(zone)))]
+
+/** Vrai si ces 16 × 12 cases (obstacles ouverts) sont un plan assemblé : quatre salles ou zones, des murs, des couloirs. */
 function isAssembledPlan(tiles, part = 0) {
-  const known = new Set(game.data.ROOMS.flatMap((room) => flips(room.tiles)))
+  const known = new Set(knownQuarters())
   return [0, 1, 2, 3].every((quarter) => known.has(roomAt(tiles, quarter, part).join('|')))
 }
 
@@ -119,10 +129,13 @@ test('une carte du parcours sur deux est assemblée ; jamais la première, la de
         if (can.includes(mapId)) {
           total += 1
           if (state.assembled) made += 1
-          assert.equal(Boolean(state.assembled), isAssembledPlan(state.tiles), `${label} : l’état dit vrai`)
+          // l'état dit vrai : quatre salles ou zones s'il est assemblé, sinon le plan dessiné de la carte
+          // (un plan dessiné peut ressembler à des salles : c'est lui qu'on reconnaît d'abord)
+          if (state.assembled) assert.ok(isAssembledPlan(openPlan(state)), `${label} : l’état dit vrai`)
+          else assert.ok(flips(data.MAPS[mapId].tiles).includes(openPlan(state).join('|')), `${label} : pas assemblé, son plan dessiné`)
         } else {
           assert.equal(state.assembled, undefined, `${label} : garde son plan dessiné`)
-          assert.ok(flips(data.MAPS[mapId].tiles).includes(state.tiles.join('|')), `${label} : son plan, retourné ou non`)
+          assert.ok(flips(data.MAPS[mapId].tiles).includes(openPlan(state).join('|')), `${label} : son plan, retourné ou non`)
         }
         // les zones secrètes ouvertes en chemin ne sont jamais assemblées
         for (const [otherId, other] of Object.entries(run.world.maps)) {
@@ -143,9 +156,10 @@ test('une carte du parcours sur deux est assemblée ; jamais la première, la de
 test('un étage assemblé : quatre salles, des couloirs, tout se rejoint, le boss tient la salle de la sortie', () => {
   const { engine, data } = game
   const rooms = new Map(data.ROOMS.map((room) => [room.id, room]))
+  const zones = new Map(data.ZONES.map((zone) => [zone.id, zone]))
   const used = new Set()
   const shapes = new Set()
-  const stats = { floors: 0, three: 0, four: 0, wide: 0, corridors: 0, closed: new Set(), turnable: 0, turned: 0 }
+  const stats = { floors: 0, three: 0, four: 0, wide: 0, corridors: 0, closed: new Set(), turnable: 0, turned: 0, zones: 0, quarters: 0 }
   for (let seed = 1; seed <= 60; seed += 1) {
     for (const [index, mapId] of eligible().entries()) {
       // (une graine par carte : la même donnerait le même assemblage sur toutes)
@@ -154,23 +168,38 @@ test('un étage assemblé : quatre salles, des couloirs, tout se rejoint, le bos
         const state = run.world.maps[mapId]
         if (!state.assembled) return
         const label = `${mapId}, graine ${seed * 37 + index}`
-        const { tiles } = state
+        // (obstacles ouverts : un éboulis ou un pont à bâtir tiennent sur du sol qu'on rejoindra)
+        const tiles = openPlan(state)
         stats.floors += 1
-        shapes.add(tiles.join('|'))
+        shapes.add(state.tiles.join('|'))
 
         // le format d'un écran, un mur tout autour
         assert.equal(tiles.length, H, label)
         assert.ok(tiles.every((row) => typeof row === 'string' && row.length === W && /^[#.~]+$/.test(row)), `${label} : ${W} cases par ligne`)
+        assert.ok(state.tiles.every((row) => typeof row === 'string' && row.length === W && new RegExp(`^[#.~${data.OBSTACLE_TILE}]+$`).test(row)), `${label} : mur, sol, eau ou sol tenu par un obstacle`)
         assert.ok(/^#+$/.test(tiles[0]) && /^#+$/.test(tiles[H - 1]) && tiles.every((row) => row[0] === '#' && row[W - 1] === '#'), `${label} : mur tout autour`)
         assert.equal(state.width, undefined, `${label} : une seule partie en solo`)
 
-        // quatre salles différentes de la bibliothèque, chacune retournée ou non
+        // quatre salles différentes de la bibliothèque, chacune retournée ou non — ou une zone à obstacles
         assert.equal(state.assembled.length, 4)
         assert.equal(new Set(state.assembled).size, 4, `${label} : quatre salles différentes`)
+        const arenaQuarter = quarterOf(state.exit)
         state.assembled.forEach((id, quarter) => {
+          used.add(id)
+          if (quarter !== arenaQuarter) stats.quarters += 1
+          if (zones.has(id)) {
+            const zone = zones.get(id)
+            stats.zones += 1
+            assert.notEqual(quarter, arenaQuarter, `${label} : jamais de zone dans la salle du boss`)
+            assert.ok(data.MAP_ORDER.indexOf(mapId) >= zone.from, `${label} : la zone « ${id} » n’arrive qu’à la carte ${zone.from + 1}`)
+            assert.ok(!zone.coop, `${label} : la zone « ${id} » demande d’être plusieurs`)
+            if (zone.danger) assert.notEqual(quarter, quarterOf(state.start), `${label} : pas de zone dangereuse là où l’on arrive`)
+            // une zone est orientée : ses portes regardent le cœur de la carte
+            assert.equal(roomAt(tiles, quarter).join('|'), flips(zonePlan(zone))[quarter], `${label} : le quart ${quarter} est bien la zone « ${id} », tournée vers le centre`)
+            return
+          }
           assert.ok(rooms.has(id), `${label} : salle connue (${id})`)
           assert.ok(flips(rooms.get(id).tiles).includes(roomAt(tiles, quarter).join('|')), `${label} : le quart ${quarter} est bien la salle « ${id} »`)
-          used.add(id)
           // une salle qui n'est pas symétrique se voit quand elle est retournée
           if (new Set(flips(rooms.get(id).tiles)).size > 1) {
             stats.turnable += 1
@@ -203,7 +232,7 @@ test('un étage assemblé : quatre salles, des couloirs, tout se rejoint, le bos
         // tout le sol se tient, et tout ce qui est posé s'atteint depuis le départ
         const all = reach(tiles, state.start)
         assert.equal(all.size, floorOf(tiles).length, `${label} : tout le sol se rejoint`)
-        const placed = [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.enemies, ...state.traps, ...state.cacheLevers]
+        const placed = [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.enemies, ...state.traps, ...state.cacheLevers, ...state.obstacles, ...state.obstacleLevers]
         for (const entity of placed.filter(Boolean)) {
           assert.ok(all.has(key(entity.x, entity.y)), `${label} : ${entity.id ?? entity.type ?? 'portail'} en ${key(entity.x, entity.y)} est sur du sol qu’on rejoint`)
         }
@@ -232,6 +261,12 @@ test('un étage assemblé : quatre salles, des couloirs, tout se rejoint, le bos
   assert.ok(stats.floors >= 250, `assez d’étages assemblés vus (${stats.floors})`)
   assert.ok(shapes.size >= stats.floors * 0.95, `ils ne se répètent pas (${shapes.size} formes pour ${stats.floors} étages)`)
   for (const room of data.ROOMS) assert.ok(used.has(room.id), `la salle « ${room.id} » sert`)
+  // hors de la salle du boss, six quarts sur dix sont des zones à obstacles ; seul, jamais celles qui demandent d'être plusieurs
+  assert.equal(engine.ASSEMBLY.zoneChance, 0.6)
+  const zoneShare = stats.zones / stats.quarters
+  assert.ok(zoneShare > 0.53 && zoneShare < 0.67, `six quarts sur dix sont des zones (${stats.zones}/${stats.quarters})`)
+  const lastEligible = Math.max(...eligible().map((mapId) => data.MAP_ORDER.indexOf(mapId)))
+  for (const zone of data.ZONES.filter((entry) => !entry.coop && entry.from <= lastEligible - 2)) assert.ok(used.has(zone.id), `la zone « ${zone.id} » sert`)
   // tantôt trois couloirs, tantôt quatre ; un bon tiers des couloirs sont larges ; n'importe lequel peut manquer
   const loops = stats.four / stats.floors
   assert.ok(loops > 0.4 && loops < 0.6, `une boucle une fois sur deux (${stats.four}/${stats.floors})`)
@@ -297,19 +332,19 @@ test('à plusieurs : un étage assemblé reçoit ses parties, assemblées elles 
         const state = run.world.maps[mapId]
         const label = `${mapId}, graine ${seed * 3 + 1}`
         assert.equal(state.width, W * 3, `${label} : trois parties à trois`)
-        // (la réserve d'un défi à plusieurs ferme une case : on la rouvre pour compter)
-        const tiles = withoutCoop(saved(state)).tiles
+        // (la réserve d'un défi à plusieurs ferme une case : on la rouvre pour compter ; et obstacles ouverts)
+        const tiles = openPlan(withoutCoop(saved(state)))
         // les passages percés dans les murs communs mis à part, chaque partie ajoutée est un tracé connu
         for (const part of [1, 2]) {
           const rows = tiles.map((row) => `#${row.slice(part * W + 1, part * W + W - 1)}#`)
           // (un passage se prolonge parfois d'une case ou deux dans la partie, jusqu'au premier sol : sur
-          // une ligne de passage, un mur du tracé peut être devenu du sol)
+          // une ligne de passage, un mur du tracé — ou l'eau d'un coin de salle — peut être devenu du sol)
           const pierced = tiles.map((row) => row[part * W] === '.' || row[part * W + W - 1] === '.')
-          const matches = (plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === rows[y][x] || (pierced[y] && tile === '#' && rows[y][x] === '.')))
+          const matches = (plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === rows[y][x] || (pierced[y] && tile !== '.' && rows[y][x] === '.')))
           const isRooms = isAssembledPlan(tiles, part) || [0, 1, 2, 3].every((quarter) => {
             const room = roomAt(tiles, quarter, part)
-            const known = game.data.ROOMS.flatMap((entry) => flips(entry.tiles))
-            return known.some((plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === room[y][x] || (pierced[ORIGINS[quarter].y + y] && tile === '#' && room[y][x] === '.'))))
+            const known = knownQuarters()
+            return known.some((plan) => plan.split('|').every((line, y) => [...line].every((tile, x) => tile === room[y][x] || (pierced[ORIGINS[quarter].y + y] && tile !== '.' && room[y][x] === '.'))))
           })
           const isDrawn = layouts.has(rows.join('|')) || [...layouts].some(matches)
           assert.ok(isRooms || isDrawn, `${label} : la partie ${part + 1} est un tracé dessiné ou un assemblage de salles`)

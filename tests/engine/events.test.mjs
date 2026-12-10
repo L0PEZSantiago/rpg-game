@@ -69,6 +69,8 @@ function withEvent(kind, players = 1) {
         if (state.event?.kind === kind) {
           // seul l'événement compte ici : pas de modificateur qui changerait la vue ou les monstres
           onlyTheEvent(state)
+          // (il faut un coin tranquille pour y marcher : sinon, la carte suivante)
+          if (!findQuietPair(run, mapId)) continue
           return { run, mapId, state, event: state.event, me: run.players.p1, seed }
         }
       }
@@ -81,6 +83,12 @@ function withEvent(kind, players = 1) {
 
 /** Deux cases de sol voisines, libres et sans piège, loin des monstres : pour marcher sans rien déclencher. */
 function quietPair(run, mapId) {
+  const pair = findQuietPair(run, mapId)
+  if (!pair) throw new Error('pas de coin tranquille sur cette carte')
+  return pair
+}
+
+function findQuietPair(run, mapId) {
   const { engine } = game
   const state = run.world.maps[mapId]
   const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.traps, ...(state.event?.clues ?? []), state.event?.treasure].filter(Boolean).map(key))
@@ -96,7 +104,7 @@ function quietPair(run, mapId) {
     const b = { x: x + 1, y }
     if (x >= 2 && x <= 12 && calm(a) && calm(b)) return [a, b]
   }
-  throw new Error('pas de coin tranquille sur cette carte')
+  return null
 }
 
 /** Fait faire `count` pas à `pid`, en allers-retours entre deux cases tranquilles. */
@@ -453,6 +461,8 @@ test('brume qui avance : une colonne tous les huit pas ; dedans on voit à un pa
     const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.traps, ...state.traps.map((trap) => trap.gate), ...state.traps.map((trap) => trap.from)].filter(Boolean).map(key))
     const calm = (x, y) => state.tiles[y]?.[x] === '.' && !busy.has(`${x},${y}`) && !engine.enemyAtPosition(run, x, y, mapId)
     const cells = [...walkSteps(game, run, mapId, state.start).keys()].map((cell) => cell.split(',').map(Number))
+    // (… et sans monstre ordinaire à la ronde : un combat engagé en passant fausserait la suite, seul le boss compte ici)
+    state.enemies = state.enemies.filter((enemy) => enemy.isBoss)
     const foggy = cells.find(([x, y]) => inMist(x) && inMist(x + 1) && calm(x, y) && calm(x + 1, y))
     assert.ok(foggy, 'une case dans la brume')
     me.position = { x: foggy[0], y: foggy[1] }
@@ -469,6 +479,7 @@ test('brume qui avance : une colonne tous les huit pas ; dedans on voit à un pa
     assert.equal(me.hp, 1)
     // le boss tombe : la brume se dissipe, ceux qui l'ont vaincu sont payés
     assert.equal(me.mapId, mapId, 'toujours sur l’étage')
+    assert.equal(engine.combatOf(run, 'p1'), null, 'aucun combat engagé en marchant dans la brume')
     for (const boss of state.enemies.filter((enemy) => enemy.isBoss && enemy.alive)) kill(run, boss)
     assert.equal(state.bossDefeated, true)
     assert.equal(event.status, 'done')

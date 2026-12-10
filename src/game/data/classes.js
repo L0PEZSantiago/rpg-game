@@ -168,7 +168,7 @@ const RAW_CLASS_DEFINITIONS = [
         manaCost: 17,
         cooldown: 2,
         effect: 'heal',
-        healRatio: 0.78,
+        healRatio: 0.66,
       },
       {
         id: 'druid_barkskin',
@@ -672,7 +672,7 @@ const RAW_CLASS_DEFINITIONS = [
         cooldown: 0,
         effect: 'heal_and_damage',
         power: 1.5,
-        healRatio: 0.5,
+        healRatio: 0.425,
       },
       {
         id: 'bard_discord',
@@ -781,7 +781,7 @@ const RAW_CLASS_DEFINITIONS = [
         manaCost: 20,
         cooldown: 0,
         effect: 'heal',
-        healRatio: 1.5,
+        healRatio: 1.275,
         allyTarget: 'weakest',
       },
       {
@@ -817,7 +817,7 @@ const RAW_CLASS_DEFINITIONS = [
         manaCost: 26,
         cooldown: 3,
         effect: 'heal',
-        healRatio: 1.05,
+        healRatio: 0.89,
         allyTarget: 'all',
       },
     ],

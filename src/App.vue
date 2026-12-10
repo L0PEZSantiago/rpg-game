@@ -8,12 +8,13 @@ import {
   MAIN_LORE,
   MAPS,
   MATERIAL_LABELS,
+  MATERIAL_PRICES,
   QUESTS,
   RARITIES,
   RECIPES,
   RESOURCE_TABLE,
 } from './game/data'
-import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES } from './game/data'
+import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, OBSTACLE_TILE, OBSTACLES, WORK_TABLE } from './game/data'
 import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
@@ -39,11 +40,16 @@ import StatusAuras from './ui/components/StatusAuras.vue'
 import BossCinematic from './ui/components/BossCinematic.vue'
 import ReflexTrial from './ui/components/ReflexTrial.vue'
 import SummonBadge from './ui/components/SummonBadge.vue'
+import FieldSkillCard from './ui/components/FieldSkillCard.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
 import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
+import CampScene from './ui/screens/CampScene.vue'
 import QuestJournal from './ui/screens/QuestJournal.vue'
 import ForgeBench from './ui/components/ForgeBench.vue'
+import ToolBench from './ui/components/ToolBench.vue'
+import BuildingWorks from './ui/components/BuildingWorks.vue'
+import CampChest from './ui/components/CampChest.vue'
 import RecipePicker from './ui/components/RecipePicker.vue'
 import ItemPicker from './ui/components/ItemPicker.vue'
 import ItemSheet from './ui/components/ItemSheet.vue'
@@ -99,6 +105,14 @@ import {
   QTE_RULES,
   qteDuration,
   fieldSkillState,
+  harvestPlan,
+  harvestSecondsAt,
+  toolUpgradeOf,
+  buildingLevelOf,
+  buildingPlanOf,
+  campBatchOf,
+  recipeLockOf,
+  campStorageOf,
 } from './game/engine'
 import {
   MAX_CAMPAIGNS,
@@ -118,9 +132,10 @@ import {
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
-import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
-import { MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
 import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
+import { ARTISANS, BELT_MATERIALS, BUILDINGS, TOOLS, TOOL_IDS, TOOL_MAX_TIER, toolLabel } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
 import { deviceId, localTransport, normalizeRoomCode, webrtcTransport } from './net/transports'
@@ -669,6 +684,9 @@ watch(
   },
 )
 
+/** L'outil que lève chaque joueur qui vient de frapper une ressource : pid → { src, start, dx, dy }. */
+const toolSwings = reactive({})
+
 /** Les alliés présents sur la carte du héros, là où elle est découverte. */
 const caveAllies = computed(() => {
   if (!run.value || !hero.value) return []
@@ -687,6 +705,7 @@ const caveAllies = computed(() => {
       fighting: Boolean(combatOf(run.value, pid)),
       dead: Boolean(player.dead),
       burning: Boolean(player.burning),
+      swing: toolSwings[pid] ?? null,
       ...fieldLookOf(player),
       ...mapSpritesOf(pid),
       filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(pid),
@@ -733,8 +752,8 @@ const lootBagId = ref(null)
 const tradeWithId = ref(null)
 const tradeGold = ref(0)
 const questPanelOpen = ref(false)
-const craftFilter = ref('all')
 const infoMessage = ref('')
+const infoGains = ref(/** @type {Array<{ key: string, quantity: number, label: string, style: object }>} */ ([]))
 const damageFlashActive = ref(false)
 let damageFlashTimer = null
 function triggerDamageFlash() {
@@ -788,8 +807,9 @@ const locationToastNotice = ref(false)
 let locationToastTimer = null
 const inventoryTab = ref('weapon')
 const inventorySelectedId = ref(null)
+// le campement : le bâtiment où l'on est entré ('' : la clairière), et la section qu'on y regarde
+const campSpot = ref('')
 const hubTab = ref('character')
-const forgeMode = ref('upgrade')
 const forgeSelectedItemId = ref(null)
 const forgeResult = ref(null)
 const forgeUseStabilityShard = ref(false)
@@ -876,14 +896,22 @@ const interactionFocusKey = ref(/** @type {string | null} */ (null))
 
 function interactionRank(choice) {
   if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
-  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, ally: 5 }[choice.kind] ?? 3
+  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, barrel: 3, ally: 5 }[choice.kind] ?? 3
+}
+
+/** 0 quand la cible est sur la case devant le héros (celle vers laquelle il vient de marcher). */
+function facedRank(choice) {
+  const { x, y } = hero.value.position
+  const ahead = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[mapPlayerVisual.facing] ?? [0, 0]
+  return choice.x === x + ahead[0] && choice.y === y + ahead[1] ? 0 : 1
 }
 
 const interactionChoices = computed(() => {
   if (!run.value || heroCombat.value || run.value.gameOver) return []
+  // à rang égal, ce qui est devant lui d'abord : on marche vers l'éboulis, on dégage l'éboulis, pas le filon d'à côté
   return nearbyInteractions(run.value, heroId.value)
-    .map((choice, index) => ({ ...choice, rank: interactionRank(choice), index }))
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map((choice, index) => ({ ...choice, rank: interactionRank(choice), faced: facedRank(choice), index }))
+    .sort((a, b) => a.rank - b.rank || a.faced - b.faced || a.index - b.index)
 })
 
 const focusedInteraction = computed(
@@ -989,6 +1017,10 @@ function npcStatus(npc) {
   if (npc.role === 'prisoner' || npc.role === 'ritual' || npc.role === 'defense_altar') {
     return activeMapState.value?.event?.status === 'active' ? 'todo' : 'done'
   }
+  // un artisan qui attend qu'on l'aide : il part pour le campement dès que c'est fait
+  if (npc.role === 'artisan') {
+    return 'todo'
+  }
   if (npc.role === 'gambler') {
     // tant qu'il a de quoi suivre une mise (ou qu'une partie est en cours avec lui)
     return gamblerCanPlay(npc) || hero.value.twentyOne?.npcId === npc.id ? 'todo' : 'done'
@@ -1026,7 +1058,6 @@ const NPC_DONE_LINES = {
 /** Mot d'accueil d'un PNJ déjà rencontré : on ne lui fait pas répéter sa présentation. */
 const NPC_RETURN_LINES = {
   merchant: 'Te revoilà. Regarde donc mes étals.',
-  craft: 'De retour ? L’établi est à toi.',
   healer: 'Encore toi ? Montre-moi ces blessures.',
   respec: 'Tu veux revoir tes choix ? Je t’écoute.',
   quest: 'Alors, où en es-tu ?',
@@ -1056,8 +1087,33 @@ function describeInteraction(choice) {
     return { type: 'chest', name: 'Coffre', label: 'Ouvrir le coffre' }
   }
   if (choice.kind === 'resource') {
-    const name = RESOURCE_TABLE[choice.entity.type]?.name ?? 'Ressource'
-    return { type: 'resource', name, label: `Récolter : ${name}` }
+    const name = WORK_TABLE[choice.entity.type]?.name ?? 'Ressource'
+    const plan = harvestPlan(run.value, heroId.value, choice.entity)
+    const tool = TOOLS[plan?.tool]
+    // sans l'outil qu'il faut, le bouton le dit (et montre l'outil qui manque)
+    if (plan?.reason) return { type: 'resource', name, label: plan.reason, done: true, icon: tool?.icon(Math.max(1, plan.tier)) }
+    // une torche allumée : les ronces et les toiles brûlent d'un coup
+    if (plan?.burn) return { type: 'resource', name, label: `Brûler : ${name}` }
+    const verb = !tool || plan.bare ? 'Cueillir' : (WORK_TABLE[choice.entity.type]?.verb ?? tool.verb)
+    const icon = !tool || plan.bare ? undefined : tool.icon(plan.tier)
+    // à l'ouvrage : le bouton compte le temps qu'il reste (un pas, et on lâche)
+    if (plan.working) {
+      const left = Math.max(1, Math.ceil(plan.left))
+      return { type: 'resource', name, label: `${verb}… ${left} s`, busy: true, progress: plan.progress, left, icon }
+    }
+    return { type: 'resource', name, label: `${verb} : ${name}`, icon }
+  }
+  if (choice.kind === 'barrel') {
+    return { type: 'barrel', name: 'Tonneau de poudre', label: choice.entity.far ? 'Faire sauter le tonneau' : 'Allumer la mèche du tonneau' }
+  }
+  if (choice.kind === 'obstacle') {
+    const gear = choice.entity
+    const name = OBSTACLES[gear.kind]?.name ?? 'Obstacle'
+    if (gear.kind === 'bridge') {
+      const wood = Math.max(0, (gear.cost?.wood ?? 0) - (gear.paid?.wood ?? 0))
+      return { type: 'obstacle', name, label: `Bâtir le pont : ${wood} bois`, icon: PLANK_ICON }
+    }
+    return { type: 'obstacle', name, label: 'Ouvrir la porte runique', icon: '/assets/Icons/ui/key.png' }
   }
   if (choice.kind === 'bag') {
     return { type: 'bag', name: 'Butin', label: `Fouiller le butin : ${choice.entity.name}` }
@@ -1182,6 +1238,18 @@ async function triggerInteraction(choice) {
     openChestAction()
   } else if (choice.kind === 'resource') {
     harvestAction()
+  } else if (choice.kind === 'barrel') {
+    igniteBarrelAction(choice.entity)
+  } else if (choice.kind === 'obstacle') {
+    // un pont à bâtir, une porte runique (le brasero passe par le bouton de la torche)
+    const result = await act('useObstacle', choice.entity.id)
+    if (!result?.ok) {
+      if (result?.reason) setInfo(result.reason)
+      playSfx('deny')
+    } else if (result.obstacle === 'bridge' && !result.built) {
+      setInfo(`Planches posées : il manque encore ${Object.values(result.left ?? {}).reduce((sum, value) => sum + value, 0)} bois.`)
+    }
+    persistRun()
   } else if (choice.kind === 'ally') {
     tradeGold.value = 0
     tradeWithId.value = choice.entity.id
@@ -1251,7 +1319,7 @@ async function triggerInteraction(choice) {
           leverOpenedWalls.add(key)
           window.setTimeout(() => leverOpenedWalls.delete(key), 1800)
         }
-        setInfo(result.buried ? `Un coffre enfoui remonte ${result.where} : suis la colonne de lumière !` : result.cache ? `Une cache s’ouvre ${result.where} : suis la colonne de lumière !` : 'Un passage secret s\'ouvre dans un grondement de pierre !')
+        setInfo(result.opened === 'drawbridge' ? 'Le pont-levis s’abaisse !' : result.opened ? 'La grille se lève dans un grincement !' : result.buried ? `Un coffre enfoui remonte ${result.where} : suis la colonne de lumière !` : result.cache ? `Une cache s’ouvre ${result.where} : suis la colonne de lumière !` : 'Un passage secret s\'ouvre dans un grondement de pierre !')
         if (result.cache) playSfx('grind')
       }
     } else {
@@ -1429,7 +1497,7 @@ const shouldEmphasizeEndTurn = computed(() => {
 })
 const npcDialogueSceneEnabled = computed(() => {
   const role = currentNpc.value?.role ?? ''
-  return role !== 'merchant' && role !== 'craft' && role !== 'wandering_merchant' && role !== 'runic_forge'
+  return role !== 'merchant' && role !== 'wandering_merchant' && role !== 'runic_forge'
 })
 const wanderingMerchantStock = computed(() => {
   if (!run.value || !wanderingMerchantModal.value) return []
@@ -1805,7 +1873,7 @@ function recipeRequirementEntries(recipe) {
 }
 
 function canCraftRecipe(recipe) {
-  return Boolean(run.value) && canCraft(run.value, heroId.value, recipe.id)
+  return Boolean(run.value) && canCraft(run.value, heroId.value, recipe.id) && !recipeLockOf(run.value, heroId.value, recipe.id)
 }
 
 const campfireCount = computed(() => {
@@ -1837,10 +1905,35 @@ const quickTorchItem = computed(() => {
   return hero.value.inventory.find(i => i.kind === 'consumable' && (i.effect === 'torch' || i.effect === 'vision_boost')) ?? null
 })
 
-function handleQuickUseTorch() {
+/** Un brasero à portée : le bouton de la torche y prend du feu (gratuit), avant d'en brûler une du sac. */
+const torchBrazier = computed(() => (run.value && !heroCombat.value ? brazierInReach(run.value, heroId.value) : null))
+
+async function handleQuickUseTorch() {
+  const brazier = torchBrazier.value
+  if (brazier) {
+    const result = await act('useObstacle', brazier.id)
+    if (result?.ok) setInfo(`Ta torche brûle : ${result.torch} pas de lumière.`)
+    else {
+      if (result?.reason) setInfo(result.reason)
+      playSfx('deny')
+    }
+    persistRun()
+    return
+  }
   if (!quickTorchItem.value) return
   handleHubUseConsumable(quickTorchItem.value.id)
 }
+
+/** Les bombes à la ceinture du héros. */
+const heroBombs = computed(() => hero.value?.materials?.bomb ?? 0)
+
+/** La ceinture : chaque outil à son rang (0 : il ne l'a pas). */
+const beltView = computed(() =>
+  TOOL_IDS.map((id) => {
+    const tier = hero.value?.tools?.[id] ?? 0
+    return { id, tier, icon: TOOLS[id].icon(tier), label: tier ? toolLabel(id, tier) : `${TOOLS[id].name} : aucune` }
+  }),
+)
 
 // Mini-jeu de forge (équipements uniquement) : 3 frappes réussies d'affilée dans
 // une zone qui rétrécit = qualité « Forgé par les dieux ».
@@ -1934,7 +2027,8 @@ function isEquipmentRecipe(recipeId) {
 
 async function handleHubCraft(recipeId) {
   if (!run.value) return
-  if (isEquipmentRecipe(recipeId) && canCraft(run.value, heroId.value, recipeId)) {
+  // (le jeu de la forge ne se lance que si la pièce peut vraiment se forger : matériaux et bâtiment)
+  if (isEquipmentRecipe(recipeId) && canCraft(run.value, heroId.value, recipeId) && !recipeLockOf(run.value, heroId.value, recipeId)) {
     startForgeGame(recipeId)
     return
   }
@@ -1972,7 +2066,7 @@ watch(
   },
 )
 watch(
-  () => hubTab.value,
+  () => (campSpot.value ? hubTab.value : ''),
   (tab, previous) => {
     if (previous === 'inventory' && tab !== 'inventory') clearNewInventoryBadges()
   },
@@ -2169,6 +2263,13 @@ const MATERIAL_ICONS = {
   spirit_chisel:      { path: '/assets/Icons/spirit_chisel.svg' },
   revive_charm:       { path: '/assets/Icons/revive_charm.svg' },
   resurrection_stone: { path: '/assets/Icons/resurrection_stone.svg' },
+  saltpeter:          { path: '/assets/Icons/materials/saltpeter.svg' },
+  mushroom:           { path: '/assets/Icons/materials/mushroom.svg' },
+  gem:                { path: '/assets/Icons/materials/gem.svg' },
+  mist_crystal:       { path: '/assets/Icons/materials/mist_crystal.svg' },
+  ancient_bone:       { path: '/assets/Icons/materials/ancient_bone.svg' },
+  queen_silk:         { path: '/assets/Icons/materials/queen_silk.svg' },
+  bomb:               { path: '/assets/Icons/tools/bomb.svg' },
 }
 
 function materialIconStyle(key) {
@@ -2195,7 +2296,27 @@ const MAP_RESOURCE_SPRITES = {
   tree: { src: '/assets/Environment/Props/Static/tree.png', frames: 1, staticFit: true },
   ore: { src: '/assets/Environment/Props/Static/Rocks.png', frames: 1, crop: [96, 14, 32, 50] },
   herb: { src: '/assets/Environment/Props/Static/Vegetation.png', frames: 1, crop: [0, 0, 32, 32] },
+  // une croûte de cristaux au pied de la paroi (planche de huit images : elle scintille)
+  saltpeter: { src: '/assets/sprites/explore/saltpeter.svg', frames: 8 },
+  // les ressources de région (mêmes planches : sept images au repos, la huitième s'anime)
+  mushroom: { src: '/assets/sprites/explore/mushroom.svg', frames: 8 },
+  gem_vein: { src: '/assets/sprites/explore/gem_vein.svg', frames: 8 },
+  mist_crystal: { src: '/assets/sprites/explore/mist_crystal.svg', frames: 8 },
+  bone_pile: { src: '/assets/sprites/explore/bone_pile.svg', frames: 8 },
+  silk_cocoon: { src: '/assets/sprites/explore/silk_cocoon.svg', frames: 8 },
+  // les obstacles qu'on dégage à l'outil (mêmes planches), et le tertre d'un coffre enfoui
+  rubble: { src: '/assets/sprites/obstacles/rubble.svg', frames: 8 },
+  brambles: { src: '/assets/sprites/obstacles/brambles.svg', frames: 8 },
+  web: { src: '/assets/sprites/obstacles/web.svg', frames: 8 },
+  grate: { src: '/assets/sprites/obstacles/grate.svg', frames: 8 },
+  ford: { src: '/assets/sprites/obstacles/ford.svg', frames: 8 },
+  mound: { src: '/assets/sprites/obstacles/mound.svg', frames: 1 },
 }
+const MAP_PURSE_SPRITE = '/assets/sprites/obstacles/purse.svg'
+const PLANK_ICON = '/assets/sprites/obstacles/plank.svg'
+const MAP_BARREL_SPRITE = '/assets/sprites/explore/barrel.svg'
+const MAP_BOMB_SPRITE = '/assets/sprites/explore/bomb.svg'
+const BOMB_ICON = '/assets/Icons/tools/bomb.svg'
 
 const BACKGROUND_MUSIC = {
   world: '/assets/musics/Goblins_Den_(Regular).wav',
@@ -4476,6 +4597,7 @@ const cavePlayer = computed(() => ({
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
   burning: Boolean(hero.value?.burning),
+  swing: toolSwings[heroId.value] ?? null,
   ...fieldLookOf(hero.value),
   ...mapSpritesOf(heroId.value),
 }))
@@ -4485,11 +4607,108 @@ const fieldSkillView = computed(() => (run.value && hero.value ? fieldSkillState
 const heroSummonView = computed(() => summonViewOf(hero.value, heroCombat.value?.actor === 'summon' && heroCombat.value.summonOf === heroId.value))
 /** Le camp qui a la main, pour le décor du combat : le tour d'un compagnon est encore celui des héros. */
 const combatSide = computed(() => (activeCombatView.value?.actor === 'enemy' ? 'enemy' : 'player'))
-const FIELD_SFX = { portal: 'fx-charge', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', sleep: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
+const FIELD_SFX = { telekinesis: 'whoosh', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', sleep: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
+
+/** La fiche du sort de terrain (ce qu'il fait, quand il se recharge) : ouverte par le « ? » du bouton ou un appui long. */
+const fieldSheetOpen = ref(false)
+/** Ce que dit le bouton au survol : son nom, sa touche, et ce qu'il fait en une phrase — ou pourquoi il attend. */
+const fieldSkillTip = computed(() => {
+  const view = fieldSkillView.value
+  if (!view) return ''
+  return `${view.skill.name} (R) — ${view.ready ? view.skill.summary : view.reason}`
+})
+/** Vrai un instant quand le sort redevient prêt : le bouton s'anime pour qu'on le remarque. */
+const fieldSkillBack = ref(false)
+let fieldBackTimer = null
+watch(
+  () => (fieldSkillView.value ? `${hero.value?.id}|${fieldSkillView.value.spent}` : null),
+  (now, before) => {
+    if (!now || !before || now.split('|')[0] !== before.split('|')[0]) return
+    if (before.endsWith('|true') && now.endsWith('|false')) {
+      window.clearTimeout(fieldBackTimer)
+      fieldSkillBack.value = true
+      fieldBackTimer = window.setTimeout(() => { fieldSkillBack.value = false }, 1600)
+    }
+  },
+)
+// (un combat commence, la partie se ferme : la fiche ne reste pas ouverte)
+watch(() => Boolean(heroCombat.value) || !fieldSkillView.value, (gone) => { if (gone) fieldSheetOpen.value = false })
+/** Appui long sur le bouton : la fiche s'ouvre, le sort ne part pas. */
+const FIELD_HOLD_MS = 520
+let fieldHoldTimer = null
+let fieldHeld = false
+function fieldPressStart() {
+  fieldHeld = false
+  window.clearTimeout(fieldHoldTimer)
+  fieldHoldTimer = window.setTimeout(() => {
+    fieldHeld = true
+    fieldSheetOpen.value = true
+    playSfx('tick')
+  }, FIELD_HOLD_MS)
+}
+function fieldPressEnd() {
+  window.clearTimeout(fieldHoldTimer)
+}
+function onFieldSkillClick() {
+  if (fieldHeld) {
+    fieldHeld = false
+    return
+  }
+  handleFieldSkill()
+}
 
 async function handleFieldSkill() {
   if (!run.value || !fieldSkillView.value || heroCombat.value || hero.value?.phase === 'hub') return
-  const result = await act('useFieldSkill')
+  const view = fieldSkillView.value
+  // la télékinésie, avec plusieurs choses à portée : on choisit d'abord (elles luisent sur la carte)
+  if (view.ready && view.skill.kind === 'telekinesis' && (view.targets?.length ?? 0) > 1) {
+    telekinesisPick.value = true
+    playSfx('tick')
+    return
+  }
+  await castFieldSkill(view.targets?.[0]?.id ?? '')
+}
+
+/** La télékinésie : la fenêtre du choix de ce qu'on saisit, et les cibles qu'elle propose. */
+const telekinesisPick = ref(false)
+const telekinesisChoices = computed(() => {
+  if (!telekinesisPick.value || !hero.value) return []
+  const { x: px, y: py } = hero.value.position
+  // (où elle se trouve, chaque sens compté : deux coffres à quatre cases ne se confondent pas)
+  const where = (target) => {
+    const dx = target.x - px
+    const dy = target.y - py
+    const part = (n, plus, minus) => (n ? `${Math.abs(n)} ${n > 0 ? plus : minus}` : '')
+    const across = part(dx, 'à droite', 'à gauche')
+    const down = part(dy, 'en bas', 'en haut')
+    if (!across && !down) return 'Sous tes pieds'
+    const steps = Math.abs(dx) + Math.abs(dy)
+    return `À ${steps} case${steps > 1 ? 's' : ''} : ${[across, down].filter(Boolean).join(', ')}`
+  }
+  const state = activeMapState.value
+  // (une ressource : l'icône de ce qu'elle donne)
+  const iconStyle = (target) => {
+    if (target.kind !== 'resource') return null
+    const resource = (state?.resources ?? []).find((entry) => `resource:${entry.id}` === target.id)
+    const material = WORK_TABLE[resource?.type]?.drops?.[0]?.material
+    return material ? materialIconStyle(material) : null
+  }
+  return (fieldSkillView.value?.targets ?? []).map((target) => ({ ...target, where: where(target), icon: TELEKINESIS_ICONS[target.kind], iconStyle: iconStyle(target) }))
+})
+const TELEKINESIS_ICONS = {
+  lever: '/assets/Icons/levier-non-actionne.png',
+  chest: MAP_CHEST_SPRITE,
+  resource: '/assets/Icons/backpack.png',
+  barrel: MAP_BARREL_SPRITE,
+  bomb: BOMB_ICON,
+  enemy: '/assets/Icons/sword.png',
+}
+// (un combat, une autre carte, le sort qui n'est plus prêt : la fenêtre se referme)
+watch(() => [Boolean(heroCombat.value), hero.value?.mapId, fieldSkillView.value?.ready], () => { telekinesisPick.value = false })
+
+async function castFieldSkill(targetId) {
+  telekinesisPick.value = false
+  const result = await act('useFieldSkill', targetId)
   if (!result?.ok) {
     // (pas prêt : on dit pourquoi)
     setInfo(result?.reason ?? '')
@@ -4497,6 +4716,15 @@ async function handleFieldSkill() {
     return
   }
   playSfx(FIELD_SFX[result.kind] ?? 'fx-charge')
+  if (result.kind === 'telekinesis' && result.lever) {
+    // un levier tiré de loin : ce qu'il ouvre s'anime comme si on l'avait tiré soi-même
+    for (const pos of result.lever.openedPositions ?? []) {
+      const key = `${pos.x},${pos.y}`
+      leverOpenedWalls.add(key)
+      window.setTimeout(() => leverOpenedWalls.delete(key), 1800)
+    }
+    setInfo(result.lever.opened === 'drawbridge' ? 'Télékinésie : le pont-levis s’abaisse !' : result.lever.opened ? 'Télékinésie : la grille se lève !' : 'Télékinésie : le levier bascule.')
+  }
   persistRun()
 }
 
@@ -4545,17 +4773,30 @@ const floorCoopView = computed(() => (run.value && hero.value ? floorCoopOf(run.
 /*
  * Les règles de l'étage (modificateurs, événement, défi à plusieurs) ne couvrent pas la carte : le
  * bandeau d'arrivée les annonce, puis elles tiennent sous une pastille posée sur le cadre, qu'un appui
- * déplie un moment. Sur téléphone debout la liste tombe sous la carte : elle s'y déplie aussi d'elle-même
- * un instant quand l'événement ou le défi avance.
+ * déplie un moment. Sur téléphone la pastille est au-dessus de la carte et la liste prend la place du
+ * bandeau (vie, mana, or) : elle s'y déplie aussi d'elle-même un instant quand l'événement ou le défi avance.
  */
 const RULES_SHOWN_MS = { progress: 3500, asked: 10000 }
 const rulesOpen = ref(false)
+const rulesEl = ref(null)
 let rulesTimer = null
 const floorRulesCount = computed(() => floorModifiersView.value.length + (floorEventView.value ? 1 : 0) + (floorCoopView.value ? 1 : 0))
 const floorRulesHard = computed(() => floorModifiersView.value.some((modifier) => modifier.hard))
 
-function showRules(ms) {
+async function showRules(ms) {
   window.clearTimeout(rulesTimer)
+  // (la pastille vient peut-être d'apparaître : on la mesure une fois posée)
+  await nextTick()
+  // (téléphone : la liste se pose exactement sur le bandeau — où il se trouve par rapport à la pastille)
+  const hud = document.querySelector('.gs > .rpg-hud')?.getBoundingClientRect()
+  const box = rulesEl.value?.getBoundingClientRect()
+  if (hud?.width && box) {
+    const style = rulesEl.value.style
+    style.setProperty('--gs-rules-x', `${hud.left - box.left}px`)
+    style.setProperty('--gs-rules-y', `${hud.top - box.top}px`)
+    style.setProperty('--gs-hud-w', `${hud.width}px`)
+    style.setProperty('--gs-hud-h', `${hud.height}px`)
+  }
   rulesOpen.value = true
   rulesTimer = window.setTimeout(() => { rulesOpen.value = false }, ms)
 }
@@ -4578,11 +4819,13 @@ watch(
   },
 )
 watch(
-  () => `${floorEventView.value?.status}|${floorEventView.value?.progress}|${floorCoopView.value?.status}|${floorCoopView.value?.progress}`,
+  () => `${hero.value?.mapId}|${floorEventView.value?.status}|${floorEventView.value?.progress}|${floorCoopView.value?.status}|${floorCoopView.value?.progress}`,
   (now, before) => {
-    // (seulement là où la liste ne couvre rien : téléphone debout)
-    const below = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px) and (orientation: portrait)').matches
-    if (before !== undefined && below && floorRulesCount.value && !heroCombat.value) showRules(RULES_SHOWN_MS.progress)
+    // (seulement là où la liste ne couvre pas la carte : sur téléphone, elle se pose sur le bandeau ;
+    // et seulement quand l'événement avance — pas en arrivant sur la carte, le bandeau d'arrivée l'a dit)
+    const below = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches
+    const sameMap = before !== undefined && now.split('|')[0] === before.split('|')[0]
+    if (sameMap && below && floorRulesCount.value && !heroCombat.value) showRules(RULES_SHOWN_MS.progress)
   },
 )
 
@@ -4675,7 +4918,7 @@ function mistStepsLeft() {
 
 /** Le héros vient de mourir sur la carte (`cause` : 'mist', 'trap' ou 'burn') : ce qui lui arrive, dit tout de suite. */
 function announceMapDeath(cause, dead) {
-  const what = { mist: 'La brume t’a tué', trap: 'Le piège t’a tué', burn: 'Tes brûlures t’ont tué' }[cause] ?? 'Tu es tombé'
+  const what = { mist: 'La brume t’a tué', trap: 'Le piège t’a tué', burn: 'Tes brûlures t’ont tué', blast: 'L’explosion t’a tué' }[cause] ?? 'Tu es tombé'
   const start = activeMapState.value?.start
   const at = hero.value?.position
   if (run.value?.gameOver) setInfo(`${what}.`)
@@ -4704,7 +4947,7 @@ const mapEnemyTokens = computed(() => {
       templateId: e.templateId,
       asset: enemyAssetFor(e.templateId, e.phase ?? 0),
       // ce qu'on lit au-dessus de sa tête : un élite, un dormeur, le geôlier qui porte la clé
-      mark: e.elite ? 'elite' : e.stealth ? 'stealth' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : null,
+      mark: e.elite ? 'elite' : e.stealth ? 'stealth' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : e.runeCarrier ? 'rune' : null,
       ...mapEnemyVisuals[e.id],
     }))
 })
@@ -4807,6 +5050,10 @@ function handleWorldEvents(events) {
           announceMapDeath('trap', Boolean(hero.value?.dead))
         }
       }
+    } else if (event.type === 'harvested' || event.type === 'harvestCrit') {
+      // une récolte arrivée à son terme (tout le butin), ou un coup d'outil heureux (un éclat en prime)
+      if (event.pid === heroId.value) showGains(event.type === 'harvested' ? event.gained : [event.crit])
+      if (event.type === 'harvested') worthSaving = true
     } else if (event.type === 'boulderLanded' || event.type === 'boulderCrashed') {
       if (here && !heroCombat.value) {
         playSfx(event.type === 'boulderLanded' ? 'slam' : 'crash')
@@ -4817,7 +5064,8 @@ function handleWorldEvents(events) {
         setInfo('Le mur de pierre se relève : le passage est libre.')
       }
       worthSaving = true
-    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'summonTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver') {
+    } else if (event.type === 'combatStarted' || event.type === 'enemyTurn' || event.type === 'summonTurn' || event.type === 'groupDeparted' || event.type === 'teamPhaseOver' || event.type === 'blast') {
+      // (une explosion : chaque écran la voit et l'entend d'après l'état de la carte — voir mapNoiseKey)
       worthSaving = true
     }
   }
@@ -4927,9 +5175,22 @@ function buildMapCellSprite(cell) {
   if (cell.enemy) {
     return null
   }
+  if (cell.bomb) {
+    // une mèche qui brûle : la bombe (quatre images, l'étincelle crépite), ou le tonneau qu'on vient d'allumer
+    return cell.bomb.barrel
+      ? { src: MAP_BARREL_SPRITE, frames: 1, className: 'entity-bomb is-barrel' }
+      : { src: MAP_BOMB_SPRITE, frames: 4, className: 'entity-bomb' }
+  }
+  if (cell.barrel) {
+    return { src: MAP_BARREL_SPRITE, frames: 1, className: 'entity-barrel' }
+  }
   if (cell.npc?.role === 'runic_forge') {
     // la forge runique : une planche de huit images (runes qui pulsent, foyer, étincelles)
     return { src: '/assets/Icons/runic_forge_sheet.svg', frames: 8, className: 'entity-npc entity-runic-forge' }
+  }
+  if (ARTISANS[cell.npc?.artisan]) {
+    // un artisan : sa propre planche (en cage, il secoue ses barreaux)
+    return { src: ARTISANS[cell.npc.artisan].sprite, frames: 4, className: 'entity-npc entity-artisan' }
   }
   if (cell.npc) {
     const isStaticPortrait = (cell.npc.portrait ?? '').endsWith('.svg')
@@ -4965,7 +5226,8 @@ function buildMapCellSprite(cell) {
       src: resSpr.src,
       frames: resSpr.frames,
       crop: resSpr.crop,
-      className: 'entity-resource',
+      // (un tertre se devine à peine, tant qu'une chasse au trésor ne l'a pas révélé)
+      className: cell.resource.type === 'mound' ? `entity-resource entity-mound${cell.resource.revealed ? ' is-revealed' : ''}` : 'entity-resource',
     }
   }
   if (cell.trap && cell.trap.type === 'spike') {
@@ -4985,6 +5247,8 @@ function buildMapCellSprite(cell) {
     }
   }
   if (cell.chest) {
+    // une bourse posée là : quelques pièces, pas un coffre
+    if (cell.chest.purse) return { src: MAP_PURSE_SPRITE, frames: 8, className: 'entity-chest entity-purse' }
     return {
       src: MAP_CHEST_SPRITE,
       frames: 1,
@@ -5039,6 +5303,128 @@ function hazardsOf(mapState) {
 }
 
 const caveHazards = computed(() => hazardsOf(activeMapState.value))
+/** Les dernières explosions de la carte : la carte anime celles qu'elle n'a pas encore vues. */
+const caveBlasts = computed(() => activeMapState.value?.blasts ?? [])
+/** Ce qui vient d'arriver aux obstacles (un pont qui s'abaisse, un rocher poussé…) : la carte l'anime. */
+const caveFx = computed(() => activeMapState.value?.fx ?? [])
+
+/*
+ * Outils et bombes : les bruitages et l'outil levé suivent l'état de la carte, pas le bouton pressé.
+ * Tout le monde entend et voit donc la même chose — celui qui frappe, son allié à côté, l'invité.
+ */
+const HEARING_RANGE = 10
+/** Le bruit de ce qui arrive à un obstacle (voir `mapState.fx` dans le moteur) : un ou deux sons à la suite. */
+const OBSTACLE_SOUNDS = {
+  clear: (fx) => (fx.how === 'fire' ? ['burn'] : fx.type === 'mound' ? ['dig', 'sparkle'] : ['brambles', 'web'].includes(fx.type) ? ['cut'] : fx.type === 'grate' ? ['grind', 'slam'] : ['rubble']),
+  open: (fx) => (fx.type === 'bridge' ? ['plank', 'plank'] : fx.type === 'drawbridge' ? ['grind', 'slam'] : fx.type === 'slab' ? ['slam', 'grind'] : fx.type === 'rune_door' ? ['sparkle', 'grind'] : ['flame']),
+  plank: ['plank'],
+  fire: ['flame'],
+  key: ['sparkle'],
+  push: ['roll'],
+  snap: ['snap'],
+  lift: ['whoosh'],
+}
+/** Ce qu'on connaissait de la carte au dernier passage : de quoi reconnaître ce qui vient de changer. */
+let mapNoiseSeen = null
+
+const mapNoiseKey = computed(() => {
+  const state = activeMapState.value
+  if (!run.value || !state || !hero.value || hero.value.phase === 'hub') return ''
+  const resources = (state.resources ?? []).map((entry) => `${entry.x},${entry.y},${entry.hits ?? 0},${entry.charges}`).join(';')
+  const bombs = (state.bombs ?? []).map((entry) => `${entry.id},${entry.fuse}`).join(';')
+  const blasts = (state.blasts ?? []).map((entry) => entry.id).join(';')
+  const asleep = (state.enemies ?? []).filter((entry) => entry.alive && entry.asleep).map((entry) => entry.id).join(';')
+  return `${hero.value.mapId}#${resources}#${bombs}#${blasts}#${asleep}#${state.fxSeq ?? 0}`
+})
+
+function withinEarshot(at) {
+  const here = hero.value?.position
+  return Boolean(here && at) && Math.abs(at.x - here.x) + Math.abs(at.y - here.y) <= HEARING_RANGE
+}
+
+watch(mapNoiseKey, (key) => {
+  const state = activeMapState.value
+  if (!key || !state) {
+    mapNoiseSeen = null
+    return
+  }
+  const before = mapNoiseSeen
+  const mapId = hero.value.mapId
+  mapNoiseSeen = {
+    mapId,
+    resources: new Map((state.resources ?? []).map((entry) => [`${entry.x},${entry.y}`, { hits: entry.hits ?? 0, charges: entry.charges }])),
+    bombs: new Map((state.bombs ?? []).map((entry) => [entry.id, entry.fuse])),
+    blasts: new Set((state.blasts ?? []).map((entry) => entry.id)),
+    asleep: new Set((state.enemies ?? []).filter((entry) => entry.alive && entry.asleep).map((entry) => entry.id)),
+    fx: state.fxSeq ?? 0,
+  }
+  // (une carte où l'on vient d'arriver : rien n'y « vient de se passer »)
+  if (!before || before.mapId !== mapId) return
+  const quiet = Boolean(heroCombat.value)
+
+  // un coup d'outil : son bruit, l'outil que lève celui qui l'a porté ; le dernier libère le butin
+  for (const resource of state.resources ?? []) {
+    const known = before.resources.get(`${resource.x},${resource.y}`)
+    if (!known || (resource.hits ?? 0) <= known.hits) continue
+    const table = WORK_TABLE[resource.type]
+    const striker = run.value.players[resource.by]
+    const tier = striker?.tools?.[table?.tool] ?? 0
+    if (striker && tier > 0) {
+      toolSwings[resource.by] = {
+        src: TOOLS[table.tool].icon(tier),
+        start: performance.now(),
+        dx: Math.sign(resource.x - striker.position.x),
+        dy: Math.sign(resource.y - striker.position.y),
+      }
+    }
+    if (quiet || !(resource.by === heroId.value || withinEarshot(resource))) continue
+    playSfx(tier > 0 ? (table?.sound ?? 'pick') : 'cut')
+    // (un obstacle qui cède a son propre bruit, plus bas)
+    if (known.charges > 0 && resource.charges <= 0 && !table?.obstacle && !table?.buried) window.setTimeout(() => playSfx('harvest'), 140)
+  }
+
+  // un obstacle cède, un pont s'abaisse, un rocher roule : chacun son bruit
+  for (const fx of state.fx ?? []) {
+    if (fx.id <= before.fx || quiet || !withinEarshot(fx)) continue
+    const sounds = OBSTACLE_SOUNDS[fx.kind]
+    const list = typeof sounds === 'function' ? sounds(fx) : sounds
+    ;(list ?? []).forEach((name, index) => window.setTimeout(() => playSfx(name), index * 320))
+  }
+
+  // une mèche : elle s'allume, puis chaque seconde la raccourcit
+  for (const bomb of state.bombs ?? []) {
+    if (quiet || !withinEarshot(bomb)) continue
+    const fuse = before.bombs.get(bomb.id)
+    if (fuse === undefined) playSfx('fuse')
+    else if (bomb.fuse < fuse) playSfx('fuse_tick')
+  }
+
+  // une explosion : tout le monde l'entend sur la carte ; celui qu'elle souffle le sent passer
+  for (const blast of state.blasts ?? []) {
+    if (before.blasts.has(blast.id)) continue
+    if (!quiet) {
+      playSfx('boom')
+      if (blast.broken?.length) window.setTimeout(() => playSfx('rubble'), 200)
+    }
+    const mine = (blast.hurt ?? []).find((entry) => entry.pid === heroId.value)
+    if (!mine) continue
+    triggerDamageFlash()
+    playUiSound(UI_SOUND_BANK.hurt, 0.35)
+    if (mine.fell) {
+      // elle l'a tué là où il se tenait : seul, il a repris plus loin
+      syncMapPlayerToRun()
+      announceMapDeath('blast', Boolean(mine.dead))
+    } else {
+      setInfo(`Explosion ! −${mine.hpLost} PV`)
+    }
+  }
+
+  // le bruit a réveillé un dormeur
+  if (!quiet) {
+    const woken = (state.enemies ?? []).some((enemy) => enemy.alive && !enemy.asleep && before.asleep.has(enemy.id) && withinEarshot(enemy))
+    if (woken) window.setTimeout(() => playSfx('startle'), 120)
+  }
+})
 
 /**
  * Les cases de la carte `map` telles que les voit le personnage `viewerId` : sa position, ce qu'il a
@@ -5046,6 +5432,52 @@ const caveHazards = computed(() => hazardsOf(activeMapState.value))
  * PNJ encore à voir, coffre qui s'ouvre) ; faux pour la carte qu'un joueur à terre regarde par les
  * yeux d'un allié.
  */
+/** Les images des obstacles à mécanisme : `frames` côte à côte, l'état choisit laquelle. */
+const GEAR_SPRITES = {
+  bridge: { src: '/assets/sprites/obstacles/bridge', frames: 4, ways: true },
+  drawbridge: { src: '/assets/sprites/obstacles/drawbridge', frames: 4, ways: true },
+  rope: { src: '/assets/sprites/obstacles/rope', frames: 3, ways: true },
+  dark: { src: '/assets/sprites/obstacles/dark.svg', frames: 4 },
+  brazier: { src: '/assets/sprites/obstacles/brazier.svg', frames: 4 },
+  rune_door: { src: '/assets/sprites/obstacles/rune_door.svg', frames: 4 },
+  slab: { src: '/assets/sprites/obstacles/slab.svg', frames: 3 },
+  plate: { src: '/assets/sprites/obstacles/plate.svg', frames: 2 },
+  rock: { src: '/assets/sprites/obstacles/rock.svg', frames: 1 },
+  ford: { src: '/assets/sprites/obstacles/ford_done.svg', frames: 1 },
+}
+
+/**
+ * Ce que la carte doit dessiner des obstacles à mécanisme d'une case : pour chacun son image, l'état
+ * où il est, et le sens d'un pont ('h' : on le traverse de gauche à droite, 'v' : de haut en bas).
+ */
+function gearViews(mapState, gears, ford, x, y) {
+  const walk = (cx, cy) => ['.', OBSTACLE_TILE, GATE_TILE].includes(mapState.tiles?.[cy]?.[cx])
+  const way = walk(x - 1, y) || walk(x + 1, y) ? 'h' : 'v'
+  const views = []
+  if (ford?.cleared) views.push({ kind: 'ford', id: ford.id, open: true, ...GEAR_SPRITES.ford })
+  // (la dalle se dessine sous le rocher qui la cale)
+  for (const gear of [...gears].sort((a, b) => (a.kind === 'plate' ? -1 : 0) - (b.kind === 'plate' ? -1 : 0))) {
+    const art = GEAR_SPRITES[gear.kind]
+    if (!art) continue
+    const paid = gear.kind === 'bridge' ? Object.values(gear.paid ?? {}).reduce((sum, value) => sum + value, 0) / Math.max(1, Object.values(gear.cost ?? {}).reduce((sum, value) => sum + value, 0)) : 0
+    views.push({
+      kind: gear.kind,
+      id: gear.id,
+      open: Boolean(gear.open),
+      broken: Boolean(gear.broken),
+      src: art.ways ? `${art.src}_${way}.svg` : art.src,
+      frames: art.frames,
+      // un pont en chantier : les planches déjà posées
+      stage: gear.open ? 2 : paid >= 0.6 ? 2 : paid > 0 ? 1 : 0,
+      // une porte runique dont la clé est gagnée : ses runes s'éveillent
+      warm: gear.kind === 'rune_door' && Boolean(mapState.runeKey),
+      // une dalle qu'un rocher cale
+      down: gear.kind === 'plate' && (mapState.obstacles ?? []).some((entry) => entry.kind === 'rock' && entry.set && entry.x === x && entry.y === y),
+    })
+  }
+  return views
+}
+
 function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   const viewer = run.value.players[viewerId]
   const px = viewer.position.x
@@ -5058,9 +5490,14 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
       const rawTile = mapState.tiles?.[y]?.[x] ?? map.tiles[y]?.[x] ?? '#'
-      // un mur de herse abattu : pour le décor c'est toujours du sol, le mur est dessiné par-dessus
-      const tile = rawTile === GATE_TILE ? '.' : rawTile
+      // un mur de herse abattu, un obstacle debout : pour le décor c'est toujours du sol, on les dessine par-dessus
+      const ground = rawTile === GATE_TILE || rawTile === OBSTACLE_TILE ? '.' : rawTile
       const discovered = isTileDiscovered(run.value, viewerId, map.id, x, y)
+      // les obstacles à mécanisme de la case (pont, pont-levis, galerie obscure, brasero, porte, rocher, dalle…)
+      const gears = (mapState.obstacles ?? []).filter((entry) => entry.x === x && entry.y === y)
+      const ford = (mapState.resources ?? []).find((entry) => entry.type === 'ford' && entry.x === x && entry.y === y) ?? null
+      // sous un pont ou un gué, l'eau reste de l'eau : le pont est dessiné par-dessus
+      const tile = ford || gears.some((entry) => OBSTACLES[entry.kind]?.closed === '~') ? '~' : ground
       const enemyHere = discovered ? enemyAtPosition(run.value, x, y, map.id) : null
       const enemy = enemyHere && inSight.has(enemyHere.id) ? enemyHere : null
       const npc = discovered ? mapState.npcs.find((entry) => entry.x === x && entry.y === y) : null
@@ -5069,6 +5506,10 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         : null
       const chest = discovered ? mapState.chests.find((entry) => !entry.opened && entry.x === x && entry.y === y) : null
       const lootBag = discovered && (mapState.lootBags ?? []).some((bag) => bag.x === x && bag.y === y)
+      // un mur fissuré (encore debout, ou tombé : il reste des gravats), un tonneau de poudre, une mèche qui brûle
+      const crack = discovered ? (mapState.cracks ?? []).find((entry) => entry.x === x && entry.y === y) : null
+      const barrel = discovered && (mapState.barrels ?? []).some((entry) => entry.x === x && entry.y === y)
+      const bomb = discovered ? (mapState.bombs ?? []).find((entry) => entry.x === x && entry.y === y) : null
       // un indice de la chasse au trésor, pas encore ramassé
       const clue = discovered && mapState.event?.kind === 'treasure' ? (mapState.event.clues.find((entry) => !entry.found && entry.x === x && entry.y === y) ?? null) : null
       const trap = discovered ? mapState.traps?.find((entry) => !entry.triggered && entry.x === x && entry.y === y) : null
@@ -5104,7 +5545,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
 
       const inAgro =
         discovered &&
-        tile === '.' &&
+        ground === '.' &&
         mapState.enemies.some((e) => {
           if (!e.alive || !inSight.has(e.id)) return false
           const adx = Math.abs(x - e.x)
@@ -5113,7 +5554,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         })
 
       const lever = discovered
-        ? [...(map?.levers ?? []), ...(mapState.cacheLevers ?? []), ...(mapState.coop?.levers ?? [])].find((l) => l.x === x && l.y === y) ?? null
+        ? [...(map?.levers ?? []), ...(mapState.cacheLevers ?? []), ...(mapState.coop?.levers ?? []), ...(mapState.obstacleLevers ?? [])].find((l) => l.x === x && l.y === y) ?? null
         : null
       const leverActivated = lever ? (mapState.levers?.[lever.id] ?? false) : false
       const justOpened = interactive && leverOpenedWalls.has(`${x},${y}`)
@@ -5128,7 +5569,19 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         npc,
         npcMark: npc && interactive ? npcStatus(npc) : null,
         targeted: interactive && targetedCellKey.value === toKey(x, y),
+        // la télékinésie attend qu'on choisisse : ce qu'elle peut saisir luit en violet
+        lift: interactive && telekinesisPick.value && (fieldSkillView.value?.targets ?? []).some((target) => target.x === x && target.y === y),
         resource,
+        // la récolte de la ressource : les coups d'outil qu'elle a reçus (à animer), son avancée de 0 à 1, si
+        // quelqu'un y travaille ; la couleur de ses éclats
+        work: resource
+          ? { hits: resource.hits ?? 0, progress: Math.min(1, Number(resource.progress) || 0), busy: Boolean(resource.workers?.length), crits: resource.crits ?? 0, chips: WORK_TABLE[resource.type]?.chips ?? [200, 190, 170] }
+          : null,
+        crack: crack ? (crack.broken ? 'broken' : 'standing') : null,
+        // les obstacles à mécanisme, la dalle d'abord (elle est au sol) ; un gué comblé
+        gears: discovered ? gearViews(mapState, gears, ford, x, y) : [],
+        barrel,
+        bomb: bomb ? { fuse: bomb.fuse, barrel: Boolean(bomb.barrel) } : null,
         chest,
         clue,
         trap,
@@ -5308,11 +5761,27 @@ function combatLogClasses(entry) {
 
 function setInfo(message) {
   infoMessage.value = message
+  infoGains.value = []
   if (infoTimer.value) {
     window.clearTimeout(infoTimer.value)
   }
   infoTimer.value = window.setTimeout(() => {
     infoMessage.value = ''
+  }, 2600)
+}
+
+/** Annonce des matériaux gagnés sur la ligne d'information : une pastille par matériau, sans arrêter le jeu. */
+function showGains(gains) {
+  const total = new Map()
+  for (const gain of gains) total.set(gain.material, (total.get(gain.material) ?? 0) + gain.quantity)
+  if (!total.size) return
+  infoMessage.value = ''
+  infoGains.value = [...total].map(([material, quantity]) => ({ key: material, quantity, label: MATERIAL_LABELS[material] ?? material, style: materialIconStyle(material) }))
+  if (infoTimer.value) {
+    window.clearTimeout(infoTimer.value)
+  }
+  infoTimer.value = window.setTimeout(() => {
+    infoGains.value = []
   }, 2600)
 }
 
@@ -5393,6 +5862,7 @@ watch(
 )
 
 function closeMetaModals() {
+  fieldSheetOpen.value = false
   inventoryModalOpen.value = false
   skillsModalOpen.value = false
   passivesModalOpen.value = false
@@ -5817,7 +6287,7 @@ watch(
       showTutorialTip('resource', {
         icon: '🌿',
         title: 'Ressource à portée',
-        text: 'Appuie sur E ou F pour récolter. Les matériaux servent à fabriquer des objets chez les marchands.',
+        text: 'Appuie sur E ou F, plusieurs fois : le dernier coup libère le butin. Les matériaux servent à fabriquer des objets.',
       })
     } else if (!tutorialShownTips.npc && nearbyNpc(r, heroId.value)) {
       showTutorialTip('npc', {
@@ -5941,7 +6411,7 @@ async function chooseExitNextLevel() {
   // Portail de sortie normal → niveau suivant
   const result = await act('startNextLevel')
   if (result.ending) { persistRun(); return }
-  hubTab.value = 'character'
+  closeCampSpot()
   forgeSelectedItemId.value = null
   forgeResult.value = null
   syncMapPlayerToRun()
@@ -5963,7 +6433,7 @@ async function handleGoToNextLevel() {
     persistRun()
     return
   }
-  hubTab.value = 'character'
+  closeCampSpot()
   forgeSelectedItemId.value = null
   forgeResult.value = null
   syncMapPlayerToRun()
@@ -6423,9 +6893,11 @@ async function stepHero(dx, dy) {
     y: hero.value.position.y,
   }
   const result = await act('attemptMove', dx, dy, { deferPortalTransition: true })
-  if (!result.ok && result.reason) {
-    setInfo(result.reason)
-  } else if (result.ok) {
+  if (!result.ok) {
+    // il bute : il se tourne au moins vers ce qui l'arrête (le bouton d'action prend d'abord ce qu'il regarde)
+    if (Math.abs(dx) + Math.abs(dy) === 1) mapPlayerVisual.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up'
+    if (result.reason) setInfo(result.reason)
+  } else {
     const to = {
       x: hero.value.position.x,
       y: hero.value.position.y,
@@ -6664,7 +7136,7 @@ async function openNpcPanel() {
     persistRun()
     return
   }
-  npcGreeting.value = firstMeeting || run.value.metadata?.isTutorial ? npc.dialogue : (NPC_RETURN_LINES[npc.role] ?? npc.dialogue)
+  npcGreeting.value = firstMeeting || run.value.metadata?.isTutorial ? npc.dialogue : (ARTISANS[npc.artisan]?.again ?? NPC_RETURN_LINES[npc.role] ?? npc.dialogue)
   npcOpen.value = true
   if (firstMeeting) {
     await act('appendLog', `${npc.name}: ${npc.dialogue}`)
@@ -6672,21 +7144,42 @@ async function openNpcPanel() {
   persistRun()
 }
 
-const harvestResultModal = ref(/** @type {{ resourceName: string, gained: Array<{ material: string, quantity: number }> } | null */(null))
-
+/**
+ * Se met à récolter la ressource à portée : cela prend un temps, pendant lequel le héros reste à
+ * l'ouvrage (un pas, et il lâche). Le butin arrive avec l'horloge du monde (événement `harvested`).
+ * Appuyer de nouveau ne change rien.
+ */
 async function harvestAction() {
-  if (!run.value) {
+  if (!run.value || heroCombat.value) {
     return
   }
-  const result = await act('harvestNearbyAllCharges', currentResource.value)
-  if (!result.ok) {
-    setInfo(result.reason)
-  } else {
-    harvestResultModal.value = {
-      resourceName: result.resourceName,
-      gained: result.gained,
-    }
+  const result = await act('startHarvest', currentResource.value)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  } else if (result.crit) {
+    // un éclat sur le premier coup d'outil : il s'annonce sans arrêter le jeu
+    showGains([result.crit])
   }
+}
+
+/** Pose une bombe sous ses pieds : la mèche brûle trois secondes, qu'il bouge ou non. */
+async function placeBombAction() {
+  if (!run.value || heroCombat.value || !heroBombs.value) {
+    return
+  }
+  const result = await act('placeBomb')
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  persistRun()
+}
+
+/** Met le feu à un tonneau de poudre (à portée de main : une mèche ; de loin, pour l'archer et le mage : il saute). */
+async function igniteBarrelAction(barrel) {
+  if (!run.value || !barrel) {
+    return
+  }
+  const result = await act('igniteBarrel', barrel.id)
+  if (!result?.ok && result?.reason) setInfo(result.reason)
   persistRun()
 }
 
@@ -6966,6 +7459,11 @@ async function npcAction(action, payload = null) {
     }
   }
 
+  if (typeof action === 'string' && action.startsWith('sell_material:')) {
+    await sellMaterialAction(action.slice('sell_material:'.length), 1)
+    return
+  }
+
   if (action === 'buy') {
     const result = await act('buyConsumable', payload)
     if (!result.ok) {
@@ -6978,7 +7476,7 @@ async function npcAction(action, payload = null) {
     }
   }
 
-  if (action === 'craft' && isEquipmentRecipe(payload) && canCraft(run.value, heroId.value, payload)) {
+  if (action === 'craft' && isEquipmentRecipe(payload) && canCraft(run.value, heroId.value, payload) && !recipeLockOf(run.value, heroId.value, payload)) {
     startForgeGame(payload)
     return
   }
@@ -6998,8 +7496,8 @@ async function npcAction(action, payload = null) {
     }
   }
 
-  if (action === 'free_prisoner' || action === 'interrupt_ritual' || action === 'defend_altar') {
-    const call = { free_prisoner: 'freePrisoner', interrupt_ritual: 'interruptRitual', defend_altar: 'defendAltar' }[action]
+  if (action === 'free_prisoner' || action === 'interrupt_ritual' || action === 'defend_altar' || action === 'help_artisan') {
+    const call = { free_prisoner: 'freePrisoner', interrupt_ritual: 'interruptRitual', defend_altar: 'defendAltar', help_artisan: 'helpArtisan' }[action]
     const result = await act(call, currentNpc.value.id)
     if (!result?.ok) {
       setInfo(result?.reason ?? 'Impossible.')
@@ -7010,10 +7508,11 @@ async function npcAction(action, payload = null) {
       if (action === 'interrupt_ritual') {
         setInfo(`Rituel interrompu : +${result.gold} or.`)
         playSfx('crash')
-      } else if (action === 'free_prisoner') {
+      } else if (action === 'free_prisoner' && !result.artisan) {
         setInfo(`Prisonnier libéré : +${result.gold} or. Son étal t’est ouvert.`)
         playSfx('sparkle')
       }
+      // (un artisan qui rejoint le campement : l'annonce vient du campement lui-même, pour tout le groupe)
     }
     persistRun()
     return
@@ -7436,14 +7935,6 @@ function exportSqliteBase64() {
   }, 2400)
 }
 
-const CRAFT_FILTER_OPTIONS = [
-  { value: 'all', label: 'Tout' },
-  { value: 'consumable', label: 'Consommables', icon: '/assets/Icons/potion.png' },
-  { value: 'weapon', label: 'Armes', icon: '/assets/Icons/sword.png' },
-  { value: 'armor', label: 'Armures', icon: '/assets/Icons/armor.png' },
-  { value: 'trinket', label: 'Accessoires', icon: '/assets/Icons/anneau.png' },
-]
-
 const EQUIP_SLOTS = [
   { id: 'weapon', label: 'Arme', icon: '/assets/Icons/sword.png' },
   { id: 'armor', label: 'Armure', icon: '/assets/Icons/armor.png' },
@@ -7549,12 +8040,28 @@ const npcServicesView = computed(() => {
   if (npc.role === 'healer') {
     return [{ id: 'heal', label: 'Soin complet', icon: '/assets/Icons/heart.png', price: HEAL_PRICE }]
   }
+  if (npc.role === 'merchant') {
+    // il rachète ce qui a un prix : les gemmes, une à la fois (comme au campement : on garde celles qu'on veut forger)
+    return sellableMaterialsView.value.map((entry) => ({
+      id: `sell_material:${entry.material}`,
+      label: `Vendre : ${entry.label}`,
+      icon: MATERIAL_ICONS[entry.material]?.path ?? '/assets/Icons/gold_coin.png',
+      note: `+${entry.price} or · ×${entry.quantity}`,
+    }))
+  }
   if (npc.role === 'shrine') {
     if (player.lunarBlessingReceived) return []
     return [{ id: 'shrine', label: 'Se recueillir', icon: '/assets/Icons/lunar_altar.svg' }]
   }
   // les objets des événements d'étage : une cage, un cercle rituel, un autel
   const floorEvent = activeMapState.value?.event
+  if (npc.role === 'artisan') {
+    // ce qu'il demande, et où on en est
+    const [material, needed] = Object.entries(ARTISANS[npc.artisan]?.wants ?? {})[0] ?? []
+    if (!material) return []
+    const owned = player.materials[material] ?? 0
+    return [{ id: 'help_artisan', label: `Donner : ${MATERIAL_LABELS[material] ?? material}`, icon: MATERIAL_ICONS[material]?.path ?? GLYPHS.check, disabled: owned < needed, note: `${Math.min(owned, needed)}/${needed}` }]
+  }
   if (npc.role === 'prisoner') {
     const key = Boolean(floorEvent?.key)
     return [{ id: 'free_prisoner', label: 'Ouvrir la cage', icon: '/assets/Icons/ui/key.png', disabled: !key, tip: key ? '' : 'Un des monstres de l’étage est le geôlier : il porte une clé au-dessus de la tête' }]
@@ -7579,6 +8086,25 @@ const npcServicesView = computed(() => {
   }
   return []
 })
+
+/** Les matériaux que le héros peut vendre (ceux qui ont un prix, s'il en a). */
+const sellableMaterialsView = computed(() =>
+  Object.entries(MATERIAL_PRICES)
+    .map(([material, price]) => ({ material, price, quantity: hero.value?.materials?.[material] ?? 0, label: MATERIAL_LABELS[material] ?? material }))
+    .filter((entry) => entry.quantity > 0),
+)
+
+/** Vend `quantity` unités d'un matériau (au campement, ou chez le marchand à qui l'on parle). */
+async function sellMaterialAction(material, quantity) {
+  const result = await act('sellMaterial', material, quantity)
+  if (!result.ok) {
+    setInfo(result.reason)
+    return
+  }
+  playUiSound(UI_SOUND_BANK.sellOrBuy, 0.3)
+  setInfo(`${MATERIAL_LABELS[result.material] ?? result.material} ×${result.quantity} : +${result.gold} or.`)
+  persistRun()
+}
 
 const npcShopView = computed(() => {
   if (currentNpc.value?.role !== 'merchant' || !run.value) return null
@@ -7631,20 +8157,15 @@ function recipeView(recipe) {
   }
 }
 
+/**
+ * Ce qui se forge sur une carte : seulement à une forge runique (les éclats), les mêmes recettes pour
+ * toutes les classes. Il n'y a plus de forgeron sur les cartes — tout le reste se fait au campement.
+ */
 const npcRecipesView = computed(() => {
-  const role = currentNpc.value?.role
-  if (!run.value || (role !== 'craft' && role !== 'runic_forge')) return null
-  // la forge runique a ses recettes à elle (les éclats), les mêmes pour toutes les classes
-  if (role === 'runic_forge') {
-    // ses recettes propres d'abord (l'éclat de boss), puis celles qu'elle partage avec les artisans
-    return RECIPES.filter((recipe) => recipe.category === 'runic' || recipe.runic)
-      .sort((a, b) => Number(b.category === 'runic') - Number(a.category === 'runic'))
-      .map(recipeView)
-  }
-  const filter = craftFilter.value
-  // les armes sont celles de la classe du héros : une recette par type qu'il manie, à chaque palier
-  return recipesFor(hero.value?.classId)
-    .filter((recipe) => !recipe.category && (filter === 'all' || recipe.result.kind === filter || recipe.result.slot === filter))
+  if (!run.value || currentNpc.value?.role !== 'runic_forge') return null
+  // ses recettes propres d'abord (l'éclat de boss), puis celle qu'elle partage avec la forge du campement
+  return RECIPES.filter((recipe) => recipe.category === 'runic' || recipe.runic)
+    .sort((a, b) => Number(b.category === 'runic') - Number(a.category === 'runic'))
     .map(recipeView)
 })
 
@@ -7766,12 +8287,232 @@ const journalActiveView = computed(() =>
 const journalDoneView = computed(() => completedQuestsList.value.map((quest) => ({ id: quest.id, name: quest.name })))
 
 /* ───────── Campement : vues « prêtes à afficher » pour HubScreen, ForgeBench, RecipePicker ───────── */
-const HUB_TABS = [
-  { id: 'character', label: 'Camp', icon: '/assets/Icons/firecamp.png' },
-  { id: 'inventory', label: 'Sac', icon: '/assets/Icons/backpack.png' },
-  { id: 'forge', label: 'Forge', icon: GLYPHS.hammer },
-  { id: 'craft', label: 'Provisions', icon: '/assets/Icons/life_potion.png' },
-]
+const CAMP_WORKS = { id: 'works', label: 'Travaux', icon: GLYPHS.up }
+/** Ce qu'on trouve dans chaque bâtiment, une section par onglet. */
+const CAMP_SECTIONS = {
+  tent: [
+    { id: 'character', label: 'Héros', icon: '/assets/Icons/firecamp.png' },
+    { id: 'inventory', label: 'Sac', icon: '/assets/Icons/backpack.png' },
+    { id: 'craft', label: 'Provisions', icon: '/assets/Icons/torche-runique.png' },
+  ],
+  forge: [
+    { id: 'craft', label: 'Forger', icon: '/assets/Icons/weapons/sword.png' },
+    { id: 'upgrade', label: 'Enclume', icon: GLYPHS.hammer },
+    { id: 'socket', label: 'Pierres', icon: '/assets/Icons/spirit_stone.svg' },
+    { id: 'tools', label: 'Établi', icon: TOOLS.pickaxe.icon(2) },
+    CAMP_WORKS,
+  ],
+  apothecary: [{ id: 'craft', label: 'Fioles', icon: '/assets/Icons/life_potion.png' }, CAMP_WORKS],
+  workshop: [{ id: 'bombs', label: 'Poudre', icon: BOMB_ICON }, CAMP_WORKS],
+  storage: [{ id: 'chest', label: 'Coffre', icon: '/assets/sprites/camp/icon_chest.svg' }, CAMP_WORKS],
+}
+/** L'image de chaque bâtiment : debout (une planche animée), et en ruine ou en terrain vide. */
+const CAMP_SPRITES = {
+  tent: { built: '/assets/sprites/camp/tent.svg', frames: 4 },
+  forge: { built: '/assets/sprites/camp/forge.svg', frames: 4, ruin: '/assets/sprites/camp/forge_ruin.svg' },
+  apothecary: { built: '/assets/sprites/camp/apothecary.svg', frames: 4, ruin: '/assets/sprites/camp/apothecary_ruin.svg' },
+  workshop: { built: '/assets/sprites/camp/workshop.svg', frames: 4, ruin: '/assets/sprites/camp/workshop_ruin.svg' },
+  storage: { built: '/assets/sprites/camp/storage.svg', frames: 4, ruin: '/assets/sprites/camp/storage_ruin.svg' },
+}
+// (du fond de la clairière vers le devant : ce qui est devant se dessine par-dessus)
+const CAMP_SPOT_ORDER = ['forge', 'workshop', 'apothecary', 'tent', 'storage']
+
+function campSpriteOf(id, built) {
+  const art = CAMP_SPRITES[id]
+  return built ? { sprite: art.built, frames: art.frames } : { sprite: art.ruin, frames: 1 }
+}
+
+/** La clairière : chaque emplacement, bâti ou non, et ce qu'on peut y faire. */
+const campSpotsView = computed(() => {
+  if (!run.value || !hero.value) return []
+  return CAMP_SPOT_ORDER.map((id) => {
+    const def = BUILDINGS[id]
+    const plan = buildingPlanOf(run.value, heroId.value, id)
+    const built = plan.level >= 1
+    return {
+      id,
+      name: def.name,
+      level: plan.level,
+      maxLevel: def.maxLevel,
+      built,
+      // (un bâtiment à artisan reste fermé tant que l'artisan n'est pas là ; le coffre, lui, se bâtit)
+      open: built || Boolean(def.build),
+      ...campSpriteOf(id, built),
+      line: def.locked ?? '',
+      // la flèche : j'ai sur moi de quoi finir le chantier (un apport partiel se fait à l'intérieur)
+      ready: plan.next != null && Object.entries(plan.missing).every(([material, needed]) => (plan.mine[material] ?? 0) >= needed),
+    }
+  })
+})
+
+/** Le bâtiment où l'on est entré, pour le bandeau du campement. */
+const campSpotView = computed(() => {
+  const def = BUILDINGS[campSpot.value]
+  if (!def || !run.value) return null
+  return { id: def.id, name: def.name, level: buildingLevelOf(run.value, def.id), maxLevel: def.maxLevel }
+})
+
+/** Ses sections : un bâtiment pas encore bâti n'a que son chantier ; la tente n'en a pas. */
+const campSectionsView = computed(() => {
+  const spot = campSpotView.value
+  if (!spot) return []
+  const sections = CAMP_SECTIONS[spot.id] ?? []
+  return spot.level < 1 ? sections.filter((section) => section.id === 'works') : sections
+})
+
+function openCampSpot(id) {
+  const spot = campSpotsView.value.find((entry) => entry.id === id)
+  if (!spot?.open) return
+  campSpot.value = id
+  hubTab.value = (spot.built ? CAMP_SECTIONS[id]?.[0]?.id : null) ?? 'works'
+  forgeResult.value = null
+}
+
+function closeCampSpot() {
+  campSpot.value = ''
+  hubTab.value = 'character'
+}
+
+// (un bâtiment qui vient d'être bâti montre aussitôt ce qu'il sait faire de plus ; s'il disparaît de la campagne, on ressort)
+watch(
+  () => campSectionsView.value.map((section) => section.id).join(' '),
+  (sections) => {
+    if (campSpot.value && !sections) closeCampSpot()
+    else if (campSpot.value && !sections.split(' ').includes(hubTab.value)) hubTab.value = sections.split(' ')[0]
+  },
+)
+
+// on arrive toujours au campement par la clairière, d'où qu'on vienne (portail, fin d'étage, autre campagne)
+watch(
+  () => `${currentCampaignId.value}|${isInHub.value}`,
+  () => closeCampSpot(),
+)
+
+/** Ceux qui se chauffent au feu : le héros, et les alliés qui sont au campement. */
+const campPartyView = computed(() => {
+  if (!run.value || !hero.value) return []
+  return [
+    { pid: heroId.value, name: hero.value.name, sprite: playerIdleSprite.value },
+    ...partyView.value.filter((ally) => ally.state === 'camp').map((ally) => ({ pid: ally.pid, name: ally.name, sprite: classIdleSprite(ally.classId) })),
+  ]
+})
+
+/** Le chantier du bâtiment ouvert : ses niveaux, ce que demande le suivant, ce que le groupe a apporté. */
+const worksView = computed(() => {
+  const def = BUILDINGS[campSpot.value]
+  if (!def || !run.value || !hero.value) return null
+  const plan = buildingPlanOf(run.value, heroId.value, def.id)
+  const built = plan.level >= 1
+  return {
+    id: def.id,
+    name: def.name,
+    built,
+    level: plan.level,
+    maxLevel: def.maxLevel,
+    ...campSpriteOf(def.id, built),
+    levels: Array.from({ length: def.maxLevel }, (_, index) => {
+      const level = index + 1
+      return { level, grants: def.levels[level].grants, state: level <= plan.level ? 'done' : level === plan.next ? 'next' : 'later' }
+    }),
+    next: plan.next == null
+      ? null
+      : {
+          level: plan.next,
+          verb: 'Apporter',
+          canGive: plan.canGive,
+          costs: Object.entries(plan.cost).map(([material, needed]) => ({
+            key: material,
+            style: materialIconStyle(material),
+            label: MATERIAL_LABELS[material] ?? material,
+            paid: plan.paid[material] ?? 0,
+            needed,
+            mine: plan.mine[material] ?? 0,
+            done: (plan.paid[material] ?? 0) >= needed,
+          })),
+        },
+  }
+})
+
+/** Le bâtiment qui vient de monter d'un niveau : son chantier s'illumine un instant. */
+const worksFlash = ref('')
+let worksFlashTimer = null
+
+function flashWorks(id) {
+  worksFlash.value = ''
+  clearTimeout(worksFlashTimer)
+  requestAnimationFrame(() => {
+    worksFlash.value = id
+    worksFlashTimer = setTimeout(() => { worksFlash.value = '' }, 1200)
+  })
+}
+
+async function handleContribute(buildingId) {
+  if (!run.value) return
+  const result = await act('contributeToBuilding', buildingId)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  } else {
+    playUiSound(UI_SOUND_BANK.craft, 0.3)
+  }
+  persistRun()
+}
+
+/** Le coffre du campement et le sac de celui qui regarde. */
+const chestView = computed(() => {
+  if (!run.value || !hero.value) return null
+  const storage = campStorageOf(run.value)
+  return {
+    slots: storage.slots,
+    used: storage.used,
+    items: storage.items.map((item) => ({ ...inventorySlotView(item), isNew: false, upgrade: false })),
+    bag: hero.value.inventory.map((item) => ({ ...inventorySlotView(item), isNew: false })),
+  }
+})
+
+const chestMoved = ref('')
+let chestMovedTimer = null
+
+async function moveChestItem(action, itemId) {
+  if (!run.value) return
+  const result = await act(action, itemId)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  } else {
+    playSfx('equip')
+    chestMoved.value = result.item?.id ?? itemId
+    clearTimeout(chestMovedTimer)
+    chestMovedTimer = setTimeout(() => { chestMoved.value = '' }, 500)
+  }
+  persistRun()
+}
+
+/*
+ * Ce que le campement vient de gagner se voit et s'entend chez tout le monde, où qu'il soit : on suit
+ * les niveaux des bâtiments de la campagne. Un artisan qui arrive, un chantier qui s'achève.
+ */
+const campLevelsKey = computed(() => (run.value ? CAMP_SPOT_ORDER.map((id) => `${id}:${buildingLevelOf(run.value, id)}`).join(' ') : ''))
+let campLevelsSeen = null
+
+watch([currentCampaignId, campLevelsKey], ([campaign, key]) => {
+  const now = Object.fromEntries(key ? key.split(' ').map((entry) => entry.split(':')).map(([id, level]) => [id, Number(level)]) : [])
+  const before = campLevelsSeen
+  // (retour à l'écran-titre : on oublie ce qu'on avait vu)
+  campLevelsSeen = key ? { campaign, levels: now } : null
+  // (une autre campagne qu'on ouvre, ou la première lecture : rien à annoncer)
+  if (!before || !campLevelsSeen || before.campaign !== campaign) return
+  for (const id of CAMP_SPOT_ORDER) {
+    if (!(now[id] > (before.levels[id] ?? 0))) continue
+    const def = BUILDINGS[id]
+    const artisan = ARTISANS[def.artisan]
+    playSfx('sparkle')
+    playUiSound(UI_SOUND_BANK.levelUp ?? UI_SOUND_BANK.craft, 0.35)
+    if (now[id] === 1) setInfo(artisan ? artisan.freed : `${def.name} : bâti.`)
+    else setInfo(`${def.name} : niveau ${now[id]}. ${def.levels[now[id]].grants}.`)
+    flashWorks(id)
+  }
+})
 
 const hubDepartView = computed(() => {
   const next = hubNextLevel.value
@@ -7781,23 +8522,119 @@ const hubDepartView = computed(() => {
 
 /** Les matériaux de la colonne : la pierre de résurrection n'y figure qu'à plusieurs. */
 const sideMaterialLabels = computed(() =>
-  groupCampaign.value
-    ? MATERIAL_LABELS
-    : Object.fromEntries(Object.entries(MATERIAL_LABELS).filter(([key]) => key !== 'resurrection_stone')),
+  Object.fromEntries(Object.entries(MATERIAL_LABELS).filter(([key]) => !BELT_MATERIALS.includes(key) && (groupCampaign.value || key !== 'resurrection_stone'))),
 )
 
 const hubMaterialsView = computed(() =>
   Object.entries(hero.value?.materials ?? {})
-    .filter(([, quantity]) => quantity > 0)
+    .filter(([material, quantity]) => quantity > 0 && !BELT_MATERIALS.includes(material))
     .map(([material, quantity]) => ({
       material,
       quantity,
       label: MATERIAL_LABELS[material] ?? material,
       style: materialIconStyle(material),
+      // (ce qui a un prix se vend ici : les gemmes)
+      price: MATERIAL_PRICES[material] ?? 0,
     })),
 )
 
-const campRecipesView = computed(() => (run.value ? RECIPES.filter((recipe) => recipe.category === 'camp').map(recipeView) : []))
+/** (les bombes se fabriquent à l'établi de la forge, avec la ceinture : pas dans les provisions) */
+const isBeltRecipe = (recipe) => recipe.result?.kind === 'material' && BELT_MATERIALS.includes(recipe.result.material)
+/** Les recettes du bâtiment ouvert : celles d'un niveau qu'il n'a pas encore sont là, sous clé. */
+const campRecipesView = computed(() => {
+  const buildingId = campSpot.value
+  if (!run.value || !BUILDINGS[buildingId]) return []
+  const batch = campBatchOf(run.value, buildingId)
+  // (les armes sont celles de la classe du héros : une recette par type qu'il manie, à chaque palier)
+  return recipesFor(hero.value?.classId).filter((recipe) => recipe.camp?.building === buildingId && !isBeltRecipe(recipe)).map((recipe) => {
+    const view = recipeView(recipe)
+    const lock = recipeLockOf(run.value, heroId.value, recipe.id)
+    const quantity = recipe.result?.kind === 'equipment' ? 1 : (recipe.result?.quantity ?? 1) * batch
+    return {
+      ...view,
+      quantity: quantity > 1 ? quantity : null,
+      ...(lock ? { craftable: false, dim: true, locked: `Niveau ${lock.level}` } : {}),
+    }
+  })
+})
+
+/** L'établi : chaque outil, le temps qu'il demande par ressource (en secondes), ce que coûte son prochain rang. */
+const toolBenchView = computed(() => {
+  if (!run.value || !hero.value) return []
+  return TOOL_IDS.map((id) => {
+    const tool = TOOLS[id]
+    const plan = toolUpgradeOf(run.value, heroId.value, id)
+    return {
+      id,
+      label: plan.tier ? toolLabel(id, plan.tier) : tool.name,
+      icon: tool.icon(plan.tier),
+      tier: plan.tier,
+      maxTier: TOOL_MAX_TIER,
+      // (un outil qui ne récolte rien — la pelle — montre ce qu'il dégage : le tertre d'un coffre enfoui)
+      works: (Object.entries(RESOURCE_TABLE).some(([, table]) => table.tool === id)
+        ? Object.entries(RESOURCE_TABLE).filter(([, table]) => table.tool === id).map(([type, table]) => ({ key: type, table, type }))
+        : Object.entries(WORK_TABLE).filter(([, table]) => table.tool === id).map(([type, table]) => ({ key: type, table, type })))
+        .map(({ type, table }) => ({
+          key: type,
+          name: table.name,
+          style: table.drops?.[0] ? materialIconStyle(table.drops[0].material) : { backgroundImage: `url('${table.icon}')`, backgroundSize: 'contain', backgroundRepeat: 'no-repeat', backgroundPosition: 'center' },
+          now: harvestSecondsAt(type, plan.tier),
+          next: plan.next ? harvestSecondsAt(type, plan.next) : null,
+        })),
+      next: plan.next
+        ? { label: toolLabel(id, plan.next), icon: tool.icon(plan.next), costs: forgeCostsView({ materials: plan.cost }), affordable: plan.enough, forge: plan.forge }
+        : null,
+    }
+  })
+})
+
+const bombBenchView = computed(() => {
+  const recipe = RECIPES.find((entry) => entry.category === 'camp' && isBeltRecipe(entry))
+  if (!run.value || !hero.value || !recipe) return null
+  const batch = campBatchOf(run.value, recipe.camp?.building)
+  return { recipeId: recipe.id, count: heroBombs.value, icon: BOMB_ICON, costs: forgeCostsView({ materials: recipe.materials }), affordable: canCraftRecipe(recipe), batch }
+})
+
+/** Ce qui vient de sortir de l'établi (un outil, ou 'bomb') : sa carte s'illumine un instant. */
+const benchFlash = ref('')
+let benchFlashTimer = null
+
+function flashBench(id) {
+  benchFlash.value = ''
+  clearTimeout(benchFlashTimer)
+  requestAnimationFrame(() => {
+    benchFlash.value = id
+    benchFlashTimer = setTimeout(() => { benchFlash.value = '' }, 950)
+  })
+}
+
+async function handleToolUpgrade(toolId) {
+  if (!run.value) return
+  const result = await act('upgradeTool', toolId)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  } else {
+    playUiSound(UI_SOUND_BANK.craft, 0.35)
+    playSfx('sparkle')
+    flashBench(toolId)
+  }
+  persistRun()
+}
+
+async function handleBombCraft() {
+  const bench = bombBenchView.value
+  if (!run.value || !bench) return
+  const result = await act('craftItem', bench.recipeId)
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  } else {
+    playUiSound(UI_SOUND_BANK.craft, 0.3)
+    flashBench('bomb')
+  }
+  persistRun()
+}
 
 /** Coût (or + matériaux) en pastilles « possédé / requis ». */
 function forgeCostsView(cost) {
@@ -8170,13 +9007,22 @@ const INTERACTION_ICONS = {
   bag: '/assets/Icons/loot_bag.svg',
   ally: '/assets/Icons/coop.svg',
   corpse: '/assets/Icons/resurrection_stone.svg',
+  barrel: MAP_BARREL_SPRITE,
 }
 
 /** Action contextuelle du bouton « E » : la cible choisie parmi ce qui est à portée du héros. */
 const primaryInteraction = computed(() => {
   const target = primaryInteractionTarget.value
   return target
-    ? { label: target.label, done: Boolean(target.done), icon: INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg' }
+    ? {
+        label: target.label,
+        done: Boolean(target.done),
+        // une récolte en cours : son avancée (de 0 à 1) et les secondes qu'il reste
+        busy: Boolean(target.busy),
+        progress: target.progress ?? 0,
+        left: target.left ?? 0,
+        icon: target.icon ?? INTERACTION_ICONS[target.type] ?? '/assets/Icons/use_action.svg',
+      }
     : null
 })
 
@@ -8194,7 +9040,7 @@ const interactionOptions = computed(() => {
       name: info.name,
       label: info.label,
       done: Boolean(info.done),
-      icon: INTERACTION_ICONS[info.type] ?? '/assets/Icons/use_action.svg',
+      icon: info.icon ?? INTERACTION_ICONS[info.type] ?? '/assets/Icons/use_action.svg',
       dir,
       focused: choice.key === focusedInteraction.value?.key,
     }
@@ -8424,6 +9270,7 @@ function keyHandler(event) {
     else if (questPanelOpen.value) questPanelOpen.value = false
     else if (sideSheetOpen.value) sideSheetOpen.value = false
     else if (overlay?.matches('.overlay-meta')) overlay.click()
+    else if (!overlay && isInHub.value && campSpot.value) closeCampSpot()
     else if (!overlay && !isInHub.value) openSystemMenu()
     return
   }
@@ -8469,6 +9316,10 @@ function keyHandler(event) {
     if (key === 'r') {
       event.preventDefault()
       handleFieldSkill()
+    }
+    if (key === 'g') {
+      event.preventDefault()
+      placeBombAction()
     }
     if (key === 'c') {
       event.preventDefault()
@@ -8586,6 +9437,7 @@ onBeforeUnmount(() => {
       :sprite-style="animatedSpriteStripStyle"
       :sprite-fit="avatarFitStyle"
       :class-weapons="classWeaponTypes"
+      :field-skills="FIELD_SKILLS"
       :class-label="classDisplayName"
       :campaigns="campaignCards"
       :max-campaigns="MAX_CAMPAIGNS"
@@ -8613,13 +9465,29 @@ onBeforeUnmount(() => {
       v-else-if="isInHub"
       :sub="`Étape ${hero.mapIndex} terminée`"
       :gold="hero.gold"
-      :tabs="HUB_TABS"
+      :spot="campSpotView"
+      :tabs="campSectionsView"
       :tab="hubTab"
       :depart="hubDepartView"
       @tab="hubTab = $event"
+      @back="closeCampSpot"
       @depart="handleGoToNextLevel"
     >
-      <div v-if="hubTab === 'character'" class="camp-home">
+      <CampScene v-if="!campSpotView" :spots="campSpotsView" :notice="recycleToast ? '' : infoMessage" @open="openCampSpot">
+        <template #party>
+          <span v-for="member in campPartyView" :key="member.pid" class="campsite-hero" v-tip="member.name">
+            <span class="animated-avatar" :style="avatarFitStyle(member.sprite)">
+              <img class="animated-avatar-strip" :src="member.sprite" alt="" :style="animatedSpriteStripStyle(member.sprite, 4, 1)" />
+            </span>
+          </span>
+        </template>
+      </CampScene>
+
+      <BuildingWorks v-else-if="hubTab === 'works' && worksView" :works="worksView" :flash="worksFlash === worksView.id" @give="handleContribute" />
+
+      <CampChest v-else-if="hubTab === 'chest' && chestView" :chest="chestView" :moved="chestMoved" @store="moveChestItem('storeItem', $event)" @take="moveChestItem('takeStoredItem', $event)" />
+
+      <div v-else-if="hubTab === 'character'" class="camp-home">
         <CharacterSheet
           embedded
           :name="hero.name"
@@ -8629,6 +9497,8 @@ onBeforeUnmount(() => {
           :next-xp="hero.nextXp"
           :stats="characterStatView"
           :equipped="inventoryEquippedView"
+          :field="fieldSkillView?.skill"
+          @field="fieldSheetOpen = true"
         >
           <template #avatar>
             <div class="animated-avatar" :style="avatarFitStyle(playerIdleSprite)">
@@ -8652,9 +9522,15 @@ onBeforeUnmount(() => {
         </section>
 
         <section class="camp-mats rpg-well-dark" aria-label="Matériaux">
-          <span v-for="entry in hubMaterialsView" :key="entry.material" class="rpg-cost camp-mat" v-tip="entry.label">
-            <i class="rpg-mat" :style="entry.style"></i><b>{{ entry.quantity }}</b>
-          </span>
+          <template v-for="entry in hubMaterialsView" :key="entry.material">
+            <button v-if="entry.price" type="button" class="rpg-cost camp-mat sell-chip" v-tip="`Vendre : ${entry.label} (+${entry.price} or)`" :aria-label="`Vendre : ${entry.label}, ${entry.price} or`" @click="sellMaterialAction(entry.material, 1)">
+              <i class="rpg-mat" :style="entry.style"></i><b>{{ entry.quantity }}</b>
+              <img class="sell-chip__coin" src="/assets/Icons/gold_coin.png" alt="" /><b class="sell-chip__price">+{{ entry.price }}</b>
+            </button>
+            <span v-else class="rpg-cost camp-mat" v-tip="entry.label">
+              <i class="rpg-mat" :style="entry.style"></i><b>{{ entry.quantity }}</b>
+            </span>
+          </template>
           <p v-if="!hubMaterialsView.length" class="camp-empty">Aucun matériau.</p>
         </section>
       </div>
@@ -8679,20 +9555,13 @@ onBeforeUnmount(() => {
         @sell-all="sellAllFromActiveCategory"
       />
 
-      <div v-else-if="hubTab === 'forge'" class="camp-forge">
-        <div class="camp-modes" role="group" aria-label="Travail de forge">
-          <button type="button" class="rpg-tab" :class="{ 'is-active': forgeMode === 'upgrade' }" :aria-pressed="forgeMode === 'upgrade'"
-            aria-label="Améliorer" v-tip="'Améliorer et transcender'" @click="forgeMode = 'upgrade'">
-            <img :src="GLYPHS.hammer" alt="" />
-          </button>
-          <button type="button" class="rpg-tab" :class="{ 'is-active': forgeMode === 'socket' }" :aria-pressed="forgeMode === 'socket'"
-            aria-label="Sertir" v-tip="'Sertir des pierres d’esprit'" @click="forgeMode = 'socket'">
-            <img src="/assets/Icons/spirit_stone.svg" alt="" />
-          </button>
-          <strong class="camp-modes__title">{{ forgeMode === 'upgrade' ? 'Enclume' : 'Sertissage' }}</strong>
-        </div>
+      <ToolBench v-else-if="hubTab === 'tools'" :tools="toolBenchView" :flash="benchFlash" @upgrade="handleToolUpgrade" />
+
+      <ToolBench v-else-if="hubTab === 'bombs'" :tools="[]" :bomb="bombBenchView" :flash="benchFlash" @bomb="handleBombCraft" />
+
+      <div v-else-if="hubTab === 'upgrade' || hubTab === 'socket'" class="camp-forge">
         <ForgeBench
-          v-if="forgeMode === 'upgrade'"
+          v-if="hubTab === 'upgrade'"
           v-model:use-shard="forgeUseStabilityShard"
           :items="benchItemsView"
           :selected-id="forgeSelectedItemId"
@@ -8792,7 +9661,7 @@ onBeforeUnmount(() => {
                 <i v-for="n in mapPartView.total" :key="n" :class="{ 'is-here': n === mapPartView.current }"></i>
               </span>
               <!-- les règles de l'étage (déjà annoncées par le bandeau d'arrivée) : une pastille qui se déplie à la demande -->
-              <div v-if="floorRulesCount" class="gs-rules" :class="{ 'is-open': rulesOpen }">
+              <div v-if="floorRulesCount" ref="rulesEl" class="gs-rules" :class="{ 'is-open': rulesOpen }">
                 <button
                   type="button"
                   class="gs-rules__toggle rpg-chip"
@@ -8805,7 +9674,9 @@ onBeforeUnmount(() => {
                 >
                   <img :src="GLYPHS.scroll" alt="" /><b>{{ floorRulesCount }}</b><i class="gs-rules__caret" aria-hidden="true"></i>
                 </button>
-                <div v-show="rulesOpen" id="gs-rules-list" class="gs-rules__list" role="group" aria-label="Règles spéciales, événement et défi de cet étage">
+                <div v-show="rulesOpen" id="gs-rules-list" class="gs-rules__list" role="group" aria-label="Règles spéciales, événement et défi de cet étage" @click.self="toggleRules">
+                  <!-- (téléphone : la liste peut couvrir sa pastille, il lui faut sa propre croix) -->
+                  <button type="button" class="rpg-modal__close gs-rules__close" aria-label="Replier les règles" @click="toggleRules"></button>
                   <button
                     v-for="modifier in floorModifiersView"
                     :key="modifier.id"
@@ -8849,8 +9720,8 @@ onBeforeUnmount(() => {
               </div>
               <!-- ce qui arrive au héros en ce moment : pris au piège, en feu, furtif -->
               <span v-if="hero.snared" class="gs-mod gs-mod--snared rpg-chip is-hard" role="status">Pris au piège</span>
-              <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure : {{ hero.burning.steps }} pas</span>
-              <span v-if="hero.stealth" class="gs-mod gs-mod--stealth rpg-chip" role="status">Furtif : {{ hero.stealth.steps }} pas</span>
+              <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure<span class="gs-mod__more"> :</span> {{ hero.burning.steps }}<span class="gs-mod__more"> pas</span></span>
+              <span v-if="hero.stealth" class="gs-mod gs-mod--stealth rpg-chip" role="status">Furtif<span class="gs-mod__more"> :</span> {{ hero.stealth.steps }}<span class="gs-mod__more"> pas</span></span>
             </div>
           <CaveCanvas
             :map-id="activeMap.id"
@@ -8862,6 +9733,8 @@ onBeforeUnmount(() => {
             :enemies="caveEnemies"
             :allies="caveAllies"
             :hazards="caveHazards"
+            :blasts="caveBlasts"
+            :fx="caveFx"
             :mist="caveMist"
             :light-radius="caveLightRadius"
             :night="caveSky.night"
@@ -8897,7 +9770,10 @@ onBeforeUnmount(() => {
                 <span>{{ option.name }}</span>
               </button>
             </div>
-            <p v-if="infoMessage" class="gs-info" :class="{ 'gs-info--top': interactionOptionsOnTop }" role="status">{{ infoMessage }}</p>
+            <p v-if="infoMessage || infoGains.length" class="gs-info" :class="{ 'gs-info--top': interactionOptionsOnTop }" role="status">
+              {{ infoMessage }}
+              <span v-for="gain in infoGains" :key="gain.key" class="gs-gain"><b>+{{ gain.quantity }}</b><i class="rpg-mat" :style="gain.style"></i>{{ gain.label }}</span>
+            </p>
           </article>
 
           <!-- le groupe : une rangée sous la carte (la carte reste entièrement dégagée) -->
@@ -8923,38 +9799,62 @@ onBeforeUnmount(() => {
           <div v-if="!heroCombat" class="gs-controls">
             <VirtualPad class="gs-controls__pad" @press="gameInput.pressDirection" @release="gameInput.releaseDirection" />
             <div class="gs-controls__actions">
-              <!-- le sort de terrain de sa classe : hors de la carte, à côté des autres actions -->
+              <!-- le sort de terrain de sa classe : hors de la carte, à côté des autres actions. Un appui le lance,
+                   un appui long ou le « ? » ouvre sa fiche. -->
+              <div v-if="fieldSkillView" class="gs-skill-box" :class="{ 'is-back': fieldSkillBack }">
+                <button
+                  v-tip="fieldSkillTip"
+                  type="button"
+                  class="rpg-ibtn gs-skill"
+                  :class="{ 'is-ready': fieldSkillView.ready, 'is-spent': fieldSkillView.spent, 'is-blocked': !fieldSkillView.ready && !fieldSkillView.spent }"
+                  :aria-label="`${fieldSkillView.skill.name}, sort de terrain : ${fieldSkillView.ready ? 'prêt' : fieldSkillView.reason}`"
+                  :aria-disabled="!fieldSkillView.ready"
+                  @pointerdown="fieldPressStart"
+                  @pointerup="fieldPressEnd"
+                  @pointerleave="fieldPressEnd"
+                  @pointercancel="fieldPressEnd"
+                  @contextmenu.prevent
+                  @click="onFieldSkillClick"
+                >
+                  <img class="rpg-ibtn__icon" :src="fieldSkillView.skill.icon" alt="" />
+                  <img v-if="!fieldSkillView.ready" class="gs-skill__wait" :src="fieldSkillView.spent ? GLYPHS.hourglass : GLYPHS.lock" alt="" />
+                </button>
+                <button type="button" class="gs-skill__help" :aria-label="`Que fait ${fieldSkillView.skill.name} ?`" data-sfx="tick" @click="fieldSheetOpen = true">?</button>
+              </div>
               <button
-                v-if="fieldSkillView"
-                v-tip="`${fieldSkillView.skill.name} (R)`"
-                type="button"
-                class="rpg-ibtn gs-skill"
-                :class="{ 'is-ready': fieldSkillView.ready, 'is-spent': fieldSkillView.spent }"
-                :aria-label="fieldSkillView.skill.name"
-                :aria-disabled="!fieldSkillView.ready"
-                @click="handleFieldSkill"
-              >
-                <img class="rpg-ibtn__icon" :src="fieldSkillView.skill.icon" alt="" />
-                <img v-if="fieldSkillView.spent" class="gs-skill__wait" :src="GLYPHS.hourglass" alt="" />
-              </button>
-              <button
-                v-tip="'Allumer une torche'"
+                v-tip="torchBrazier ? 'Prendre du feu au brasero' : 'Allumer une torche'"
                 type="button"
                 class="rpg-ibtn gs-torch"
-                :disabled="!quickTorchItem"
+                :class="{ 'is-ready': torchBrazier }"
+                :aria-label="torchBrazier ? 'Prendre du feu au brasero' : 'Allumer une torche'"
+                :disabled="!quickTorchItem && !torchBrazier"
                 @click="handleQuickUseTorch"
               >
                 <img class="rpg-ibtn__icon" src="/assets/Icons/torche-runique.png" alt="" />
               </button>
               <button
+                v-tip="heroBombs ? 'Poser une bombe (G)' : 'Aucune bombe'"
+                type="button"
+                class="rpg-ibtn gs-torch gs-bomb"
+                :aria-label="heroBombs ? `Poser une bombe (il en reste ${heroBombs})` : 'Aucune bombe'"
+                :disabled="!heroBombs"
+                data-sfx="none"
+                @click="placeBombAction"
+              >
+                <img class="rpg-ibtn__icon" :src="BOMB_ICON" alt="" />
+                <span v-if="heroBombs" class="gs-bomb__count" aria-hidden="true">{{ heroBombs }}</span>
+              </button>
+              <button
                 v-tip="primaryInteraction ? `${primaryInteraction.label} (E)` : 'Rien à portée'"
                 type="button"
                 class="rpg-ibtn rpg-ibtn--lg gs-action"
-                :class="{ 'is-ready': primaryInteraction && !primaryInteraction.done, 'is-spent': primaryInteraction?.done }"
+                :class="{ 'is-ready': primaryInteraction && !primaryInteraction.done && !primaryInteraction.busy, 'is-spent': primaryInteraction?.done, 'is-busy': primaryInteraction?.busy }"
+                :style="primaryInteraction?.busy ? { '--busy': primaryInteraction.progress } : null"
                 :disabled="!primaryInteraction"
                 @click="triggerPrimaryInteraction"
               >
                 <img class="rpg-ibtn__icon" :src="trimmedIcon(primaryInteraction?.icon ?? '/assets/Icons/use_action.svg')" alt="" />
+                <span v-if="primaryInteraction?.busy" class="gs-action__left" aria-hidden="true">{{ primaryInteraction.left }}</span>
               </button>
             </div>
           </div>
@@ -9007,6 +9907,19 @@ onBeforeUnmount(() => {
                 </span>
               </button>
             </div>
+          </section>
+
+          <section class="rpg-panel gs-card">
+            <header class="rpg-panel__title">Ceinture</header>
+            <ul class="gs-mats gs-belt">
+              <li v-for="tool in beltView" :key="tool.id" v-tip="tool.label" class="gs-mat" :class="{ 'is-none': !tool.tier }" tabindex="0">
+                <img class="gs-belt__icon" :src="tool.icon" alt="" />
+              </li>
+              <li v-tip="'Bombe'" class="gs-mat" :class="{ 'is-none': !heroBombs }" tabindex="0">
+                <img class="gs-belt__icon" :src="BOMB_ICON" alt="" />
+                <span class="gs-mat__qty">{{ heroBombs }}</span>
+              </li>
+            </ul>
           </section>
 
           <section class="rpg-panel gs-card">
@@ -9401,24 +10314,6 @@ onBeforeUnmount(() => {
         </CombatScreen>
       </div>
 
-      <div v-if="harvestResultModal" class="overlay-meta" @click="harvestResultModal = null">
-        <article class="meta-modal rpg-win harvest-modal" @click.stop>
-          <WinFrame title="Récolte" :sub="harvestResultModal.resourceName" icon="/assets/Icons/use_action.svg" center @close="harvestResultModal = null">
-            <div v-if="harvestResultModal.gained.length" class="rpg-gains">
-              <span v-for="entry in harvestResultModal.gained" :key="entry.material" class="rpg-gain">
-                <i class="rpg-mat" :style="materialIconStyle(entry.material)"></i>
-                {{ MATERIAL_LABELS[entry.material] ?? entry.material }}
-                <strong>+{{ entry.quantity }}</strong>
-              </span>
-            </div>
-            <p v-else>Rien de notable.</p>
-            <template #actions>
-              <RpgButton variant="gold" @click="harvestResultModal = null">Continuer</RpgButton>
-            </template>
-          </WinFrame>
-        </article>
-      </div>
-
       <div v-if="inventoryModalOpen && run" class="overlay-meta" @click="inventoryModalOpen = false">
         <article class="meta-modal inventory-modal" @click.stop>
           <InventoryPanel
@@ -9452,6 +10347,8 @@ onBeforeUnmount(() => {
             :next-xp="hero.nextXp"
             :stats="characterStatView"
             :equipped="inventoryEquippedView"
+            :field="fieldSkillView?.skill"
+            @field="fieldSheetOpen = true"
             @close="characteristicsModalOpen = false"
           >
             <template #avatar>
@@ -9583,7 +10480,9 @@ onBeforeUnmount(() => {
             :tagline="wanderingMerchantModal.npcLine ? `« ${wanderingMerchantModal.npcLine} »` : ''"
             :gold="hero.gold"
             :stock="merchantStockView"
+            :sellables="sellableMaterialsView.map((entry) => ({ ...entry, style: materialIconStyle(entry.material) }))"
             @buy="buyFromWanderingMerchant"
+            @sell="(material) => sellMaterialAction(material, 1)"
             @close="wanderingMerchantModal = null"
           >
             <template #avatar>
@@ -9690,13 +10589,10 @@ onBeforeUnmount(() => {
             :services="npcServicesView"
             :shop="npcShopView"
             :recipes="npcRecipesView"
-            :craft-tabs="currentNpc.role === 'runic_forge' ? [] : CRAFT_FILTER_OPTIONS"
-            :craft-filter="craftFilter"
             :quests="npcQuestsView"
             @service="npcAction"
             @buy="npcAction('buy', $event)"
             @craft="npcAction('craft', $event)"
-            @filter="craftFilter = $event"
             @quest-accept="npcAction('quest_accept', $event)"
             @quest-turn-in="npcAction('quest_turn_in', $event)"
             @close="npcOpen = false"
@@ -9723,6 +10619,7 @@ onBeforeUnmount(() => {
             :class-name="currentClass?.name"
             :level="hero.level"
             :skills="skillsView"
+            :field="fieldSkillView ? { skill: fieldSkillView.skill, recharge: FIELD_RECHARGE_TEXT, state: fieldSkillView } : null"
             @close="skillsModalOpen = false"
           />
         </article>
@@ -9837,9 +10734,9 @@ onBeforeUnmount(() => {
       @send="sendChatMessage"
     />
 
-    <!-- Au campement : ce qu'un recyclage vient de rapporter, ou le message du moment (l'écran du campement n'a pas de ligne de message) -->
+    <!-- Au campement : ce qu'un recyclage vient de rapporter, ou le message du moment (l'écran du campement n'a pas de ligne de message ; dans la clairière, c'est la scène qui le dit, sur le ciel) -->
     <Transition name="camp-toast">
-      <div v-if="isInHub && (recycleToast || infoMessage)" class="camp-toast" role="status" aria-live="polite" @click="dismissRecycleToast">
+      <div v-if="isInHub && (recycleToast || (infoMessage && campSpot))" class="camp-toast" role="status" aria-live="polite" @click="dismissRecycleToast">
         <template v-if="recycleToast">
           <p class="camp-toast__title">
             <img src="/assets/Icons/recycle.png" alt="" />
@@ -9977,6 +10874,23 @@ onBeforeUnmount(() => {
         </WinFrame>
       </article>
     </div>
+
+    <!-- La télékinésie : que saisir, quand plusieurs choses sont à portée -->
+    <RpgModal :open="telekinesisPick && telekinesisChoices.length > 1" title="Télékinésie" width="460px" @close="telekinesisPick = false">
+      <div class="rpg-choices tk-choices">
+        <button v-for="target in telekinesisChoices" :key="target.id" type="button" class="rpg-choice" @click="castFieldSkill(target.id)">
+          <span v-if="target.iconStyle" class="tk-choices__icon" :style="target.iconStyle" aria-hidden="true" />
+          <img v-else :src="target.icon" alt="" />
+          <strong>{{ target.label }}</strong>
+          <small>{{ target.where }}</small>
+        </button>
+      </div>
+    </RpgModal>
+
+    <!-- La fiche du sort de terrain : en exploration (« ? » du bouton, appui long) comme au campement (fiche de personnage) -->
+    <RpgModal :open="fieldSheetOpen && Boolean(fieldSkillView)" title="Sort de terrain" width="520px" @close="fieldSheetOpen = false">
+      <FieldSkillCard v-if="fieldSkillView" :skill="fieldSkillView.skill" :recharge="FIELD_RECHARGE_TEXT" :state="fieldSkillView" />
+    </RpgModal>
 
     <!-- Jouer à plusieurs, depuis l'écran-titre -->
     <RpgModal :open="coop.lobbyOpen && !run" title="Jouer à plusieurs" width="600px" @close="closeLobby">
@@ -11002,7 +11916,6 @@ img[data-rarity="unique"] {
   --win-w: 56.25rem;
 }
 
-.harvest-modal,
 .portal-confirm-modal,
 .riddle-modal,
 .shrine-modal,
@@ -11661,6 +12574,22 @@ img[src$="anneau.png"] {
   gap: calc(var(--px-ui) * 5);
 }
 
+/* au coin du feu : le héros et ses alliés, sans cadre */
+.campsite-hero {
+  display: block;
+  width: calc(var(--art) * 0.36);
+  aspect-ratio: 1;
+  pointer-events: auto;
+}
+
+.campsite-hero .animated-avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: none;
+}
+
 /* téléphone : l'accueil du campement tient dans son cadre (fiche, repos sur une ligne, matériaux) */
 @media (max-width: 760px) {
   .camp-home {
@@ -11699,7 +12628,7 @@ img[src$="anneau.png"] {
   }
 
   .camp-forge {
-    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     gap: calc(var(--px-ui) * 2);
   }
 
@@ -11707,23 +12636,6 @@ img[src$="anneau.png"] {
     min-height: 0;
     overflow-y: auto;
   }
-
-  .camp-modes__title {
-    font-size: 1.25rem;
-  }
-}
-
-.camp-modes {
-  display: flex;
-  align-items: center;
-  gap: calc(var(--px-ui) * 4);
-}
-
-.camp-modes__title {
-  margin-left: calc(var(--px-ui) * 4);
-  color: var(--gold-hi);
-  font: 700 1.7rem/1.15 var(--font-heading);
-  text-shadow: var(--shadow-text);
 }
 
 @media (max-width: 760px) {

@@ -52,7 +52,7 @@ export const MAPS = {
             failText: 'Iria secoue la tête. La Brume se referme pour cette fois.',
             reward: {
               gold: 40,
-              materials: { ether_drop: 1 },
+              materials: { mushroom: 2 },
               revealSecretPortal: true,
             },
           },
@@ -120,7 +120,7 @@ export const MAPS = {
             failText: 'Le symbole ne répond pas.',
             reward: {
               gold: 46,
-              materials: { ether_drop: 1 },
+              materials: { mushroom: 2 },
               revealSecretPortal: true,
             },
           },
@@ -188,7 +188,7 @@ export const MAPS = {
             failText: 'Rien ne bouge. Occasion perdue.',
             reward: {
               gold: 44,
-              materials: { ether_drop: 1 },
+              materials: { mushroom: 2 },
               revealSecretPortal: true,
             },
           },
@@ -210,16 +210,6 @@ export const MAPS = {
             },
           },
         ],
-      },
-      {
-        id: 'npc_woodsmith',
-        name: 'Bram le Scieur',
-        role: 'craft',
-        spawnChance: 1.0,
-        x: 5,
-        y: 9,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Bois, minerai, os. Je fabrique ce que tu sais payer ou recolter.',
       },
       {
         id: 'npc_mender',
@@ -425,7 +415,7 @@ export const MAPS = {
             failText: 'Rien ne s\'ouvre. Tentative épuisée.',
             reward: {
               gold: 69,
-              materials: { ether_drop: 1 },
+              materials: { mushroom: 2 },
               revealSecretPortal: true,
             },
           },
@@ -476,7 +466,7 @@ export const MAPS = {
             failText: 'Le Gardien reste de pierre.',
             reward: {
               gold: 73,
-              materials: { bone_dust: 2, ether_drop: 1 },
+              materials: { bone_dust: 2, mushroom: 1 },
               revealSecretPortal: true,
             },
           },
@@ -516,16 +506,6 @@ export const MAPS = {
           },
         ],
       },
-      {
-        id: 'npc_anvil',
-        name: 'Anvil Nox',
-        role: 'craft',
-        spawnChance: 0.55,
-        x: 5,
-        y: 2,
-        portrait: WIZZARD_ASSET,
-        dialogue: 'La forge ancestrale réagit aux os charges de mana.',
-      },
     ],
     resources: [
       { id: 'catacomb_ore_1', type: 'ore', x: 4, y: 4, charges: 3 },
@@ -564,7 +544,7 @@ export const MAPS = {
 
   obsidian_citadel: {
     id: 'obsidian_citadel',
-    name: 'Citadelle d Obsidienne',
+    name: 'Citadelle d’Obsidienne',
     levelRange: '6-8',
     isSecret: false,
     background: '/assets/Environment/Tilesets/Dungeon_Tiles.png',
@@ -580,16 +560,6 @@ export const MAPS = {
     },
     backPortal: null,
     npcs: [
-      {
-        id: 'npc_smith_prime',
-        name: 'Maitre Baldur',
-        role: 'craft',
-        spawnChance: 0.60,
-        x: 7,
-        y: 2,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Ici, meme les reliques demandent des ajustements.',
-      },
       {
         id: 'npc_obsidian_guardian',
         name: 'Gardien d\'obsidienne',
@@ -925,16 +895,6 @@ export const MAPS = {
           },
         ],
       },
-      {
-        id: 'npc_etcher',
-        name: 'Kail le Graveur',
-        role: 'craft',
-        spawnChance: 0.55,
-        x: 4,
-        y: 4,
-        portrait: ROGUE_ASSET,
-        dialogue: 'Je grave des runes sur les armes epiques et legendaires.',
-      },
     ],
     resources: [
       { id: 'sanctum_ore_1', type: 'ore', x: 3, y: 3, charges: 3 },
@@ -1063,16 +1023,6 @@ export const MAPS = {
         y: 2,
         portrait: ROGUE_ASSET,
         dialogue: 'Entre deux royaumes, je vends ce qui sauve la peau.',
-      },
-      {
-        id: 'npc_crossroads_smith',
-        name: 'Torga la Forgeuse',
-        role: 'craft',
-        spawnChance: 0.55,
-        x: 12,
-        y: 2,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Si tu as les materiaux, je te rends pret pour la suite.',
       },
     ],
     resources: [
@@ -1743,16 +1693,6 @@ export const MAPS = {
     },
     npcs: [
       {
-        id: 'npc_shadow_keeper',
-        name: 'Gardien de l\'ombre',
-        role: 'craft',
-        spawnChance: 0.6,
-        x: 1,
-        y: 9,
-        portrait: ROGUE_ASSET,
-        dialogue: 'Les ombres cachent les meilleurs matériaux.',
-      },
-      {
         id: 'npc_shadow_respec',
         name: 'Mystique de l\'ombre',
         role: 'respec',
@@ -1998,16 +1938,6 @@ export const MAPS = {
         portrait: WIZZARD_ASSET,
         dialogue: 'Tu es allé plus loin que quiconque. Ce qui t\'attend là-haut ne connaît pas la pitié.',
       },
-      {
-        id: 'npc_onyx_craftsman',
-        name: 'Forgeron d\'Onyx',
-        role: 'craft',
-        spawnChance: 0.9,
-        x: 5,
-        y: 9,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Les derniers matériaux que je possède. Ils t\'appartiennent.',
-      },
     ],
     resources: [
       { id: 'onyx_ore_1', type: 'ore', x: 12, y: 3, charges: 4 },
@@ -2178,7 +2108,7 @@ export const MAPS = {
     id: 'galeries_tissees', name: 'Galeries Tissees', levelRange: '32-33', isSecret: false,
     background: '/assets/Environment/Tilesets/Dungeon_Tiles.png', width: 16, height: 12,
     start: { x: 1, y: 10 }, exit: { x: 14, y: 1, targetMapId: 'puits_de_soie' }, secretPortal: null, backPortal: null,
-    npcs: [{ id: 'npc_galeries_craft', name: 'Forgeron des Fils', role: 'craft', spawnChance: 0.8, x: 2, y: 2, portrait: KNIGHT_ASSET, dialogue: 'La soie durcie vaut le fer, si tu sais la travailler.' }],
+    npcs: [],
     resources: [{ id: 'galeries_ore_1', type: 'ore', x: 4, y: 3, charges: 4 }, { id: 'galeries_herb_1', type: 'herb', x: 12, y: 8, charges: 3 }, { id: 'galeries_tree_1', type: 'tree', x: 7, y: 5, charges: 3 }],
     chests: [{ id: 'chest_galeries_1', x: 6, y: 8, rarityBias: 'legendary' }, { id: 'chest_galeries_2', x: 13, y: 3, rarityBias: 'mythic' }],
     enemies: [{ id: 'e_galeries_1', templateId: 'webspun_revenant', x: 4, y: 2 }, { id: 'e_galeries_2', templateId: 'cave_spider', x: 11, y: 3 }, { id: 'e_galeries_3', templateId: 'crypt_revenant', x: 5, y: 6 }, { id: 'e_galeries_4', templateId: 'broodmother_spider', x: 12, y: 8 }],
@@ -2218,16 +2148,6 @@ export const MAPS = {
         y: 2,
         portrait: WIZZARD_ASSET,
         dialogue: 'La Reine attend depuis des siècles. Reviens entier, ou ne reviens pas.',
-      },
-      {
-        id: 'npc_crocs_craftsman',
-        name: 'Marchand des Abysses',
-        role: 'craft',
-        spawnChance: 0.9,
-        x: 13,
-        y: 2,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Mes dernières marchandises. Après ça, plus personne ne redescendra ici.',
       },
     ],
     resources: [
@@ -2280,7 +2200,7 @@ export const MAPS = {
     id: 'ember_cache', name: 'Cache des Braises (Secret)', levelRange: '13-15', isSecret: true,
     background: '/assets/Environment/Tilesets/Floors_Tiles.png', width: 16, height: 12,
     start: { x: 1, y: 10 }, exit: { x: 14, y: 1, targetMapId: 'return' }, secretPortal: null, backPortal: null,
-    npcs: [{ id: 'npc_ember_cache_smith', name: 'Martelier Cache', role: 'craft', spawnChance: 1.0, x: 2, y: 9, portrait: KNIGHT_ASSET, dialogue: 'Une cache de forge, une seule halte. Choisis bien.' }],
+    npcs: [],
     resources: [{ id: 'cache_ore_1', type: 'ore', x: 4, y: 4, charges: 4 }, { id: 'cache_tree_1', type: 'tree', x: 11, y: 7, charges: 3 }],
     chests: [{ id: 'chest_cache_1', x: 7, y: 5, rarityBias: 'legendary' }, { id: 'chest_cache_2', x: 12, y: 9, rarityBias: 'mythic' }],
     enemies: [{ id: 'e_cache_1', templateId: 'obsidian_spider', x: 6, y: 3 }, { id: 'e_cache_2', templateId: 'obsidian_reaper', x: 11, y: 4 }, { id: 'e_cache_3', templateId: 'crypt_spider', x: 8, y: 8 }],
@@ -2392,17 +2312,7 @@ export const MAPS = {
     secretPortal: null,
     backPortal: null,
     noSpawnZones: [{ x: 6, y: 5, width: 4, height: 3 }],
-    npcs: [
-      {
-        id: 'npc_forge_ghost',
-        name: 'Spectre du Four',
-        role: 'craft',
-        x: 2,
-        y: 9,
-        portrait: KNIGHT_ASSET,
-        dialogue: 'Je n\'accepte que des minerais rares. En échange, je te rends plus fort.',
-      },
-    ],
+    npcs: [],
     resources: [
       { id: 'forge_ore_1', type: 'ore', x: 4, y: 8, charges: 4 },
       { id: 'forge_ore_2', type: 'ore', x: 11, y: 5, charges: 4 },

@@ -64,7 +64,36 @@ const ENEMY_MARKS = {
   jailer: { rows: ['.kk....', 'k..kkkk', 'k..k.k.', '.kk....'], colors: { k: '#ffd75a' } },
   // un monstre furtif surpris de près : un œil
   stealth: { rows: ['.eeeee.', 'e..p..e', '.eeeee.'], colors: { e: '#c9b6ff', p: '#ffffff' } },
+  // un dormeur réveillé en sursaut (coup de pioche, explosion) : un point d'exclamation
+  alert: { rows: ['.yy.', '.yy.', '.yy.', '.yy.', '....', '.yy.'], colors: { y: '#ffd24a' } },
+  // il porte la clé de la porte runique : une rune qui luit
+  rune: { rows: ['...c...', '..cwc..', '.c.c.c.', 'cwcwcwc', '.c.c.c.', '..cwc..', '...c...'], colors: { c: '#6fe3ff', w: '#e9fbff' } },
 }
+
+/** Les obstacles : durée de leurs animations, en millisecondes (pont-levis qui s'abaisse, herse qui se lève…). */
+const GEAR_MS = { drawbridge: 900, slab: 760, rune: 1200, light: 1100, snap: 900, push: 280, rise: 700, burn: 900, build: 600, lift: 1000 }
+/** Ceux qui se dessinent au sol, sous les personnages (les autres se tiennent debout). */
+const FLOOR_GEARS = new Set(['bridge', 'drawbridge', 'rope', 'ford', 'plate'])
+
+/** Outils et bombes : durée d'un coup d'outil, du sursaut d'une ressource frappée, d'une boule de feu, du « ! » d'un réveil. */
+const SWING_MS = 260
+const WORK_JOLT_MS = 170
+const BLAST_MS = 560
+/** Le souffle gagne une case de plus toutes les… */
+const BLAST_ARM_MS = 70
+const WAKE_MS = 1500
+/** La lézarde d'un mur fissuré, en pixels d'art : le tronc, puis ses branches. */
+const CRACK_TRUNK = [[7, 0], [7, 1], [8, 2], [8, 3], [7, 4], [6, 5], [6, 6], [7, 7], [8, 8], [8, 9], [9, 10], [9, 11], [8, 12], [8, 13], [7, 14], [7, 15]]
+const CRACK_BRANCHES = [[5, 5], [4, 6], [3, 7], [3, 8], [9, 7], [10, 7], [11, 8], [12, 9], [12, 10], [10, 12], [11, 13], [5, 12], [6, 13]]
+/** Les éclats de pierre au pied d'un mur fissuré : [x, y, largeur, hauteur, couleur] en pixels d'art. */
+const CRACK_PEBBLES = [[3, 14, 2, 1, '#a89c88'], [4, 15, 2, 1, '#6a6258'], [10, 15, 2, 1, '#a89c88'], [12, 14, 1, 1, '#8f8576'], [6, 15, 1, 1, '#8f8576']]
+/** Les gravats qui restent au pied d'un mur tombé : [x, y, largeur, hauteur, couleur] en pixels d'art. */
+const RUBBLE_ART = [
+  [0, 12, 3, 3, '#6a6258'], [1, 11, 2, 1, '#8f8576'], [13, 11, 3, 4, '#5f584e'], [12, 13, 2, 2, '#8f8576'],
+  [5, 14, 2, 2, '#544d44'], [9, 13, 2, 2, '#6a6258'], [0, 1, 2, 2, '#5f584e'], [14, 0, 2, 3, '#6a6258'], [7, 15, 3, 1, '#8f8576'],
+]
+/** Les chiffres du compte à rebours d'une mèche (3 × 5). */
+const DIGITS = { 1: ['.o.', 'oo.', '.o.', '.o.', 'ooo'], 2: ['oo.', '..o', '.o.', 'o..', 'ooo'], 3: ['oo.', '..o', '.o.', '..o', 'oo.'] }
 
 /** Pièges : durées des transitions, en millisecondes. */
 const FLAME_RISE_MS = 150
@@ -128,6 +157,16 @@ export function createCaveRenderer(canvas) {
   let shake = null
   /** Les rochers en mouvement, tels qu'on les dessine : identifiant → position affichée, chute, chemin roulé. */
   const rocks = new Map()
+  /** Les ressources en vue : « x,y » → coups déjà vus, instant du dernier (c'est ce qui fait voler les éclats). */
+  const works = new Map()
+  /** Les explosions qu'on anime : identifiant → { start, x, y, cells } ; `blastsSeen` : celles qu'on connaît déjà. */
+  const blasts = new Map()
+  let blastsSeen = null
+  /** Ce qui arrive aux obstacles (voir `mapState.fx`) : identifiant → { …fx, start } ; `gearFxSeen` : ce qu'on connaît déjà. */
+  const gearFx = new Map()
+  let gearFxSeen = null
+  /** Les monstres : leur dernière marque vue, et l'instant où un dormeur s'est réveillé. */
+  const wakes = new Map()
   const stats = { frameMs: 0, frames: 0 }
 
   let hover = null
@@ -284,6 +323,17 @@ export function createCaveRenderer(canvas) {
       let alpha = 1
       let filter = null
       let lift = 0
+      let shift = 0
+      if (cell.work && !scene.reducedMotion) {
+        // la ressource qu'on vient de frapper tressaute
+        const since = now - (works.get(`${cell.x},${cell.y}`)?.at ?? -1e9)
+        if (since < WORK_JOLT_MS) shift = Math.round(Math.sin((since / WORK_JOLT_MS) * Math.PI * 3) * tile * 0.06 * (1 - since / WORK_JOLT_MS))
+      }
+      if (classes.includes('entity-bomb')) {
+        grow = classes.includes('is-barrel') ? 1 : 0.86
+        // mèche allumée : elle tremble
+        if (!scene.reducedMotion) shift = (Math.floor(now / 70) % 2 ? 1 : -1) * Math.max(1, Math.round(tile / ART / 2))
+      }
       if (classes.includes('entity-lever')) grow = 1.5
       else if (classes.includes('entity-npc')) {
         grow = 1.15
@@ -294,6 +344,11 @@ export function createCaveRenderer(canvas) {
         }
       }
       else if (classes.includes('entity-trap')) alpha = 0.55
+      else if (classes.includes('entity-mound')) {
+        // un coffre dort dessous : presque de la couleur du sol, sauf si une chasse au trésor l'a révélé
+        if (!classes.includes('is-revealed')) alpha = 0.5
+        else if (!scene.reducedMotion && Math.random() < 0.04) puff(cell.x + 0.2 + Math.random() * 0.6, cell.y + 0.4 + Math.random() * 0.3, { vy: -0.6, span: 0.6, color: [255, 226, 120], size: 1 })
+      }
       else if (classes.includes('entity-portal')) {
         grow = 1.25
         filter = SPRITE_FILTERS[classes.split(' ').pop()] ?? null
@@ -303,7 +358,197 @@ export function createCaveRenderer(canvas) {
         alpha = 1 - t * 0.6
       }
       const size = tile * grow
-      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2, y: y + (tile - size) / 2 - lift, w: size, h: size }, { alpha, filter })
+      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2 + shift, y: y + (tile - size) / 2 - lift, w: size, h: size }, { alpha, filter })
+    }
+    gearSprites(list, scene, now)
+  }
+
+  /* ───────── Obstacles à mécanisme ───────── */
+  /** La dernière animation de nature `kind` (et `type`, s'il est donné) sur la case (x, y), et où elle en est (0 à 1) ; null si finie. */
+  function gearMoment(x, y, kinds, ms, type = null) {
+    let found = null
+    for (const entry of gearFx.values()) {
+      if (entry.x !== x || entry.y !== y || !kinds.includes(entry.kind) || (type && entry.type !== type)) continue
+      if (!found || entry.start > found.start) found = entry
+    }
+    if (!found) return null
+    const t = (performance.now() - found.start) / ms
+    return t >= 0 && t < 1 ? { t, fx: found } : null
+  }
+
+  /** Une image de planche, étirée sur la case (x, y) : les obstacles au sol couvrent toute la case. */
+  function drawFrame(img, frames, frame, x, y, alpha = 1, rise = 0) {
+    const fw = img.naturalWidth / frames
+    ctx.globalAlpha = alpha
+    ctx.drawImage(img, Math.floor(frame % frames) * fw, 0, fw, img.naturalHeight, Math.round(x * tile), Math.round(y * tile - rise), tile, tile)
+    ctx.globalAlpha = 1
+  }
+
+  /** Au sol, sous les personnages : ponts (à bâtir, levis, de cordes), gué comblé, dalle. */
+  function drawGearFloor(scene, now) {
+    for (const cell of scene.cells) {
+      if (!cell.discovered || !cell.gears?.length) continue
+      for (const gear of cell.gears) {
+        if (!FLOOR_GEARS.has(gear.kind)) continue
+        const img = image(gear.src)
+        if (!img) continue
+        let frame = 0
+        if (gear.kind === 'bridge') {
+          // les planches déjà posées ; le pont fini se pose d'un coup, avec un petit rebond
+          frame = gear.open ? 3 : gear.stage
+          const built = gear.open ? gearMoment(cell.x, cell.y, ['open'], GEAR_MS.build) : null
+          drawFrame(img, gear.frames, frame, cell.x, cell.y, 1, built && !scene.reducedMotion ? Math.sin(built.t * Math.PI) * tile * 0.08 : 0)
+          continue
+        }
+        if (gear.kind === 'drawbridge') {
+          // relevé ; il s'abaisse en quatre temps quand on tire le levier
+          const lowering = gear.open ? gearMoment(cell.x, cell.y, ['open'], GEAR_MS.drawbridge) : null
+          frame = !gear.open ? 0 : lowering && !scene.reducedMotion ? Math.min(3, Math.floor(lowering.t * 4)) : 3
+        } else if (gear.kind === 'rope') {
+          const snapping = gear.broken ? gearMoment(cell.x, cell.y, ['snap'], GEAR_MS.snap) : null
+          frame = !gear.broken ? 0 : snapping && snapping.t < 0.45 && !scene.reducedMotion ? 1 : 2
+        } else if (gear.kind === 'plate') {
+          frame = gear.down ? 1 : 0
+        }
+        drawFrame(img, gear.frames, frame, cell.x, cell.y)
+      }
+    }
+  }
+
+  /** Debout, avec les autres images de la carte : brasero, porte runique, herse de pierre, rocher ; et ce qui vient de céder. */
+  function gearSprites(list, scene, now) {
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      for (const gear of cell.gears ?? []) {
+        if (FLOOR_GEARS.has(gear.kind) || gear.kind === 'dark') continue
+        const img = image(gear.src)
+        if (!img) continue
+        let frame = 0
+        let alpha = 1
+        let dx = 0
+        let dy = 0
+        let grow = 1.05
+        if (gear.kind === 'brazier') {
+          frame = scene.reducedMotion ? 0 : Math.floor(now / 140)
+          grow = 1.1
+        } else if (gear.kind === 'rune_door') {
+          const opening = gear.open ? gearMoment(cell.x, cell.y, ['open'], GEAR_MS.rune) : null
+          if (opening && !scene.reducedMotion) frame = opening.t < 0.65 ? (Math.floor(now / 90) % 2 ? 2 : 1) : 3
+          else if (gear.open) frame = 3
+          // la clé est gagnée : les runes s'éveillent et battent
+          else frame = gear.warm ? (scene.reducedMotion || Math.floor(now / 420) % 2 ? 1 : 2) : 0
+          grow = 1.12
+        } else if (gear.kind === 'slab') {
+          const rising = gear.open ? gearMoment(cell.x, cell.y, ['open'], GEAR_MS.slab) : null
+          frame = !gear.open ? 0 : rising && rising.t < 0.5 && !scene.reducedMotion ? 1 : 2
+          if (rising && !scene.reducedMotion) dx = Math.round(Math.sin(now / 23) * tile * 0.02)
+          grow = 1.12
+        } else if (gear.kind === 'rock') {
+          // il roule d'une case à la suivante
+          const rolling = gearMoment(cell.x, cell.y, ['push'], GEAR_MS.push)
+          if (rolling?.fx.from && !scene.reducedMotion) {
+            dx = (rolling.fx.from[0] - cell.x) * tile * (1 - rolling.t)
+            dy = (rolling.fx.from[1] - cell.y) * tile * (1 - rolling.t)
+          }
+          grow = 1.08
+        }
+        const size = tile * grow
+        stripSprite(list, img, gear.frames, frame, { x: x + (tile - size) / 2 + dx, y: y + tile - size + dy, w: size, h: size }, { alpha })
+      }
+      // ce qui vient de céder : la grille remonte et s'efface, les ronces et la toile flambent
+      if (scene.reducedMotion) continue
+      const lifted = gearMoment(cell.x, cell.y, ['clear'], GEAR_MS.rise, 'grate')
+      if (lifted && lifted.fx.how === 'lever') {
+        const img = image('/assets/sprites/obstacles/grate.svg')
+        if (img) stripSprite(list, img, 8, 0, { x, y: y - lifted.t * tile * 0.9, w: tile, h: tile }, { alpha: 1 - lifted.t })
+      }
+      const burning = gearMoment(cell.x, cell.y, ['clear'], GEAR_MS.burn)
+      if (burning && burning.fx.how === 'fire') list.push({ burn: true, x: x + tile / 2, y: y + tile * 0.98, phase: cell.x * 3 + cell.y })
+    }
+  }
+
+  /** Ce que la télékinésie vient de déplacer : un halo violet qui bat sous l'objet, puis s'éteint. */
+  function drawLifts(scene, now) {
+    for (const entry of gearFx.values()) {
+      if (entry.kind !== 'lift') continue
+      const t = (now - entry.start) / GEAR_MS.lift
+      if (t >= 1 || t < 0) continue
+      const cx = (entry.x + 0.5) * tile
+      const cy = (entry.y + 0.72) * tile
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.fillStyle = `rgba(160, 96, 255, ${(1 - t) * 0.55})`
+      ctx.beginPath()
+      ctx.ellipse(cx, cy, tile * (0.32 + t * 0.2), tile * (0.12 + t * 0.06), 0, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.fillStyle = `rgba(214, 168, 255, ${(1 - t) * 0.35})`
+      ctx.fillRect(Math.round(entry.x * tile), Math.round(entry.y * tile), tile, tile)
+      ctx.globalCompositeOperation = 'source-over'
+    }
+  }
+
+  /** La galerie obscure : une nuit épaisse, que la lumière ne perce pas ; elle se dissipe quand on y porte du feu. */
+  function drawDarkness(scene, now) {
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      for (const gear of cell.gears ?? []) {
+        if (gear.kind !== 'dark') continue
+        const lit = gear.open ? gearMoment(cell.x, cell.y, ['open'], GEAR_MS.light) : null
+        if (gear.open && !lit) continue
+        const img = image(gear.src)
+        if (!img) continue
+        drawFrame(img, gear.frames, scene.reducedMotion ? 0 : Math.floor(now / 260 + cell.x + cell.y), cell.x, cell.y, lit ? 1 - lit.t : 1)
+      }
+    }
+  }
+
+  /** Ce qui vient d'arriver aux obstacles : éclats, flammes, poussière, étincelles. Ce qu'on trouve en arrivant a déjà eu lieu. */
+  function syncGearFx(scene, now) {
+    const list = scene.fx ?? []
+    if (!gearFxSeen) {
+      gearFxSeen = new Set(list.map((entry) => entry.id))
+      return
+    }
+    for (const [id, entry] of gearFx) if (now - entry.start > 2500) gearFx.delete(id)
+    for (const entry of list) {
+      if (gearFxSeen.has(entry.id)) continue
+      gearFxSeen.add(entry.id)
+      gearFx.set(entry.id, { ...entry, start: now })
+      if (scene.reducedMotion) continue
+      const { x, y } = entry
+      const rise = (count, color, speed = 1.2) => {
+        for (let n = 0; n < count; n += 1) puff(x + 0.2 + Math.random() * 0.6, y + 0.3 + Math.random() * 0.5, { vx: (Math.random() - 0.5) * 0.8, vy: -speed - Math.random() * speed, span: 0.5 + Math.random() * 0.5, color, size: n % 3 ? 1 : 2, gravity: -0.2 })
+      }
+      if (entry.kind === 'clear') {
+        if (entry.how === 'fire') rise(26, [255, 150, 60], 1.6)
+        else if (entry.type === 'mound') {
+          chipBurst(x, y, [134, 96, 60], 22, true)
+          rise(12, [255, 226, 120])
+        } else if (entry.how === 'lever') chipBurst(x, y, [176, 110, 70], 12)
+      } else if (entry.kind === 'open') {
+        if (entry.type === 'bridge') chipBurst(x, y, [201, 143, 78], 16, true)
+        else if (entry.type === 'drawbridge' || entry.type === 'slab') {
+          shake = { start: now + (entry.type === 'drawbridge' ? GEAR_MS.drawbridge * 0.8 : 0), power: tile * 0.08 }
+          rubbleBurst(x, y)
+        } else if (entry.type === 'rune_door') rise(30, [255, 214, 90], 1.4)
+        else if (entry.type === 'dark') rise(8, [255, 190, 110], 0.8)
+      } else if (entry.kind === 'plank') chipBurst(x, y, [201, 143, 78], 10)
+      else if (entry.kind === 'fire') rise(18, [255, 170, 70], 1.8)
+      else if (entry.kind === 'key') rise(24, [255, 226, 120], 1)
+      else if (entry.kind === 'push' && entry.from) {
+        for (let n = 0; n < 10; n += 1) puff(entry.from[0] + 0.5 + (Math.random() - 0.5) * 0.8, entry.from[1] + 0.85, { vx: (Math.random() - 0.5) * 1.4, vy: -0.3 - Math.random() * 0.4, span: 0.5, color: [190, 178, 156], size: 2, gravity: 0.6 })
+      } else if (entry.kind === 'lift') {
+        // l'objet flotte d'une case à l'autre : des étincelles violettes tout le long du trajet
+        const [fx0, fy0] = entry.from ?? [x, y]
+        for (let n = 0; n < 26; n += 1) {
+          const t = n / 25
+          puff(fx0 + (x - fx0) * t + 0.3 + Math.random() * 0.4, fy0 + (y - fy0) * t + 0.3 + Math.random() * 0.4, { vx: (Math.random() - 0.5) * 0.6, vy: -0.3 - Math.random() * 0.6, span: 0.4 + t * 0.6, color: n % 3 ? [196, 140, 255] : [255, 255, 255], size: n % 4 ? 1 : 2, gravity: -0.2 })
+        }
+      } else if (entry.kind === 'snap') {
+        chipBurst(x, y, [185, 138, 78], 12)
+        for (let n = 0; n < 16; n += 1) puff(x + 0.5 + (Math.random() - 0.5) * 0.6, y + 0.6, { vx: (Math.random() - 0.5) * 2.4, vy: -1.4 - Math.random() * 1.6, span: 0.5 + Math.random() * 0.3, color: [170, 214, 240], size: n % 2 ? 1 : 2, gravity: 5 })
+      }
     }
   }
 
@@ -342,6 +587,12 @@ export function createCaveRenderer(canvas) {
         if (look.auras?.length) list.push({ aura: look.auras, x: cx, y: top, phase: actor.x * 3 + actor.y })
         // il a pris feu dans un jet de flammes : des flammes dansent sur lui tant que la brûlure le suit
         if (actor.ally ? actor.burning : scene.player.burning) list.push({ burn: true, x: cx, y: top + tile * 0.98, phase: actor.x * 3 + actor.y })
+        // il frappe une ressource : son outil se lève, puis s'abat
+        if (look.swing?.src && !scene.reducedMotion) {
+          const t = (now - look.swing.start) / SWING_MS
+          const tool = t >= 0 && t < 1 ? image(look.swing.src) : null
+          if (tool) list.push({ swing: true, img: tool, x: cx, y: top, dx: look.swing.dx ?? 0, dy: look.swing.dy ?? 0, t })
+        }
       } else {
         const img = image(actor.src)
         if (!img) continue
@@ -351,7 +602,13 @@ export function createCaveRenderer(canvas) {
         const size = tile * 1.2 * (actor.scale ?? 1)
         // un dormeur est assombri et ne s'anime pas
         stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : actor.mark === 'stealth' ? { filter: 'opacity(0.6) saturate(0.35) brightness(1.3)' } : {})
-        if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: top + tile - size, phase: actor.x * 3 + actor.y })
+        // un dormeur qui se réveille (bruit, explosion) : un « ! » bondit au-dessus de lui
+        const wake = wakes.get(actor.id) ?? { mark: actor.mark, since: -1e9 }
+        if (wake.mark === 'asleep' && actor.mark !== 'asleep') wake.since = now
+        wake.mark = actor.mark
+        wakes.set(actor.id, wake)
+        if (now - wake.since < WAKE_MS) list.push({ mark: 'alert', x: cx, y: top + tile - size, phase: 0, pop: (now - wake.since) / WAKE_MS })
+        else if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: top + tile - size, phase: actor.x * 3 + actor.y })
       }
     }
   }
@@ -418,12 +675,29 @@ export function createCaveRenderer(canvas) {
         ctx.globalAlpha = 1
         continue
       }
+      if (item.swing) {
+        // l'outil : levé en arrière, puis abattu vers la ressource
+        const side = item.dx < 0 ? -1 : 1
+        const lift = item.t < 0.4 ? item.t / 0.4 : 1
+        const fall = item.t < 0.4 ? 0 : (item.t - 0.4) / 0.6
+        const angle = -0.2 - lift * 0.95 + fall * fall * 2.1 + (item.dy > 0 ? 0.45 : item.dy < 0 ? -0.45 : 0)
+        const size = tile * 0.84
+        ctx.save()
+        ctx.globalAlpha = alphaScale < 1 ? alphaScale : 1
+        ctx.translate(Math.round(item.x + side * tile * 0.08), Math.round(item.y + tile * 0.5))
+        ctx.scale(side, 1)
+        ctx.rotate(angle)
+        ctx.drawImage(item.img, 0, -size, size, size)
+        ctx.restore()
+        continue
+      }
       if (item.mark) {
         // la marque au-dessus d'un monstre : toujours bien lisible, même hors du halo de la torche
         const mark = ENEMY_MARKS[item.mark]
-        const unit = Math.max(1, Math.round(tile / ART))
+        const unit = Math.max(1, Math.round(tile / ART)) * (item.pop != null ? 2 : 1)
         const wide = mark.rows[0].length * unit
-        const bob = Math.round(Math.sin(performance.now() / 320 + item.phase) * unit * 1.5)
+        // (le « ! » d'un réveil bondit puis retombe ; les autres marques flottent doucement)
+        const bob = item.pop != null ? -Math.round(Math.sin(Math.min(1, item.pop * 5) * Math.PI) * unit * 3) : Math.round(Math.sin(performance.now() / 320 + item.phase) * unit * 1.5)
         const gx = Math.round(item.x - wide / 2)
         const gy = Math.round(item.y - mark.rows.length * unit - unit) + bob
         ctx.globalAlpha = 1
@@ -511,7 +785,11 @@ export function createCaveRenderer(canvas) {
       }
       else if (cell.npc) beacon(cx, cy, unit * 1.4, [255, 214, 160], 0.4)
       else if (cell.lever) beacon(cx, cy, unit * 1.1, cell.leverActivated ? [110, 230, 120] : [255, 190, 90], 0.42)
-      else if (cell.resource) beacon(cx, cy, unit, [200, 220, 180], 0.22)
+      else if (cell.resource && !(cell.resource.type === 'mound' && !cell.resource.revealed)) beacon(cx, cy, unit, [200, 220, 180], 0.22)
+      for (const gear of cell.gears ?? []) {
+        if (gear.kind === 'brazier') beacon(cx, cy - unit * 0.2, unit * (2.4 + (scene.reducedMotion ? 0 : Math.sin(now / 70 + cell.x) * 0.12)), [255, 160, 70], 0.9)
+        else if (gear.kind === 'rune_door' && !gear.open) beacon(cx, cy, unit * 1.3, gear.warm ? [255, 214, 90] : [110, 140, 210], gear.warm ? 0.6 * pulse : 0.25)
+      }
       if (cell.enemy) beacon(cx, cy, unit * 1.05, [255, 90, 70], 0.2)
       // un jet de flammes éclaire le couloir ; juste avant, sa grille rougeoie
       if (cell.flame === 'fire') beacon(cx, cy - unit * 0.35, unit * (2.7 + (scene.reducedMotion ? 0 : Math.sin(now / 60 + cell.x) * 0.15)), [255, 160, 70], 0.95)
@@ -799,6 +1077,13 @@ export function createCaveRenderer(canvas) {
             ctx.fillRect(tipX - dir * Math.abs(r) * px, midY + r * px + drop, px * 2, px)
           }
         }
+      }
+
+      // ce que la télékinésie peut saisir, pendant qu'on choisit : une lueur violette qui bat
+      if (cell.lift) {
+        ctx.fillStyle = `rgba(170, 110, 255, ${0.12 + beat * 0.16})`
+        ctx.fillRect(x, y, tile, tile)
+        brackets(x, y, `rgba(214, 168, 255, ${0.75 + beat * 0.25})`, px * 2, px)
       }
 
       // cible choisie quand plusieurs sont à portée : crochets dorés
@@ -1240,6 +1525,235 @@ export function createCaveRenderer(canvas) {
     }
   }
 
+  /* ───────── Outils, bombes et murs fissurés ───────── */
+  /** Des éclats de la couleur `color` giclent de la case (x, y) ; `big` : la ressource a cédé. */
+  function chipBurst(x, y, color, count, big = false) {
+    const [r, g, b] = color
+    for (let n = 0; n < count; n += 1) {
+      const angle = -Math.PI / 2 + (Math.random() - 0.5) * Math.PI * (big ? 2 : 1.3)
+      const speed = (big ? 1.2 : 0.9) + Math.random() * (big ? 2.4 : 1.6)
+      const shade = 0.7 + Math.random() * 0.5
+      puff(x + 0.5 + (Math.random() - 0.5) * 0.3, y + 0.5 + (Math.random() - 0.5) * 0.2, {
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 0.6,
+        span: 0.35 + Math.random() * 0.35,
+        color: [Math.min(255, Math.round(r * shade)), Math.min(255, Math.round(g * shade)), Math.min(255, Math.round(b * shade))],
+        size: n % 3 === 0 ? 2 : 1,
+        gravity: 5,
+      })
+    }
+  }
+
+  /** Un mur s'effondre sur la case (x, y) : blocs de pierre et poussière. */
+  function rubbleBurst(x, y) {
+    for (let n = 0; n < 30; n += 1) {
+      const angle = Math.random() * Math.PI * 2
+      const speed = 0.6 + Math.random() * 2.6
+      const stone = n % 3 !== 0
+      puff(x + 0.5 + (Math.random() - 0.5) * 0.5, y + 0.5 + (Math.random() - 0.5) * 0.5, {
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1,
+        span: 0.5 + Math.random() * 0.6,
+        color: stone ? [118, 108, 96] : [206, 194, 170],
+        size: stone ? 2 : 1,
+        gravity: stone ? 5 : 0.5,
+      })
+    }
+  }
+
+  /** Suit les coups portés aux ressources : à chaque coup des éclats, au dernier une gerbe. */
+  function syncWorks(scene, now) {
+    const calm = scene.reducedMotion
+    const seen = new Set()
+    for (const cell of scene.cells) {
+      const work = cell.work
+      if (!work || !cell.discovered) continue
+      const key = `${cell.x},${cell.y}`
+      seen.add(key)
+      let entry = works.get(key)
+      if (!entry) {
+        // vue pour la première fois : pas d'éclats pour les coups déjà donnés
+        entry = { x: cell.x, y: cell.y, hits: work.hits, crits: work.crits, chips: work.chips, at: -1e9 }
+        works.set(key, entry)
+        continue
+      }
+      if (work.hits > entry.hits) {
+        entry.at = now
+        if (!calm) chipBurst(cell.x, cell.y, work.chips, 9)
+      }
+      if (work.crits > entry.crits && !calm) {
+        // coup heureux : une gerbe dorée
+        for (let n = 0; n < 12; n += 1) puff(cell.x + 0.5, cell.y + 0.4, { vx: (Math.random() - 0.5) * 2.6, vy: -1 - Math.random() * 2, span: 0.5 + Math.random() * 0.4, color: [255, 226, 120], size: n % 2 ? 2 : 1, gravity: 3 })
+      }
+      Object.assign(entry, { hits: work.hits, crits: work.crits, chips: work.chips })
+    }
+    for (const [key, entry] of works) {
+      if (seen.has(key)) continue
+      works.delete(key)
+      // la ressource a cédé sous le dernier coup
+      const cell = scene.cells[entry.y * cols + entry.x]
+      if (!calm && cell?.discovered) chipBurst(entry.x, entry.y, entry.chips, 24, true)
+    }
+  }
+
+  /** Les murs fissurés (une lézarde, de la poussière qui s'en échappe) et les gravats des murs tombés. */
+  function drawCracks(scene, now) {
+    for (const cell of scene.cells) {
+      if (!cell.crack || !cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      const entry = fxState(`crack:${cell.x},${cell.y}`, cell.crack, now)
+      if (cell.crack === 'broken') {
+        if (entry.done === false && entry.prev === 'standing') {
+          entry.done = true
+          if (!scene.reducedMotion) rubbleBurst(cell.x, cell.y)
+        }
+        for (const [ax, ay, aw, ah, color] of RUBBLE_ART) art(x, y, ax, ay, aw, ah, color)
+        continue
+      }
+      const flip = hash2(cell.x, cell.y, 9) > 0.5
+      const at = (ax) => (flip ? 15 - ax : ax)
+      const side = flip ? -1 : 1
+      // la lèvre claire de la fente, puis la fente elle-même, plus large en son milieu
+      for (const [ax, ay] of CRACK_TRUNK) art(x, y, at(ax) + side * (ay >= 3 && ay <= 12 ? 2 : 1), ay, 1, 1, 'rgba(246, 230, 196, 0.78)')
+      for (const [ax, ay] of CRACK_BRANCHES) art(x, y, at(ax), ay - 1, 1, 1, 'rgba(246, 230, 196, 0.4)')
+      for (const [ax, ay] of [...CRACK_TRUNK, ...CRACK_BRANCHES]) art(x, y, at(ax), ay, 1, 1, '#070403')
+      for (const [ax, ay] of CRACK_TRUNK) if (ay >= 3 && ay <= 12) art(x, y, at(ax) + side, ay, 1, 1, '#070403')
+      // derrière, il y a quelque chose : une lueur passe par la fente, par moments
+      const glow = scene.reducedMotion ? 0.3 : Math.max(0, Math.sin(now / 620 + hash2(cell.x, cell.y, 5) * 6.28)) * 0.75
+      if (glow > 0.02) for (const [ax, ay] of CRACK_TRUNK) if (ay >= 4 && ay <= 11) art(x, y, at(ax) + (ay % 2 ? side : 0), ay, 1, 1, `rgba(255, 204, 110, ${glow.toFixed(2)})`)
+      // des éclats de pierre déjà tombés à son pied
+      for (const [ax, ay, aw, ah, color] of CRACK_PEBBLES) art(x, y, at(ax) - (flip ? aw - 1 : 0), ay, aw, ah, color)
+      if (!scene.reducedMotion) {
+        const cycle = (now / 2600 + hash2(cell.x, cell.y, 3)) % 1
+        if (cycle < 0.03 && Math.random() < 0.5) {
+          puff(cell.x + 0.3 + Math.random() * 0.4, cell.y + 0.3 + Math.random() * 0.5, { vx: (Math.random() - 0.5) * 0.3, vy: 0.4 + Math.random() * 0.5, span: 0.7, color: [222, 208, 178], size: 1, gravity: 1.5 })
+        }
+      }
+    }
+  }
+
+  /** Les explosions nouvelles : secousse, murs qui tombent. Celles qu'on trouve en arrivant ont déjà eu lieu. */
+  function syncBlasts(scene, now) {
+    const list = scene.blasts ?? []
+    if (!blastsSeen) {
+      blastsSeen = new Set(list.map((blast) => blast.id))
+      return
+    }
+    for (const blast of list) {
+      if (blastsSeen.has(blast.id)) continue
+      blastsSeen.add(blast.id)
+      blasts.set(blast.id, { ...blast, start: now })
+      if (scene.reducedMotion) continue
+      shake = { start: now, power: tile * 0.16 }
+      for (const [bx, by] of blast.broken ?? []) rubbleBurst(bx, by)
+    }
+  }
+
+  /** Le souffle : une boule de feu par case de la croix, du centre vers le bout des bras, puis la fumée. */
+  function drawBlasts(scene, now) {
+    if (!blasts.size) return
+    const px = Math.max(1, Math.round(tile / ART))
+    for (const [id, blast] of blasts) {
+      const age = now - blast.start
+      let alive = false
+      for (const [cx, cy] of blast.cells) {
+        const reach = Math.abs(cx - blast.x) + Math.abs(cy - blast.y)
+        const t = (age - reach * BLAST_ARM_MS) / BLAST_MS
+        if (t < 1) alive = true
+        if (t < 0 || t >= 1) continue
+        const x = cx * tile
+        const y = cy * tile
+        const grow = scene.reducedMotion ? 1 : 0.5 + 0.7 * (1 - (1 - t) * (1 - t))
+        const size = Math.max(px, Math.round((tile * grow) / px) * px)
+        const ox = Math.round(x + (tile - size) / 2)
+        const oy = Math.round(y + (tile - size) / 2)
+        const cut = Math.round(size / 4 / px) * px
+        ctx.globalCompositeOperation = 'lighter'
+        // orange qui rougit en s'éteignant
+        ctx.fillStyle = `rgba(255, ${Math.round(120 + 110 * (1 - t))}, ${Math.round(30 + 150 * Math.max(0, 1 - t * 2.5))}, ${(1 - t) * 0.95})`
+        ctx.fillRect(ox + cut, oy, size - cut * 2, size)
+        ctx.fillRect(ox, oy + cut, size, size - cut * 2)
+        // le cœur, presque blanc
+        const core = Math.round((size * 0.6 * (1 - t)) / px) * px
+        if (core > 0) {
+          ctx.fillStyle = `rgba(255, 250, 222, ${1 - t})`
+          ctx.fillRect(Math.round(x + (tile - core) / 2), Math.round(y + (tile - core) / 2), core, core)
+        }
+        ctx.globalCompositeOperation = 'source-over'
+        if (!scene.reducedMotion && Math.random() < 0.55) {
+          puff(cx + Math.random(), cy + Math.random(), t < 0.5
+            ? { vx: (Math.random() - 0.5) * 2.6, vy: -0.5 - Math.random() * 2, span: 0.3 + Math.random() * 0.3, color: [255, Math.round(170 + Math.random() * 70), 60], size: 2, gravity: 2 }
+            : { vx: (Math.random() - 0.5) * 0.6, vy: -0.4 - Math.random() * 0.6, span: 0.7 + Math.random() * 0.5, color: [78, 72, 68], size: 2, gravity: -0.3 })
+        }
+      }
+      if (!alive) blasts.delete(id)
+    }
+  }
+
+  /** Au-dessus de tout : l'avancée de la récolte d'une ressource, et le compte à rebours d'une mèche. */
+  function drawWorks(scene, now) {
+    const px = Math.max(1, Math.round(tile / ART))
+    for (const cell of scene.cells) {
+      if (!cell.discovered) continue
+      const x = cell.x * tile
+      const y = cell.y * tile
+      const work = cell.work
+      if (work && (work.progress > 0 || work.busy)) {
+        // une jauge qui se remplit le temps de la récolte : dorée tant qu'on y travaille, terne quand on l'a lâchée
+        const entry = works.get(`${cell.x},${cell.y}`)
+        let shown = work.progress
+        if (entry) {
+          // (l'avancée arrive par paliers, surtout chez un invité : la jauge la rattrape sans à-coups)
+          const from = entry.bar ?? work.progress
+          const catchUp = Math.min(1, Math.max(0, now - (entry.barAt ?? now)) / 90)
+          shown = work.progress < from || scene.reducedMotion ? work.progress : from + (work.progress - from) * catchUp
+          entry.bar = shown
+          entry.barAt = now
+        }
+        const unit = px * 2
+        const wide = Math.max(unit * 4, Math.round((tile * 0.8) / px) * px)
+        const gx = Math.round(x + (tile - wide) / 2)
+        const gy = Math.round(y - px)
+        ctx.fillStyle = 'rgba(10, 6, 14, 0.82)'
+        ctx.fillRect(gx - px, gy - px, wide + px * 2, unit + px * 2)
+        ctx.fillStyle = '#4a3a2a'
+        ctx.fillRect(gx, gy, wide, unit)
+        const fill = Math.min(wide, Math.max(work.busy ? px : 0, Math.round((wide * shown) / px) * px))
+        ctx.fillStyle = work.busy ? '#ffd75a' : '#a8853c'
+        ctx.fillRect(gx, gy, fill, unit)
+        if (work.busy && fill > 0 && !scene.reducedMotion) {
+          // la tête de la jauge scintille tant que l'outil travaille
+          ctx.fillStyle = Math.floor(now / 140) % 2 ? '#fff6c8' : '#ffe894'
+          ctx.fillRect(gx + fill - px, gy, px, unit)
+        }
+      }
+      const bomb = cell.bomb
+      if (bomb) {
+        // la mèche : les secondes qu'il reste, dans une pastille qui rougit et bat de plus en plus vite
+        const digit = DIGITS[Math.max(1, Math.min(3, bomb.fuse))]
+        const unit = px * 2
+        const wide = 3 * unit
+        const high = 5 * unit
+        const pulse = scene.reducedMotion ? 0 : Math.round(Math.abs(Math.sin(now / (bomb.fuse <= 1 ? 90 : 190))) * px * 2)
+        const gx = Math.round(x + (tile - wide) / 2)
+        const gy = Math.round(y - high - px * 3) - pulse
+        ctx.fillStyle = 'rgba(10, 6, 14, 0.86)'
+        ctx.fillRect(gx - unit, gy - unit, wide + unit * 2, high + unit * 2)
+        ctx.fillStyle = bomb.fuse <= 1 ? '#ff5a3c' : bomb.fuse === 2 ? '#ffa23c' : '#ffd75a'
+        for (let j = 0; j < digit.length; j += 1) {
+          for (let i = 0; i < 3; i += 1) {
+            if (digit[j][i] === 'o') ctx.fillRect(gx + i * unit, gy + j * unit, unit, unit)
+          }
+        }
+        // les étincelles de la mèche
+        if (!scene.reducedMotion && Math.random() < 0.5) {
+          puff(cell.x + 0.6 + Math.random() * 0.12, cell.y + 0.14, { vx: (Math.random() - 0.5) * 1.2, vy: -0.6 - Math.random(), span: 0.25 + Math.random() * 0.2, color: [255, Math.round(200 + Math.random() * 50), 90], size: 1, gravity: 3 })
+        }
+      }
+    }
+  }
+
   function drawPuffs(scene, dt) {
     if (!puffs.length) return
     const px = Math.max(1, Math.round(tile / ART))
@@ -1282,7 +1796,12 @@ export function createCaveRenderer(canvas) {
     ctx.imageSmoothingEnabled = false
     ctx.drawImage(terrain, 0, 0, canvas.width, canvas.height)
     drawWater(scene, now)
+    syncGearFx(scene, now)
+    drawGearFloor(scene, now)
     drawTrapFloor(scene, now)
+    drawCracks(scene, now)
+    syncWorks(scene, now)
+    syncBlasts(scene, now)
 
     const sprites = []
     cellSprites(sprites, scene, now)
@@ -1297,15 +1816,19 @@ export function createCaveRenderer(canvas) {
     // rappel non éclairé : entités et héros restent lisibles hors du halo
     ctx.globalCompositeOperation = 'source-over'
     drawSprites(sprites, scene.night ? 0.14 : 0.42, false)
+    drawDarkness(scene, now)
+    drawLifts(scene, now)
     drawGates(scene, now, 0.5)
     drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
+    drawBlasts(scene, now)
     drawFields(scene, now)
     drawHaze(scene, now)
     drawMist(scene, now)
     drawBeacons(scene, now)
     drawSnares(scene)
     drawMarkers(scene, now)
+    drawWorks(scene, now)
     drawAllyNames(scene)
     if (withParticles) {
       drawPuffs(scene, dt)
@@ -1328,6 +1851,12 @@ export function createCaveRenderer(canvas) {
       // d'autres cases : les pièges qu'on y voit n'ont pas de transition en cours
       trapFx.clear()
       rocks.clear()
+      works.clear()
+      blasts.clear()
+      blastsSeen = null
+      gearFx.clear()
+      gearFxSeen = null
+      wakes.clear()
       puffs.length = 0
       shake = null
     }
@@ -1341,6 +1870,14 @@ export function createCaveRenderer(canvas) {
         }
         shotCtx.drawImage(canvas, 0, 0)
         slide = { start: now, dir: part > view.part ? 1 : -1 }
+        // (l'image figée a noté les ressources et les explosions de la partie quittée : la nouvelle repart de zéro)
+        works.clear()
+        blasts.clear()
+        blastsSeen = null
+        gearFx.clear()
+        gearFxSeen = null
+        wakes.clear()
+        puffs.length = 0
       }
       dust.length = 0
       embers.length = 0

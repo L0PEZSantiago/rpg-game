@@ -800,6 +800,37 @@ button.rpg-node.rpg-node.is-on:hover:enabled {
   color: var(--hp-hi);
 }
 
+/* Un matériau qui se vend (tente du campement, étal du marchand ambulant) : la pastille est un bouton,
+   avec son prix. Ici, et non dans un écran : la tente et le panneau du marchand la montrent tous deux. */
+.rpg-cost.sell-chip {
+  border: 0;
+  font-family: var(--font-ui);
+  font-size: 1rem;
+  cursor: pointer;
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-lo);
+}
+
+.rpg-cost.sell-chip:hover,
+.rpg-cost.sell-chip:focus-visible {
+  filter: brightness(1.25);
+}
+
+.rpg-cost.sell-chip:active {
+  transform: translateY(1px);
+}
+
+.sell-chip__coin {
+  flex: none;
+  width: 1em;
+  height: 1em;
+  margin-left: 0.35em;
+  image-rendering: pixelated;
+}
+
+.rpg-cost .sell-chip__price {
+  color: var(--gold-hi);
+}
+
 /* ───────── Bourse (or possédé) ───────── */
 .rpg-purse {
   display: inline-flex;
@@ -921,6 +952,14 @@ button.rpg-node.rpg-node.is-on:hover:enabled {
 
 .rpg-choice--gold.rpg-choice:active:enabled {
   border-image-source: var(--img-btn-gold-down);
+}
+
+/* (une icône dessinée en fond, comme celles des matériaux : même place, même taille qu'une image) */
+.rpg-choice > .tk-choices__icon {
+  grid-area: icon;
+  width: calc(var(--px-ui) * 16);
+  height: calc(var(--px-ui) * 16);
+  image-rendering: pixelated;
 }
 
 .rpg-choice > img {

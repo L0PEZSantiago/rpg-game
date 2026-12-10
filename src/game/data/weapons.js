@@ -30,7 +30,7 @@ const CRAFTED_WEAPON_NOUNS = {
   instrument: 'Luth',
   mace: 'Masse',
 }
-const CRAFTED_WEAPON_TIERS = { uncommon: 'd’apprenti', rare: 'de maître', epic: 'runique' }
+const CRAFTED_WEAPON_TIERS = { uncommon: 'd’apprenti', rare: 'de maître', epic: 'runique', legendary: 'du Voile' }
 
 export function craftedWeaponName(weaponType, rarity) {
   const noun = CRAFTED_WEAPON_NOUNS[weaponType] ?? WEAPON_TYPES[weaponType]?.label ?? 'Arme'

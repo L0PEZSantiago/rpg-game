@@ -9,7 +9,8 @@ import { trimmedIcon } from '../icons/trimIcon'
  * du résultat, coûts en pastilles « possédé / requis », bouton de fabrication.
  *
  *   recipes : fiches d'objets + { costs: [{ material, label, needed, owned, enough, style }],
- *                                 craftable, forge, dim }
+ *                                 craftable, forge, dim, locked }
+ *             locked : ce qu'il faut pour l'apprendre (« Niveau 2 ») — la recette se voit, sous clé
  *   tabs    : [{ value, label, icon? }] (filtre) ; filter : valeur active
  */
 defineProps({
@@ -62,7 +63,8 @@ function craft(recipe) {
         </div>
       </template>
       <template #actions="{ item }">
-        <span class="recipes__go" v-tip="item.craftable ? '' : 'Il manque des matériaux'">
+        <p v-if="item.locked" class="recipes__locked"><img :src="GLYPHS.lock" alt="" />{{ item.locked }}</p>
+        <span v-else class="recipes__go" v-tip="item.craftable ? '' : 'Il manque des matériaux'">
           <RpgButton variant="gold" size="sm" :icon="GLYPHS.hammer" :disabled="!item.craftable" @click="craft(item)">
             {{ item.forge ? 'Forger' : 'Fabriquer' }}
           </RpgButton>
@@ -78,6 +80,22 @@ function craft(recipe) {
   display: grid;
   gap: calc(var(--px-ui) * 4);
   min-height: 0;
+}
+
+/* la fiche d'une recette porte ses coûts sous la description : plus haute que celle d'un simple objet,
+   pour qu'une pièce d'équipement à cinq matériaux les montre tous sans défiler */
+@media (min-width: 761px) and (min-height: 521px) {
+  .recipes .picker--side .picker__detail {
+    min-height: 360px;
+  }
+}
+
+/* au campement, sur un téléphone bas : deux rangées de recettes (la suite défile), pour que la fiche
+   et son bouton restent à l'écran même quand la forge propose une vingtaine de pièces */
+@media (max-width: 760px) and (max-height: 700px) {
+  .camp .recipes .picker--side .picker__bag {
+    max-height: calc(var(--slot) * 2.35 + var(--px-ui) * 14);
+  }
 }
 
 .recipes__tabs {
@@ -98,5 +116,20 @@ function craft(recipe) {
 
 .recipes__go .rpg-btn {
   flex: 1 1 auto;
+}
+
+.recipes__locked {
+  display: flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 3);
+  margin: 0;
+  color: var(--text-dim);
+  font: 700 1rem/1.2 var(--font-ui);
+}
+
+.recipes__locked img {
+  width: 20px;
+  height: 20px;
+  image-rendering: pixelated;
 }
 </style>

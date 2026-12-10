@@ -248,6 +248,39 @@
   pointer-events: none;
 }
 
+/* des matériaux gagnés (récolte) : une pastille par matériau, sur la même ligne */
+.gs-info:has(.gs-gain) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 8);
+}
+
+.gs-gain {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(var(--px-ui) * 2);
+  color: var(--text);
+  font-weight: 700;
+  animation: gs-gain-in 260ms steps(5) both;
+}
+
+.gs-gain b {
+  color: var(--xp-hi);
+}
+
+.gs-gain .rpg-mat {
+  flex: none;
+}
+
+@keyframes gs-gain-in {
+  0% {
+    opacity: 0;
+    translate: 0 calc(var(--px-ui) * 4);
+  }
+}
+
 /* le héros est dans la moitié basse de la carte : le message passe en haut, pour ne pas le cacher */
 .gs-info.gs-info--top {
   top: var(--gs-view-top);
@@ -475,43 +508,185 @@
   height: var(--size);
 }
 
-/* le sort de terrain : prêt, il luit ; lancé, il s'éteint sous un sablier (il attend un combat, le campement, un niveau) */
+/*
+ * Le sort de terrain : un médaillon d'or plus grand que la torche. Prêt, il luit ; il ne peut pas partir
+ * maintenant, il s'assombrit sous un cadenas ; lancé, il s'éteint sous un sablier (il attend un combat, le
+ * campement, un niveau). Quand il redevient prêt, il bondit et un anneau s'en échappe. Le « ? » ouvre sa fiche.
+ */
+.gs-skill-box {
+  position: relative;
+  display: inline-grid;
+  flex: none;
+}
+
 .gs .gs-skill.rpg-ibtn {
-  --size: calc(var(--px-ui) * 26);
+  --size: calc(var(--px-ui) * 32);
   position: relative;
   width: var(--size);
   height: var(--size);
+  background-image: var(--img-medallion-gold);
+  -webkit-touch-callout: none;
+  user-select: none;
+}
+
+.gs .gs-skill.rpg-ibtn:hover:enabled {
+  background-image: var(--img-medallion-gold);
 }
 
 .gs .gs-skill .rpg-ibtn__icon {
+  width: 66%;
+  height: 66%;
   image-rendering: pixelated;
 }
 
 .gs .gs-skill.is-ready {
   filter: drop-shadow(0 0 calc(var(--px-ui) * 3) rgba(140, 222, 255, 0.9));
+  animation: gs-skill-glow 2.4s steps(8) infinite;
 }
 
-.gs .gs-skill:not(.is-ready) .rpg-ibtn__icon {
-  filter: grayscale(1) brightness(0.5);
+/* (pas maintenant : on reconnaît encore le sort, mais il ne luit plus) */
+.gs .gs-skill.is-blocked {
+  background-image: var(--img-medallion);
+}
+
+.gs .gs-skill.is-blocked .rpg-ibtn__icon {
+  filter: brightness(0.6) saturate(0.6);
+}
+
+/* (lancé : éteint) */
+.gs .gs-skill.is-spent {
+  background-image: var(--img-medallion-stone, var(--img-medallion));
+}
+
+.gs .gs-skill.is-spent .rpg-ibtn__icon {
+  filter: grayscale(1) brightness(0.45);
 }
 
 .gs-skill__wait {
   position: absolute;
-  right: 12%;
-  bottom: 12%;
-  width: 38%;
-  height: 38%;
+  right: 8%;
+  bottom: 8%;
+  width: 40%;
+  height: 40%;
   image-rendering: pixelated;
   filter: drop-shadow(0 0 2px #000);
+}
+
+.gs .gs-skill__help {
+  position: absolute;
+  top: calc(var(--px-ui) * -3);
+  left: calc(var(--px-ui) * -3);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: calc(var(--px-ui) * 13);
+  height: calc(var(--px-ui) * 13);
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  padding: 0;
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-hi), 0 0 0 calc(var(--px-ui) * 2) #000;
+  color: var(--gold-hi);
+  font: 700 0.95rem/1 var(--font-ui);
+  cursor: pointer;
+  transform: none;
+}
+
+.gs .gs-skill__help:hover:enabled {
+  background: var(--wood-700);
+  filter: brightness(1.2);
+  transform: none;
+}
+
+/* il redevient prêt : un bond, et un anneau bleu qui s'élargit */
+.gs-skill-box.is-back .gs-skill {
+  animation: gs-skill-back 520ms steps(6) 2;
+}
+
+.gs-skill-box.is-back::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 calc(var(--px-ui) * 2) rgba(140, 222, 255, 0.95);
+  pointer-events: none;
+  animation: gs-skill-ring 800ms steps(8) 2 both;
+}
+
+@keyframes gs-skill-glow {
+  50% {
+    filter: drop-shadow(0 0 calc(var(--px-ui) * 5) rgba(170, 235, 255, 1)) brightness(1.12);
+  }
+}
+
+@keyframes gs-skill-back {
+  40% {
+    scale: 1.22;
+    filter: drop-shadow(0 0 calc(var(--px-ui) * 6) rgba(190, 240, 255, 1)) brightness(1.3);
+  }
+}
+
+@keyframes gs-skill-ring {
+  from {
+    opacity: 1;
+    scale: 0.8;
+  }
+
+  to {
+    opacity: 0;
+    scale: 1.9;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gs .gs-skill.is-ready,
+  .gs-skill-box.is-back .gs-skill,
+  .gs-skill-box.is-back::after {
+    animation: none;
+  }
 }
 
 .gs-mod--stealth {
   color: #d9c8ff;
 }
 
-.gs .gs-action.is-ready {
+.gs .gs-action.is-ready,
+.gs .gs-torch.is-ready {
   background-image: var(--img-medallion-gold);
   animation: gs-action-pulse 1.4s steps(6) infinite;
+}
+
+/* Récolte en cours : un voile sombre recule autour du bouton à mesure qu'elle avance, et une pastille
+   compte les secondes qu'il reste. Le bouton ne change pas de taille. */
+.gs .gs-action.is-busy {
+  background-image: var(--img-medallion-gold);
+}
+
+.gs .gs-action.is-busy::after {
+  content: '';
+  position: absolute;
+  inset: calc(var(--px-ui) * 2);
+  border-radius: 50%;
+  background: conic-gradient(transparent calc(var(--busy, 0) * 1turn), rgba(10, 6, 14, 0.66) 0);
+  pointer-events: none;
+}
+
+.gs-action__left {
+  position: absolute;
+  top: calc(var(--px-ui) * -3);
+  right: calc(var(--px-ui) * -3);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: calc(var(--px-ui) * 11);
+  height: calc(var(--px-ui) * 11);
+  border-radius: 50%;
+  padding: 0 calc(var(--px-ui) * 2);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-hi), 0 0 0 calc(var(--px-ui) * 2) #000;
+  color: var(--gold-hi);
+  font: 700 0.9rem/1 var(--font-ui);
 }
 
 /* PNJ qui n'a plus rien à offrir : bouton éteint, coche à la place de l'icône */
@@ -523,6 +698,34 @@
 .gs .gs-torch:disabled {
   filter: grayscale(0.9) brightness(0.7);
   opacity: 0.7;
+}
+
+/* la bombe : même médaillon que la torche, le nombre qu'il en reste dans le coin */
+.gs .gs-bomb.rpg-ibtn {
+  position: relative;
+}
+
+.gs .gs-bomb .rpg-ibtn__icon {
+  width: 70%;
+  height: 70%;
+  image-rendering: pixelated;
+}
+
+/* (en haut : sur un petit téléphone, le bas du bouton passe sous la barre de menus) */
+.gs-bomb__count {
+  position: absolute;
+  top: calc(var(--px-ui) * -3);
+  right: calc(var(--px-ui) * -3);
+  display: grid;
+  place-items: center;
+  min-width: calc(var(--px-ui) * 11);
+  height: calc(var(--px-ui) * 11);
+  border-radius: 50%;
+  padding: 0 calc(var(--px-ui) * 2);
+  background: var(--wood-900);
+  box-shadow: 0 0 0 var(--px-ui) var(--gold-hi), 0 0 0 calc(var(--px-ui) * 2) #000;
+  color: var(--gold-hi);
+  font: 700 0.9rem/1 var(--font-ui);
 }
 
 @keyframes gs-action-pulse {
@@ -641,6 +844,17 @@
 
 .gs-mat.is-none {
   opacity: 0.38;
+}
+
+/* la ceinture : les outils à leur rang, les bombes */
+.gs-belt__icon {
+  width: 86%;
+  height: 86%;
+  image-rendering: pixelated;
+}
+
+.gs-mat.is-none .gs-belt__icon {
+  filter: grayscale(1) brightness(0.6);
 }
 
 .gs-mat__qty {
@@ -976,19 +1190,23 @@
     flex-direction: row-reverse;
   }
 
-  /* l'interaction au-dessus ; dessous, le sort de terrain et la torche côte à côte */
+  /* l'interaction et le sort de terrain au-dessus ; dessous, la torche et la bombe */
   .gs-controls__actions {
     display: grid;
-    grid-template-areas: 'action action' 'skill torch';
+    grid-template-areas: 'skill action' 'torch bomb';
     align-items: center;
     justify-items: center;
+  }
+
+  .gs-controls__actions .gs-torch.gs-bomb {
+    grid-area: bomb;
   }
 
   .gs-controls__actions .gs-action {
     grid-area: action;
   }
 
-  .gs-controls__actions .gs-skill {
+  .gs-controls__actions .gs-skill-box {
     grid-area: skill;
   }
 
@@ -1231,18 +1449,61 @@
   }
 }
 
-/* téléphone : le titre prend la largeur, la pastille de niveaux passe en bas du cadre */
+/* téléphone : le titre prend la largeur du cadre, les pastilles se rangent au-dessus de lui */
 @media (max-width: 900px) and (orientation: portrait) {
-  /* les pastilles pendent sous le cadre : rien ne touche la carte */
+  /* les pastilles tiennent entre le bandeau et le cartouche du nom : rien ne touche la carte */
   .gs-map__levels.rpg-chip,
   .gs-map__edge {
-    top: 100%;
-    bottom: auto;
+    top: auto;
+    bottom: calc(100% + var(--px) * 9);
   }
 
-  /* (leur place, entre la carte et ce qui suit) */
+  /* (leur place : ce que la carte gardait sous elle pour les pastilles, pas un pixel de plus) */
   .gs .gs-map {
-    margin-bottom: 1.6rem;
+    margin-top: calc(var(--px) * 4 + 1.7rem);
+  }
+
+  /* un état du héros s'affiche : la pastille des niveaux lui laisse la ligne, et les états se disent en court */
+  .gs-map:has(.gs-map__edge > .gs-mod) .gs-map__levels.rpg-chip,
+  .gs-mod__more {
+    display: none;
+  }
+}
+
+/*
+ * Téléphone : dépliée, la liste des règles prend la place du bandeau (vie, mana, or), tout en haut de
+ * l'écran. Rien ne descend sur la carte. Le cadre de la carte passe devant le bandeau le temps de la
+ * lecture, et la liste a sa propre croix puisqu'elle peut couvrir sa pastille.
+ */
+.gs .gs-rules__close.rpg-modal__close {
+  display: none;
+}
+
+@media (max-width: 900px) {
+  .gs .gs-map:has(.gs-rules.is-open) {
+    z-index: calc(var(--z-hud) + 1);
+  }
+
+  .gs-rules__list {
+    top: var(--gs-rules-y, auto);
+    left: var(--gs-rules-x, 0);
+    display: flex;
+    flex-wrap: wrap;
+    align-content: center;
+    align-items: center;
+    box-sizing: border-box;
+    width: var(--gs-hud-w, max-content);
+    max-width: none;
+    min-height: var(--gs-hud-h, 0);
+    padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 22) calc(var(--px-ui) * 3) calc(var(--px-ui) * 4);
+    background: var(--wood-900);
+    box-shadow: inset 0 0 0 calc(var(--px-ui) * 1) var(--wood-400), 0 0 0 calc(var(--px-ui) * 1) #000;
+  }
+
+  .gs .gs-rules__close.rpg-modal__close {
+    display: block;
+    top: calc(var(--px-ui) * 3);
+    right: calc(var(--px-ui) * 3);
   }
 }
 
@@ -1259,6 +1520,13 @@
 
   .gs .gs-dock-btn {
     --coin: 32px;
+  }
+}
+
+/* téléphone pas très haut : le sort de terrain garde la taille de la torche, pas un pixel de plus sous le joystick */
+@media (max-width: 900px) and (orientation: portrait) and (max-height: 700px) {
+  .gs .gs-skill.rpg-ibtn {
+    --size: calc(var(--px-ui) * 26);
   }
 }
 
@@ -1336,6 +1604,10 @@
     --size: calc(var(--px-ui) * 30);
   }
 
+  .gs .gs-skill.rpg-ibtn {
+    --size: calc(var(--px-ui) * 28);
+  }
+
   .gs-dock-mobile {
     top: 0;
     left: auto;
@@ -1399,7 +1671,8 @@
     animation: none;
   }
 
-  .gs .gs-action.is-ready {
+  .gs .gs-action.is-ready,
+  .gs .gs-torch.is-ready {
     animation: none;
   }
 }

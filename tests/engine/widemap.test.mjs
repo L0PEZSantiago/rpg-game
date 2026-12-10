@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, calmFloor, campaignProblems, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
+import { botsFor, calmFloor, campaignProblems, openPlan, saved, seeded, useGame, withoutCoop } from './lib/harness.mjs'
 
 const game = useGame()
 
@@ -75,6 +75,7 @@ test('en solo, les cartes ne changent pas', () => {
 
 test('à plusieurs, chaque carte de la progression reçoit une deuxième partie reliée à la première', () => {
   const { engine, data } = game
+  const mouths = { all: 0, onNode: 0 }
   for (const mapId of data.MAP_ORDER) {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       seeded(seed, () => {
@@ -99,14 +100,18 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         const gates = gatesOf(state)
         assert.ok(gates.length >= 1 && gates.length <= 2, `${label} : ${gates.length} passage(s)`)
         if (gates.length === 2) assert.ok(Math.abs(gates[0] - gates[1]) >= 4, `${label} : deux passages éloignés`)
-        // on n'a pas à marcher sur un portail, un PNJ ou un coffre pour atteindre un passage
-        const special = [before.start, before.exit, before.secretPortal, before.backPortal, before.campPortal, ...before.npcs, ...before.chests, ...before.resources, ...before.traps]
+        // on n'a pas à marcher sur un portail, un PNJ, un coffre ou un piège pour atteindre un passage
+        const special = [before.start, before.exit, before.secretPortal, before.backPortal, before.campPortal, ...before.npcs, ...before.chests, ...before.traps]
           .filter(Boolean)
           .map((entity) => key(entity.x, entity.y))
+        // (un filon ou un arbre, on marche dessus : toléré quand les zones ne laissent pas d'autre ligne — rare)
+        const nodes = before.resources.map((entity) => key(entity.x, entity.y))
         for (const gate of gates) {
           let x = VIEW - 1
           while (before.tiles[gate][x] !== '.') x -= 1
           assert.ok(!special.includes(key(x, gate)), `${label} : le passage de la ligne ${gate} ne donne pas sur une case occupée (${x},${gate})`)
+          mouths.all += 1
+          if (nodes.includes(key(x, gate))) mouths.onNode += 1
         }
 
         // la première partie est intacte, à part les cases percées (des murs devenus du sol)
@@ -125,19 +130,21 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         assert.ok(state.tiles.every((row) => row[VIEW * 2 - 1] === '#'), `${label} : mur du fond`)
 
         // tout le sol de la deuxième partie se rejoint à pied depuis le départ
-        const after = reachableFrom(state.tiles, state.start)
+        const opened = openPlan(state)
+        const after = reachableFrom(opened, state.start)
         let floor = 0
         for (let y = 0; y < ROWS; y += 1) {
           for (let x = VIEW; x < VIEW * 2; x += 1) {
-            if (state.tiles[y][x] !== '.') continue
+            if (opened[y][x] !== '.') continue
             floor += 1
             assert.ok(after.has(key(x, y)), `${label} : case ${x},${y} de la deuxième partie accessible`)
           }
         }
-        assert.ok(floor >= 90, `${label} : ${floor} cases de sol dans la deuxième partie`)
+        // (une partie assemblée dont les zones ont des douves ou des cloisons en offre un peu moins qu'un tracé dessiné)
+        assert.ok(floor >= 80, `${label} : ${floor} cases de sol dans la deuxième partie`)
 
         // et elle n'ouvre rien de ce qui était fermé dans la première (murs à levier)
-        const reachBefore = reachableFrom(before.tiles, before.start)
+        const reachBefore = reachableFrom(openPlan(before), before.start)
         for (const cell of after) {
           const [x] = cell.split(',').map(Number)
           if (x >= VIEW || carved.includes(cell)) continue
@@ -145,14 +152,17 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         }
 
         // ce qui existait n'a pas bougé
-        for (const field of ['start', 'exit', 'secretPortal', 'backPortal', 'campPortal', 'traps', 'layoutVariant']) {
+        for (const field of ['start', 'exit', 'secretPortal', 'backPortal', 'campPortal', 'layoutVariant']) {
           assert.deepEqual(saved(state[field]), before[field], `${label} : ${field}`)
         }
+        // (les pièges : ceux de la première partie ; une zone à pics de la nouvelle partie apporte les siens)
+        assert.deepEqual(saved(state.traps.filter((trap) => trap.x < VIEW)), before.traps, `${label} : traps`)
+        assert.ok(state.traps.filter((trap) => trap.x >= VIEW).every((trap) => trap.type === 'spike' && state.tiles[trap.y][trap.x] === '.'), `${label} : dans la nouvelle partie, seulement les pics d’une zone`)
         // les PNJ sont les mêmes ; ceux que personne n'a rencontrés ont pu changer de place (voir plus bas)
         const strip = (npc) => ({ ...npc, x: 0, y: 0 })
         assert.deepEqual(saved(state.npcs).map(strip), before.npcs.map(strip), `${label} : mêmes PNJ`)
         // celui qui reste garde sa case ; celui qui déménage va dans la nouvelle partie, sur du sol qu'on rejoint à pied
-        const walkable = reachableFrom(state.tiles, state.start)
+        const walkable = reachableFrom(openPlan(state), state.start)
         state.npcs.forEach((npc, index) => {
           const was = before.npcs[index]
           if (npc.x === was.x && npc.y === was.y) return
@@ -167,8 +177,9 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         // peuplement de la deuxième partie
         // (à partir de la quatrième carte, le second boss vient en plus : voir twinboss.test.mjs)
         const arrived = state.enemies.slice(before.enemies.length)
-        const newEnemies = arrived.filter((enemy) => !enemy.isBoss)
-        assert.equal(arrived.length - newEnemies.length, data.MAP_ORDER.indexOf(mapId) >= engine.TWIN_BOSS_FROM_MAP_INDEX ? 1 : 0, `${label} : second boss`)
+        // (… comme ce que dessinent les zones à obstacles d'une partie assemblée : voir obstacles.test.mjs)
+        const newEnemies = arrived.filter((enemy) => !enemy.isBoss && !enemy.zone)
+        assert.equal(arrived.filter((enemy) => enemy.isBoss).length, data.MAP_ORDER.indexOf(mapId) >= engine.TWIN_BOSS_FROM_MAP_INDEX ? 1 : 0, `${label} : second boss`)
         const expected = Math.min(6, Math.max(2, data.MAPS[mapId].enemies.length))
         assert.equal(newEnemies.length, data.MAPS[mapId].enemies.length ? expected : 0, `${label} : monstres de la deuxième partie`)
         const templates = data.MAPS[mapId].enemies.map((spawn) => spawn.templateId)
@@ -181,11 +192,14 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
             assert.ok(Math.abs(enemy.x - VIEW) + Math.abs(enemy.y - gate) > 2, `${label} : pas de monstre au débouché d’un passage`)
           }
         }
-        const newChests = state.chests.slice(before.chests.length)
+        const newChests = state.chests.slice(before.chests.length).filter((chest) => !chest.zone)
         assert.equal(newChests.length, 1, `${label} : un coffre de plus`)
         assert.ok(newChests[0].x >= VIEW && newChests[0].opened === false && newChests[0].rarityBias, `${label} : coffre fermé dans la deuxième partie`)
-        const newResources = state.resources.slice(before.resources.length)
-        assert.equal(newResources.length, data.MAPS[mapId].resources?.length ? 2 : 0, `${label} : ressources de la deuxième partie`)
+        const newResources = state.resources.slice(before.resources.length).filter((resource) => !resource.zone && !data.OBSTACLE_WORKS[resource.type])
+        // deux à récolter comme dans la première, et le matériau du palier de la région (cristal, ossements, cocon)
+        const sure = data.REGIONAL_NODES.filter((rule) => rule.chance >= 1 && data.MAP_ORDER.indexOf(mapId) >= rule.fromMap)
+        assert.equal(newResources.length, (data.MAPS[mapId].resources?.length ? 2 : 0) + sure.length, `${label} : ressources de la deuxième partie`)
+        assert.deepEqual(newResources.map((resource) => resource.type).filter((type) => sure.some((rule) => rule.type === type)).sort(), sure.map((rule) => rule.type).sort(), `${label} : le matériau du palier dans la deuxième partie`)
         for (const resource of newResources) assert.ok(resource.x >= VIEW && resource.charges > 0 && resource.type, `${label} : ressource à récolter`)
         const taken = [...state.enemies.filter((enemy) => enemy.alive), ...state.chests, ...state.resources, ...state.npcs].map((entity) => key(entity.x, entity.y))
         assert.equal(new Set(taken).size, taken.length, `${label} : une seule chose par case`)
@@ -194,6 +208,7 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
       })
     }
   }
+  assert.ok(mouths.onNode <= mouths.all * 0.03, `un passage donne rarement sur un filon ou un arbre (${mouths.onNode} sur ${mouths.all})`)
 })
 
 test('les six tracés de deuxième partie sont utilisés, retournements compris', () => {
@@ -252,7 +267,7 @@ test('une partie par joueur présent : trois à trois, quatre à quatre, chacune
             }
           }
           // tout le sol de la nouvelle partie se rejoint à pied depuis le départ
-          const reach = reachableFrom(state.tiles, state.start)
+          const reach = reachableFrom(openPlan(state), state.start)
           let floor = 0
           for (let y = 0; y < ROWS; y += 1) {
             for (let x = VIEW * (parts - 1); x < VIEW * parts; x += 1) {
@@ -261,15 +276,16 @@ test('une partie par joueur présent : trois à trois, quatre à quatre, chacune
               assert.ok(reach.has(key(x, y)), `${label} : case ${x},${y} de la partie ${parts} accessible`)
             }
           }
-          assert.ok(floor >= 90, `${label} : ${floor} cases de sol dans la partie ${parts}`)
+          assert.ok(floor >= 80, `${label} : ${floor} cases de sol dans la partie ${parts}`)
           // elle est peuplée comme les autres : ses monstres, un coffre, de quoi récolter
           const fresh = (list, old) => list.slice(old.length)
           // (le second boss des cartes avancées, posé à la première arrivée, se compte à part)
-          const enemies = fresh(state.enemies, before.enemies).filter((enemy) => !enemy.isBoss)
+          // … comme ce que dessinent les zones à obstacles d'une partie assemblée (dormeurs, coffres : voir obstacles.test.mjs)
+          const enemies = fresh(state.enemies, before.enemies).filter((enemy) => !enemy.isBoss && !enemy.zone)
           const wanted = data.MAPS[mapId].enemies.length ? Math.min(6, Math.max(2, data.MAPS[mapId].enemies.length)) : 0
           assert.equal(enemies.length, wanted, `${label} : monstres de la partie ${parts}`)
           assert.ok(enemies.every((enemy) => partOf(enemy) === parts - 1 && enemy.alive && !enemy.isBoss && state.tiles[enemy.y][enemy.x] === '.'))
-          const chests = fresh(state.chests, before.chests)
+          const chests = fresh(state.chests, before.chests).filter((chest) => !chest.zone)
           assert.deepEqual(chests.map(partOf), [parts - 1], `${label} : un coffre dans la partie ${parts}`)
           assert.ok(fresh(state.resources, before.resources).every((entry) => partOf(entry) === parts - 1))
           assert.deepEqual(saved(state.enemies.slice(0, before.enemies.length)), before.enemies, `${label} : les monstres déjà là n’ont pas bougé`)
@@ -369,7 +385,7 @@ test('les PNJ que personne n’a rencontrés sont répartis au hasard entre les 
       engine.navigateToMap(run, 'p1', mapId)
       const state = run.world.maps[mapId]
       assert.equal(state.width, VIEW * 3)
-      const reach = reachableFrom(state.tiles, state.start)
+      const reach = reachableFrom(openPlan(state), state.start)
       const others = [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.chests, ...state.resources, ...state.enemies, ...state.traps].filter(Boolean).map((entity) => key(entity.x, entity.y))
       assert.ok(state.npcs.length >= data.MAPS[mapId].npcs.filter((npc) => (npc.spawnChance ?? 1) >= 1).length, 'tous les PNJ de la carte sont là')
       for (const npc of state.npcs) {
@@ -435,12 +451,12 @@ test('un passage ne part jamais d’une zone fermée de la première partie, et 
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
       const mapId = data.MAP_ORDER[0]
       const state = run.world.maps[mapId]
-      Object.assign(state, { tiles: [...tiles], start: { x: 2, y: 2 }, enemies: [], chests: [], resources: [], traps: [], npcs: [] })
+      Object.assign(state, { tiles: [...tiles], start: { x: 2, y: 2 }, enemies: [], chests: [], resources: [], traps: [], npcs: [], obstacles: [], obstacleLevers: [], cracks: [], barrels: [], passage: undefined })
       ;['exit', 'secretPortal', 'backPortal', 'campPortal'].forEach((portal, index) => {
         if (state[portal]) Object.assign(state[portal], spare[index])
       })
       engine.playerOf(run, 'p1').position = { x: 2, y: 2 }
-      assert.ok(!reachableFrom(state.tiles, state.start).has(pocket[0]), 'la poche est fermée au départ')
+      assert.ok(!reachableFrom(openPlan(state), state.start).has(pocket[0]), 'la poche est fermée au départ')
 
       engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
       withoutCoop(state)
@@ -448,7 +464,7 @@ test('un passage ne part jamais d’une zone fermée de la première partie, et 
       const gates = gatesOf(state)
       assert.ok(gates.length >= 1, `graine ${seed} : au moins un passage`)
       assert.ok(gates.every((y) => y < 4 || y > 6), `graine ${seed} : aucun passage contre la poche (lignes ${gates.join(', ')})`)
-      const reach = reachableFrom(state.tiles, state.start)
+      const reach = reachableFrom(openPlan(state), state.start)
       for (const cell of pocket) assert.ok(!reach.has(cell), `graine ${seed} : la poche ${cell} reste fermée`)
       for (let y = 0; y < ROWS; y += 1) {
         if (y >= 4 && y <= 6) assert.equal(state.tiles[y].slice(0, VIEW), tiles[y], `graine ${seed} : rien de percé sur la ligne ${y}`)
@@ -526,9 +542,10 @@ test('on passe d’une partie à l’autre à pied, par le bord', () => {
   }
 })
 
-test('à plusieurs, les nouveaux venus peuvent commencer dans la deuxième partie', () => {
+test('à plusieurs, les nouveaux venus peuvent commencer dans la deuxième partie — quand elle est du côté du départ', () => {
   const { engine, data } = game
   let inSecondPart = 0
+  let secondNear = 0
   for (let seed = 1; seed <= 20; seed += 1) {
     seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
@@ -536,11 +553,18 @@ test('à plusieurs, les nouveaux venus peuvent commencer dans la deuxième parti
       const state = run.world.maps[data.MAP_ORDER[0]]
       assert.deepEqual(engine.playerOf(run, 'p1').position, state.start, 'le premier garde le départ de la carte')
       assert.equal(state.tiles[bo.position.y][bo.position.x], '.')
-      assert.ok(reachableFrom(state.tiles, state.start).has(key(bo.position.x, bo.position.y)), 'les deux peuvent se rejoindre à pied')
-      if (bo.position.x >= VIEW) inSecondPart += 1
+      // il arrive du côté du départ : l'éboulis de la première carte tient encore, on ne le contourne pas
+      const near = reachableFrom(state.tiles, state.start)
+      assert.ok(near.has(key(bo.position.x, bo.position.y)), `graine ${seed} : Bo rejoint Ana sans rien ouvrir`)
+      // la deuxième partie se rattache du côté du départ quand elle le peut : Bo y commence alors
+      if ([...near].some((cell) => Number(cell.split(',')[0]) >= VIEW)) {
+        secondNear += 1
+        if (bo.position.x >= VIEW) inSecondPart += 1
+      }
     })
   }
-  assert.ok(inSecondPart >= 10, `${inSecondPart} départs sur 20 dans la deuxième partie`)
+  assert.ok(secondNear >= 5, `${secondNear} fois sur 20, la deuxième partie est du côté du départ`)
+  assert.equal(inSecondPart, secondNear, `${inSecondPart} départs sur ${secondNear} dans la deuxième partie`)
 })
 
 test('une carte agrandie s’enregistre et se recharge à l’identique ; une largeur trafiquée est écartée', () => {

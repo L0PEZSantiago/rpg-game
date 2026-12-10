@@ -60,7 +60,8 @@ test('jamais en solo ; à plusieurs, six cartes sur dix en cachent un — deux �
   let withOne = 0
   let trios = 0
   let triosWithTwo = 0
-  for (let seed = 1; seed <= 60; seed += 1) {
+  // (120 tirages : sur 60, la part mesurée bouge de plus ou moins treize points d'un jeu de graines à l'autre)
+  for (let seed = 1; seed <= 120; seed += 1) {
     seeded(seed, () => {
       const solo = groupOn(1 + (seed % 4), 1)
       assert.equal(snaresOf(solo.state).length, 0, `graine ${seed} : pas de piège à mâchoires en solo`)

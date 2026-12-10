@@ -1,7 +1,31 @@
+/*
+ * Ce qu'on récolte sur les cartes. Une ressource se récolte en un temps donné, pendant lequel le
+ * personnage ne fait rien d'autre (voir startHarvest dans le moteur) : au bout de ce temps elle
+ * libère son butin — un tirage de `drops` par charge. Décision de l'utilisateur (2026-12-10) : « par
+ * temps (en sec) » plutôt que par nombre de coups, « 6 à 7 sec de récolte par ressource » avec les
+ * outils de départ.
+ *   tool    : l'outil de la ceinture qui la récolte (data/tools.js)
+ *   verb    : ce que dit le bouton d'action devant elle (absent : le verbe de l'outil)
+ *   seconds : le temps qu'elle demande avec l'outil de premier rang ; chaque rang le raccourcit
+ *             (HARVEST_RULES.tierTime dans data/tools.js)
+ *   minTier : le rang d'outil qu'elle demande (absent : le premier suffit)
+ *   bare    : ce qui se passe sans l'outil, quand on peut s'en passer — `seconds` à mains nues, et les
+ *             butins rares (`chance` < 1) tombent `rare` fois moins souvent : la plante est abîmée
+ *   noise   : à cette distance (en pas), chaque coup d'outil réveille les monstres endormis ; 0 : aucun bruit
+ *   sound   : le bruitage d'un coup (ui/audio/sfx.js) ; `chips` : la couleur des éclats qui volent
+ *
+ * Un butin ne tombe que là où son matériau existe (MATERIAL_ORIGINS plus bas) : sur les deux
+ * premières cartes, une veine ne donne pas d'obsidienne et les herbes pas d'éther.
+ */
 export const RESOURCE_TABLE = {
   tree: {
     name: 'Arbre',
     icon: '/assets/Weapons/Wood/Wood.png',
+    tool: 'axe',
+    seconds: 6,
+    noise: 3,
+    sound: 'chop',
+    chips: [150, 104, 58],
     drops: [
       { material: 'wood', min: 2, max: 4, chance: 1 },
       { material: 'resin', min: 1, max: 2, chance: 0.5 },
@@ -10,6 +34,11 @@ export const RESOURCE_TABLE = {
   ore: {
     name: 'Veine de minerai',
     icon: '/assets/Weapons/Bone/Bone.png',
+    tool: 'pickaxe',
+    seconds: 7,
+    noise: 4,
+    sound: 'pick',
+    chips: [150, 156, 170],
     drops: [
       { material: 'ore', min: 2, max: 4, chance: 1 },
       { material: 'obsidian_fragment', min: 1, max: 2, chance: 0.4 },
@@ -18,9 +47,98 @@ export const RESOURCE_TABLE = {
   herb: {
     name: 'Herbes de brume',
     icon: '/assets/Weapons/Hands/Hands.png',
+    tool: 'sickle',
+    seconds: 6,
+    bare: { seconds: 8, rare: 0.5 },
+    noise: 0,
+    sound: 'cut',
+    chips: [110, 176, 96],
     drops: [
       { material: 'herb', min: 2, max: 3, chance: 1 },
       { material: 'ether_drop', min: 1, max: 2, chance: 0.35 },
+    ],
+  },
+  saltpeter: {
+    name: 'Paroi de salpêtre',
+    icon: '/assets/Icons/materials/saltpeter.svg',
+    tool: 'pickaxe',
+    seconds: 6,
+    noise: 2,
+    sound: 'pick',
+    chips: [226, 230, 214],
+    drops: [
+      { material: 'saltpeter', min: 2, max: 3, chance: 1 },
+    ],
+  },
+  // ── Ce qui ne pousse que dans certaines régions (REGIONAL_NODES plus bas) ──────────────────
+  mushroom: {
+    name: 'Champignons de grotte',
+    icon: '/assets/Icons/materials/mushroom.svg',
+    tool: 'sickle',
+    verb: 'Cueillir',
+    seconds: 6,
+    bare: { seconds: 8, rare: 0.5 },
+    noise: 0,
+    sound: 'cut',
+    chips: [196, 150, 208],
+    drops: [
+      { material: 'mushroom', min: 1, max: 2, chance: 1 },
+    ],
+  },
+  gem_vein: {
+    name: 'Veine de gemmes',
+    icon: '/assets/Icons/materials/gem.svg',
+    tool: 'pickaxe',
+    minTier: 2,
+    seconds: 8,
+    noise: 4,
+    sound: 'pick',
+    chips: [96, 214, 196],
+    drops: [
+      { material: 'gem', min: 1, max: 1, chance: 1 },
+      { material: 'gem', min: 1, max: 1, chance: 0.35 },
+    ],
+  },
+  mist_crystal: {
+    name: 'Cristal de brume',
+    icon: '/assets/Icons/materials/mist_crystal.svg',
+    tool: 'pickaxe',
+    minTier: 3,
+    seconds: 10,
+    noise: 3,
+    sound: 'pick',
+    chips: [170, 206, 240],
+    drops: [
+      { material: 'mist_crystal', min: 1, max: 1, chance: 1 },
+    ],
+  },
+  bone_pile: {
+    name: 'Ossements anciens',
+    icon: '/assets/Icons/materials/ancient_bone.svg',
+    tool: 'pickaxe',
+    verb: 'Déterrer',
+    minTier: 3,
+    seconds: 9,
+    noise: 2,
+    sound: 'pick',
+    chips: [226, 214, 184],
+    drops: [
+      { material: 'ancient_bone', min: 1, max: 1, chance: 1 },
+      { material: 'bone_dust', min: 1, max: 2, chance: 0.5 },
+    ],
+  },
+  silk_cocoon: {
+    name: 'Cocon de soie',
+    icon: '/assets/Icons/materials/queen_silk.svg',
+    tool: 'sickle',
+    verb: 'Trancher',
+    minTier: 4,
+    seconds: 12,
+    noise: 3,
+    sound: 'cut',
+    chips: [236, 232, 244],
+    drops: [
+      { material: 'queen_silk', min: 1, max: 1, chance: 1 },
     ],
   },
 }
@@ -32,6 +150,12 @@ export const MATERIAL_LABELS = {
   obsidian_fragment: 'Fragment d\'obsidienne',
   herb: 'Herbe de brume',
   ether_drop: 'Goutte d\'ether',
+  saltpeter: 'Salpêtre',
+  mushroom: 'Champignon de grotte',
+  gem: 'Gemme brute',
+  mist_crystal: 'Cristal de brume',
+  ancient_bone: 'Os ancien',
+  queen_silk: 'Soie royale',
   bone_dust: 'Poussière osseuse',
   boss_shard: 'Eclat de boss',
   misty_heart: 'Cœur brumeux',
@@ -39,15 +163,173 @@ export const MATERIAL_LABELS = {
   spirit_chisel: 'Ciseau des esprits',
   revive_charm: 'Idole de renaissance',
   resurrection_stone: 'Pierre de résurrection',
+  // (rangée à la ceinture, pas avec les matériaux : voir BELT_MATERIALS)
+  bomb: 'Bombe',
 }
 
+/** Les matériaux qu'on porte à la ceinture d'outils : ils n'apparaissent pas dans la liste des matériaux. */
+export const BELT_MATERIALS = Object.freeze(['bomb'])
+
+/*
+ * Les régions du parcours, et ce qu'on n'y trouve pas avant. `fromMap` : le rang de la première
+ * carte de la région (0 : la toute première). Chaque palier de fabrication demande un matériau
+ * de sa région (CRAFT_TIERS) : on ne forge pas du rare en restant sur la première carte.
+ */
+export const REGIONS = Object.freeze([
+  Object.freeze({ id: 'ash', name: 'Terres de cendre', fromMap: 0 }),
+  Object.freeze({ id: 'obsidian', name: 'Marches d’obsidienne', fromMap: 2 }),
+  Object.freeze({ id: 'mist', name: 'Pays du Voile', fromMap: 5 }),
+  Object.freeze({ id: 'shadow', name: 'Terres d’ombre', fromMap: 9 }),
+  Object.freeze({ id: 'silk', name: 'Domaine de la Reine', fromMap: 13 }),
+])
+
+/**
+ * D'où vient chaque matériau étagé : `fromMap`, le rang de la première carte où on en trouve, et
+ * `instead`, ce qu'on ramasse à sa place plus tôt (un monstre, un coffre ou une veine qui en
+ * donnerait d'ordinaire). Un matériau absent de cette table se trouve partout.
+ */
+export const MATERIAL_ORIGINS = Object.freeze({
+  gem: Object.freeze({ fromMap: 1, instead: 'ore' }),
+  obsidian_fragment: Object.freeze({ fromMap: 2, instead: 'ore' }),
+  ether_drop: Object.freeze({ fromMap: 2, instead: 'herb' }),
+  mist_crystal: Object.freeze({ fromMap: 5, instead: 'obsidian_fragment' }),
+  ancient_bone: Object.freeze({ fromMap: 9, instead: 'bone_dust' }),
+  queen_silk: Object.freeze({ fromMap: 13, instead: 'mist_crystal' }),
+})
+
+/** Le rang de la première carte où l'on trouve `material` (0 : partout). */
+export const materialFromMap = (material) => MATERIAL_ORIGINS[material]?.fromMap ?? 0
+
+/** Ce qu'on ramasse vraiment quand `material` tombe sur la carte de rang `mapIndex` : lui, ou ce qui le remplace si tôt. */
+export function materialFoundAt(material, mapIndex) {
+  let found = material
+  for (let guard = 0; guard < 8 && MATERIAL_ORIGINS[found] && mapIndex < MATERIAL_ORIGINS[found].fromMap; guard += 1) {
+    found = MATERIAL_ORIGINS[found].instead
+  }
+  return found
+}
+
+/**
+ * Les paliers de fabrication : à partir de quelle carte un équipement de cette rareté peut se
+ * forger. Une recette d'équipement demande toujours au moins un matériau de ce rang-là, et le
+ * bâtiment au niveau qu'il faut (`camp` sur la recette).
+ */
+export const CRAFT_TIERS = Object.freeze({
+  uncommon: Object.freeze({ fromMap: 0, forge: 1 }),
+  rare: Object.freeze({ fromMap: 2, forge: 2 }),
+  epic: Object.freeze({ fromMap: 5, forge: 3 }),
+  legendary: Object.freeze({ fromMap: 13, forge: 3 }),
+})
+
+/** Ce que les marchands rachètent, à l'unité : les gemmes sont faites pour ça. */
+export const MATERIAL_PRICES = Object.freeze({ gem: 45 })
+
+/**
+ * Les ressources de région, posées à la création d'un étage du parcours (jamais dans le tutoriel
+ * ni les zones secrètes), en plus de celles que la carte dessine.
+ *   fromMap      : le rang de la première carte où elle pousse
+ *   chance       : la chance d'en avoir une (1 : il y en a toujours une — c'est le matériau du palier)
+ *   secondChance : celle d'une seconde
+ *   charges      : ce qu'elle porte
+ *   wall         : elle pousse contre une paroi
+ *   fog          : une de plus quand l'étage est noyé de brume épaisse
+ * Une partie de carte ajoutée pour un joueur de plus reçoit elle aussi celles qui sont sûres.
+ */
+export const REGIONAL_NODES = Object.freeze([
+  Object.freeze({ type: 'mushroom', fromMap: 0, chance: 0.75, secondChance: 0.35, charges: 2, wall: true }),
+  Object.freeze({ type: 'gem_vein', fromMap: 1, chance: 0.45, secondChance: 0, charges: 2, wall: true }),
+  Object.freeze({ type: 'mist_crystal', fromMap: 5, chance: 1, secondChance: 0.25, charges: 2, fog: true }),
+  Object.freeze({ type: 'bone_pile', fromMap: 9, chance: 1, secondChance: 0.25, charges: 2 }),
+  Object.freeze({ type: 'silk_cocoon', fromMap: 13, chance: 1, secondChance: 0.35, charges: 2, wall: true }),
+])
+
+/*
+ * Les recettes. Chacune s'apprend dans un bâtiment du campement, à un niveau (`camp`) :
+ *   - `category: 'camp'`  : on ne la fait qu'au campement, dans ce bâtiment ;
+ *   - sans catégorie      : au campement, ou chez un artisan croisé sur une carte — il travaille
+ *                           comme un bâtiment de niveau 1, et suit le niveau du campement au-delà ;
+ *   - `category: 'runic'` : à une forge runique seulement (`runic: true` : là aussi, sans bâtiment).
+ * Les coûts sont ceux qu'on paie : rien n'est multiplié après coup. Pour un équipement, `attack`
+ * et `defense` sont ce que la fiche annonce — le bas de la plage « bonne facture » de sa rareté
+ * (data/equipmentQuality.js) : la pièce forgée fait au moins cela.
+ */
+const FORGE = (level) => Object.freeze({ building: 'forge', level })
+
 export const RECIPES = [
+  // ── Tente ─────────────────────────────────────────────────────────────
+  {
+    id: 'recipe_torch',
+    name: 'Torche runique',
+    rarity: 'common',
+    description: 'Éclaire les zones sombres.',
+    category: 'camp',
+    camp: { building: 'tent', level: 1 },
+    materials: { wood: 2, resin: 1 },
+    result: {
+      kind: 'consumable',
+      name: 'Torche runique',
+      effect: 'torch',
+      icon: '/assets/Icons/torche-runique.png',
+      quantity: 1,
+    },
+  },
+  {
+    id: 'recipe_campfire',
+    name: 'Feu de camp',
+    rarity: 'common',
+    description: 'Restaure tous les PV et tout le mana au camp.',
+    category: 'camp',
+    camp: { building: 'tent', level: 1 },
+    materials: { wood: 3, resin: 2 },
+    result: {
+      kind: 'consumable',
+      name: 'Feu de camp',
+      effect: 'campfire',
+      icon: '/assets/Icons/firecamp.png',
+      quantity: 1,
+    },
+  },
+  // ── Apothicaire ───────────────────────────────────────────────────────
+  {
+    id: 'recipe_health_potion',
+    name: 'Potion de soin',
+    rarity: 'common',
+    description: 'Récupère 50 PV en combat.',
+    category: 'camp',
+    camp: { building: 'apothecary', level: 1 },
+    materials: { herb: 2, resin: 1 },
+    result: {
+      kind: 'consumable',
+      name: 'Potion de soin',
+      effect: 'heal_50',
+      icon: '/assets/Icons/life_potion.png',
+      quantity: 1,
+    },
+  },
+  {
+    id: 'recipe_mana_elixir',
+    name: 'Élixir de mana',
+    rarity: 'common',
+    description: 'Restaure 60 mana en combat.',
+    category: 'camp',
+    camp: { building: 'apothecary', level: 1 },
+    materials: { herb: 2, mushroom: 2 },
+    result: {
+      kind: 'consumable',
+      name: 'Élixir de mana',
+      effect: 'mana_60',
+      icon: '/assets/Icons/mana_potion.png',
+      quantity: 1,
+    },
+  },
   {
     id: 'recipe_major_potion',
     name: 'Potion majeure',
     rarity: 'uncommon',
     description: 'Soin rapide en combat.',
-    materials: { herb: 4, resin: 1 },
+    // (au campement comme chez l'artisan de passage : l'apothicaire l'apprend au niveau 2)
+    camp: { building: 'apothecary', level: 2 },
+    materials: { herb: 4, mushroom: 1, resin: 1 },
     result: {
       kind: 'consumable',
       name: 'Potion majeure',
@@ -55,59 +337,100 @@ export const RECIPES = [
       quantity: 1,
     },
   },
+  // ── Artificier ────────────────────────────────────────────────────────
+  {
+    id: 'recipe_bomb',
+    name: 'Bombe',
+    rarity: 'uncommon',
+    description: 'Fait sauter les murs fissurés. Mèche de trois pas.',
+    category: 'camp',
+    camp: { building: 'workshop', level: 1 },
+    materials: { saltpeter: 2, ore: 1, resin: 1 },
+    result: {
+      kind: 'material',
+      material: 'bomb',
+      name: 'Bombe',
+      icon: '/assets/Icons/tools/bomb.svg',
+      quantity: 1,
+    },
+  },
   /*
-   * Armes : trois recettes, les mêmes pour tout le monde. Chacune donne une arme de la classe de
-   * celui qui forge (`weaponType: 'class'`, voir recipesFor dans le moteur) : personne n'a un palier
-   * de plus ou de moins que les autres.
+   * ── Forge : l'équipement, un palier par niveau ────────────────────────
+   * Armes : une recette par palier, la même pour tout le monde. Chacune donne une arme de la classe
+   * de celui qui forge (`weaponType: 'class'`, voir recipesFor dans le moteur) : personne n'a un
+   * palier de plus ou de moins que les autres. Armures et bijoux vont à toutes les classes.
    */
+  // Peu commun — niveau 1, matériaux de la première région
   {
     id: 'recipe_class_weapon_uncommon',
     name: 'Arme d’apprenti',
     rarity: 'uncommon',
     description: 'Une arme de ta classe, simple et sûre.',
-    materials: { ore: 3, wood: 3 },
+    camp: FORGE(1),
+    materials: { ore: 5, wood: 4 },
     result: {
       kind: 'equipment',
       slot: 'weapon',
       baseName: 'Arme d’apprenti',
       attack: 10,
-      defense: 1,
+      defense: 0,
       value: 130,
       rarity: 'uncommon',
       weaponType: 'class',
     },
   },
   {
+    id: 'recipe_studded_vest',
+    name: 'Gambison clouté',
+    rarity: 'uncommon',
+    description: 'Du cuir, de la toile et quelques clous : une armure de route.',
+    camp: FORGE(1),
+    materials: { wood: 5, resin: 2, bone_dust: 2 },
+    result: {
+      kind: 'equipment',
+      slot: 'armor',
+      baseName: 'Gambison clouté',
+      attack: 0,
+      defense: 10,
+      value: 120,
+      rarity: 'uncommon',
+      icon: '/assets/Weapons/Hands/Hands.png',
+    },
+  },
+  {
+    id: 'recipe_bone_amulet',
+    name: 'Amulette d’os',
+    rarity: 'uncommon',
+    description: 'Un os poli pendu à un lacet d’herbes.',
+    camp: FORGE(1),
+    materials: { bone_dust: 4, herb: 3 },
+    result: {
+      kind: 'equipment',
+      slot: 'trinket',
+      baseName: 'Amulette d’os',
+      attack: 5,
+      defense: 5,
+      value: 120,
+      rarity: 'uncommon',
+      icon: '/assets/Icons/anneau.png',
+    },
+  },
+  // Rare — niveau 2, obsidienne et éther des Marches d'obsidienne (carte 3)
+  {
     id: 'recipe_class_weapon_rare',
     name: 'Arme de maître',
     rarity: 'rare',
     description: 'Une arme de ta classe, équilibrée par un maître artisan.',
-    materials: { ore: 4, wood: 4, resin: 2 },
+    camp: FORGE(2),
+    materials: { ore: 6, wood: 4, obsidian_fragment: 3 },
     result: {
       kind: 'equipment',
       slot: 'weapon',
       baseName: 'Arme de maître',
-      attack: 15,
-      defense: 2,
+      attack: 14,
+      defense: 0,
       value: 190,
       rarity: 'rare',
-      weaponType: 'class',
-    },
-  },
-  {
-    id: 'recipe_class_weapon_epic',
-    name: 'Arme runique',
-    rarity: 'epic',
-    description: 'Une arme de ta classe, gravée de runes du Voile.',
-    materials: { ore: 5, wood: 4, ether_drop: 3, obsidian_fragment: 2 },
-    result: {
-      kind: 'equipment',
-      slot: 'weapon',
-      baseName: 'Arme runique',
-      attack: 21,
-      defense: 4,
-      value: 300,
-      rarity: 'epic',
       weaponType: 'class',
     },
   },
@@ -116,16 +439,68 @@ export const RECIPES = [
     name: 'Armure d\'écorce',
     rarity: 'rare',
     description: 'Armure polyvalente légère.',
-    materials: { wood: 6, resin: 3, herb: 3 },
+    camp: FORGE(2),
+    materials: { wood: 8, resin: 3, ether_drop: 2 },
     result: {
       kind: 'equipment',
       slot: 'armor',
       baseName: 'Armure d\'écorce',
-      attack: 2,
-      defense: 17,
+      attack: 0,
+      defense: 15,
       value: 230,
       rarity: 'rare',
       icon: '/assets/Weapons/Hands/Hands.png',
+    },
+  },
+  {
+    id: 'recipe_obsidian_ring',
+    name: 'Anneau d’obsidienne',
+    rarity: 'rare',
+    description: 'Une gemme sertie dans un cercle de verre noir.',
+    camp: FORGE(2),
+    materials: { obsidian_fragment: 3, ether_drop: 2, gem: 1 },
+    result: {
+      kind: 'equipment',
+      slot: 'trinket',
+      baseName: 'Anneau d’obsidienne',
+      attack: 8,
+      defense: 8,
+      value: 220,
+      rarity: 'rare',
+      icon: '/assets/Icons/anneau.png',
+    },
+  },
+  {
+    id: 'recipe_spirit_chisel',
+    name: 'Ciseau des esprits',
+    rarity: 'rare',
+    description: 'Ouvre un nouvel emplacement de pierre d\'esprit sur un équipement, en forge.',
+    camp: FORGE(2),
+    materials: { ore: 6, obsidian_fragment: 3, bone_dust: 3 },
+    result: {
+      kind: 'material',
+      material: 'spirit_chisel',
+      quantity: 1,
+      icon: '/assets/Icons/spirit_chisel.svg',
+    },
+  },
+  // Épique — niveau 3, cristal de brume du Pays du Voile (carte 6)
+  {
+    id: 'recipe_class_weapon_epic',
+    name: 'Arme runique',
+    rarity: 'epic',
+    description: 'Une arme de ta classe, gravée de runes du Voile.',
+    camp: FORGE(3),
+    materials: { ore: 8, obsidian_fragment: 5, ether_drop: 3, mist_crystal: 2 },
+    result: {
+      kind: 'equipment',
+      slot: 'weapon',
+      baseName: 'Arme runique',
+      attack: 19,
+      defense: 0,
+      value: 300,
+      rarity: 'epic',
+      weaponType: 'class',
     },
   },
   {
@@ -133,32 +508,34 @@ export const RECIPES = [
     name: 'Plastron bastion',
     rarity: 'epic',
     description: 'Armure défensive lourde.',
-    materials: { ore: 8, obsidian_fragment: 4, bone_dust: 3 },
+    camp: FORGE(3),
+    materials: { ore: 10, obsidian_fragment: 5, bone_dust: 4, mist_crystal: 2 },
     result: {
       kind: 'equipment',
       slot: 'armor',
       baseName: 'Plastron bastion',
-      attack: 3,
-      defense: 27,
+      attack: 0,
+      defense: 19,
       value: 330,
       rarity: 'epic',
       icon: '/assets/Weapons/Hands/Hands.png',
     },
   },
   {
-    id: 'recipe_void_charm',
-    name: 'Charme du vide',
-    rarity: 'legendary',
-    description: 'Relique legendaire de support.',
-    materials: { ether_drop: 6, obsidian_fragment: 6, boss_shard: 2 },
+    id: 'recipe_mist_talisman',
+    name: 'Talisman de brume',
+    rarity: 'epic',
+    description: 'Un cristal où la brume tourne encore.',
+    camp: FORGE(3),
+    materials: { ether_drop: 5, gem: 2, mist_crystal: 3 },
     result: {
       kind: 'equipment',
       slot: 'trinket',
-      baseName: 'Charme du vide',
-      attack: 20,
-      defense: 16,
-      value: 520,
-      rarity: 'legendary',
+      baseName: 'Talisman de brume',
+      attack: 10,
+      defense: 10,
+      value: 320,
+      rarity: 'epic',
       icon: '/assets/Icons/anneau.png',
     },
   },
@@ -167,8 +544,9 @@ export const RECIPES = [
     name: 'Éclat de stabilité',
     rarity: 'epic',
     description: 'Évite le recul d\'un équipement quand la forge échoue.',
-    // chez les artisans, et aussi à la forge runique
+    // à la forge du campement, chez les artisans, et aussi à la forge runique (là, sans bâtiment)
     runic: true,
+    camp: FORGE(3),
     materials: { boss_shard: 1, obsidian_fragment: 3, ether_drop: 2 },
     result: {
       kind: 'material',
@@ -177,17 +555,59 @@ export const RECIPES = [
       icon: '/assets/Icons/stability_shard.svg',
     },
   },
+  // Légendaire — niveau 3, soie royale du Domaine de la Reine (carte 14)
   {
-    id: 'recipe_spirit_chisel',
-    name: 'Ciseau des esprits',
-    rarity: 'rare',
-    description: 'Ouvre un nouvel emplacement de pierre d\'esprit sur un équipement, en forge.',
-    materials: { ore: 5, obsidian_fragment: 2, bone_dust: 2 },
+    id: 'recipe_class_weapon_legendary',
+    name: 'Arme du Voile',
+    rarity: 'legendary',
+    description: 'Une arme de ta classe, tissée de soie royale et trempée dans la brume.',
+    camp: FORGE(3),
+    materials: { obsidian_fragment: 8, mist_crystal: 4, ancient_bone: 3, queen_silk: 4, boss_shard: 2 },
     result: {
-      kind: 'material',
-      material: 'spirit_chisel',
-      quantity: 1,
-      icon: '/assets/Icons/spirit_chisel.svg',
+      kind: 'equipment',
+      slot: 'weapon',
+      baseName: 'Arme du Voile',
+      attack: 24,
+      defense: 0,
+      value: 480,
+      rarity: 'legendary',
+      weaponType: 'class',
+    },
+  },
+  {
+    id: 'recipe_silk_harness',
+    name: 'Harnois de soie royale',
+    rarity: 'legendary',
+    description: 'Des os anciens cousus de soie : léger, et plus dur que l’acier.',
+    camp: FORGE(3),
+    materials: { ore: 12, ancient_bone: 4, queen_silk: 4, boss_shard: 2 },
+    result: {
+      kind: 'equipment',
+      slot: 'armor',
+      baseName: 'Harnois de soie royale',
+      attack: 0,
+      defense: 24,
+      value: 500,
+      rarity: 'legendary',
+      icon: '/assets/Weapons/Hands/Hands.png',
+    },
+  },
+  {
+    id: 'recipe_void_charm',
+    name: 'Charme du vide',
+    rarity: 'legendary',
+    description: 'Relique legendaire de support.',
+    camp: FORGE(3),
+    materials: { ether_drop: 6, mist_crystal: 3, ancient_bone: 3, queen_silk: 3, boss_shard: 2 },
+    result: {
+      kind: 'equipment',
+      slot: 'trinket',
+      baseName: 'Charme du vide',
+      attack: 12,
+      defense: 12,
+      value: 520,
+      rarity: 'legendary',
+      icon: '/assets/Icons/anneau.png',
     },
   },
   // ── Recettes de la forge runique (`category: 'runic'` : elles ne se forgent que là) ──────────
@@ -205,67 +625,6 @@ export const RECIPES = [
       icon: '/assets/Icons/boss_shard.png',
     },
   },
-  // ── Recettes de camp (consommables et utilitaires) ────────────────────────
-  {
-    id: 'recipe_health_potion',
-    name: 'Potion de soin',
-    rarity: 'common',
-    description: 'Récupère 50 PV en combat.',
-    category: 'camp',
-    materials: { herb: 2, resin: 1 },
-    result: {
-      kind: 'consumable',
-      name: 'Potion de soin',
-      effect: 'heal_50',
-      icon: '/assets/Icons/life_potion.png',
-      quantity: 1,
-    },
-  },
-  {
-    id: 'recipe_mana_elixir',
-    name: 'Élixir de mana',
-    rarity: 'common',
-    description: 'Restaure 60 mana en combat.',
-    category: 'camp',
-    materials: { herb: 2, ether_drop: 2 },
-    result: {
-      kind: 'consumable',
-      name: 'Élixir de mana',
-      effect: 'mana_60',
-      icon: '/assets/Icons/mana_potion.png',
-      quantity: 1,
-    },
-  },
-  {
-    id: 'recipe_torch',
-    name: 'Torche runique',
-    rarity: 'common',
-    description: 'Éclaire les zones sombres.',
-    category: 'camp',
-    materials: { wood: 2, resin: 1 },
-    result: {
-      kind: 'consumable',
-      name: 'Torche runique',
-      effect: 'torch',
-      icon: '/assets/Icons/torche-runique.png',
-      quantity: 1,
-    },
-  },
-  {
-    id: 'recipe_campfire',
-    name: 'Feu de camp',
-    rarity: 'common',
-    description: 'Restaure tous les PV et tout le mana au camp.',
-    category: 'camp',
-    materials: { wood: 3, resin: 2 },
-    result: {
-      kind: 'consumable',
-      name: 'Feu de camp',
-      effect: 'campfire',
-      icon: '/assets/Icons/firecamp.png',
-      quantity: 1,
-    },
-  },
 ]
 
 export const CONSUMABLES_SHOP = [
@@ -277,6 +636,16 @@ export const CONSUMABLES_SHOP = [
     material: 'resurrection_stone',
     groupOnly: true,
     description: 'Relève un allié tombé, à la moitié de ses PV.',
+  },
+  {
+    // chère : on les fabrique plutôt (salpêtre, minerai, résine)
+    id: 'shop_bomb',
+    name: 'Bombe',
+    price: 120,
+    material: 'bomb',
+    icon: '/assets/Icons/tools/bomb.svg',
+    description: 'Fait sauter les murs fissurés.',
+    stock: 2,
   },
   {
     id: 'shop_potion',

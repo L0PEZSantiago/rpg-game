@@ -11,7 +11,7 @@ import { GLYPHS } from '../icons/glyphs'
  *
  *   services : [{ id, label, icon, price?, disabled, note?, tip? }]
  *   shop     : fiches d'objets + { price, sold, affordable }           (marchand)
- *   recipes  : voir RecipePicker ; craftTabs / craftFilter              (artisan)
+ *   recipes  : voir RecipePicker                                        (forge runique)
  *   quests   : [{ id, name, description, isActive, isComplete,
  *                 progress: { current, target }, rewards: [{ key, icon?, style?, text, tip }] }]
  *
@@ -25,15 +25,13 @@ defineProps({
   services: { type: Array, default: () => [] },
   shop: { type: Array, default: null },
   recipes: { type: Array, default: null },
-  craftTabs: { type: Array, default: () => [] },
-  craftFilter: { type: String, default: 'all' },
   quests: { type: Array, default: null },
   purse: { type: Boolean, default: true },
   closable: { type: Boolean, default: true },
   typing: { type: Boolean, default: false },
 })
 
-const emit = defineEmits(['service', 'buy', 'craft', 'filter', 'quest-accept', 'quest-turn-in', 'speech', 'close'])
+const emit = defineEmits(['service', 'buy', 'craft', 'quest-accept', 'quest-turn-in', 'speech', 'close'])
 
 function buy(item) {
   if (!item.sold && item.affordable) emit('buy', item.id)
@@ -86,11 +84,8 @@ function buy(item) {
     <RecipePicker
       v-if="recipes"
       :recipes="recipes"
-      :tabs="craftTabs"
-      :filter="craftFilter"
       autofocus
       @craft="emit('craft', $event)"
-      @filter="emit('filter', $event)"
     />
 
     <div v-if="quests" class="npc__quests">

@@ -4,27 +4,51 @@
  * gagnant un niveau.
  *
  *   kind : ce que fait le sort —
- *     'portal'   (mage)         ouvre un portail vers le campement ; on en revient au même endroit
+ *     'telekinesis' (mage)      saisit à distance un objet léger et le déplace (levier, coffre, tonneau, monstre…)
  *     'summon'   (nécromancien, druide) appelle un compagnon qui se bat à ses côtés (un seul à la fois)
  *     'revive'   (guérisseur)   relève un allié tombé ; personne à relever : une seconde vie pour le prochain combat
  *     'stealth'  (assassin)     furtif pendant quelques pas ; attaquer ainsi donne l'initiative et un coup critique
  *     'sleep'    (archer)       endort un ennemi à distance : il ne remarque plus personne, un temps
  *     'shield'   (guerrier)     un bouclier en plus de la vie pour le prochain combat, lui et ses alliés proches
  *     'anthem'   (barde)        rapidité et mana pour le prochain combat, lui et ses alliés proches
+ *
+ *   summary : le sort en une phrase, pour choisir sa classe (écran-titre)
+ *   text    : l'explication complète — ce qu'il fait, sur qui, combien de temps (fiche du sort, compétences)
  */
 
 const icon = (classId) => `/assets/Icons/field/${classId}.png`
+const pct = (ratio) => `${Math.round(ratio * 100)} %`
 
-export const FIELD_SKILLS = Object.freeze({
-  mage: Object.freeze({ id: 'field_portal', classId: 'mage', kind: 'portal', name: 'Portail du campement', icon: icon('mage') }),
-  necromancer: Object.freeze({ id: 'field_skeleton', classId: 'necromancer', kind: 'summon', summon: 'skeleton', name: 'Guerrier squelette', icon: icon('necromancer') }),
-  healer: Object.freeze({ id: 'field_revive', classId: 'healer', kind: 'revive', name: 'Résurrection', icon: icon('healer') }),
-  assassin: Object.freeze({ id: 'field_stealth', classId: 'assassin', kind: 'stealth', name: 'Furtivité', icon: icon('assassin') }),
-  archer: Object.freeze({ id: 'field_sleep', classId: 'archer', kind: 'sleep', name: 'Flèche soporifique', icon: icon('archer') }),
-  warrior: Object.freeze({ id: 'field_shield', classId: 'warrior', kind: 'shield', name: 'Rempart', icon: icon('warrior') }),
-  druid: Object.freeze({ id: 'field_treant', classId: 'druid', kind: 'summon', summon: 'treant', name: 'Tréant', icon: icon('druid') }),
-  bard: Object.freeze({ id: 'field_anthem', classId: 'bard', kind: 'anthem', name: 'Hymne de marche', icon: icon('bard') }),
+export const FIELD_RULES = Object.freeze({
+  /** « Alliés proches » (guerrier, barde) : à tant de cases au plus. */
+  allyRange: 3,
+  /** Rempart : le bouclier vaut cette part de la vie du guerrier — pour lui, pour un allié. */
+  shieldSelf: 0.35,
+  shieldAlly: 0.2,
+  /** Hymne de marche : rapidité et mana par tour, tout le prochain combat. */
+  anthemSpeed: 4,
+  anthemMana: 6,
+  /** Furtivité : le nombre de pas (12 jusqu'au 2026-12-10 ; l'utilisateur : « le réduire à 6 pas »). */
+  stealthSteps: 6,
+  /** Flèche soporifique : la portée (en cases) et la durée du sommeil (ms). */
+  sleepRange: 4,
+  sleepMs: 15000,
+  /** Seconde vie du guérisseur : la part de vie avec laquelle il se relève. */
+  wardHp: 0.5,
+  /**
+   * Télékinésie : jusqu'où le mage saisit un objet (en cases, en ligne de vue), et de combien de cases
+   * il repousse — ou attire — un monstre. [Proposé par Claude : 5 cases, comme le demande la description
+   * du sort ; 3 cases pour un monstre.]
+   */
+  telekinesisRange: 5,
+  telekinesisShove: 3,
 })
+
+/**
+ * Ce que la télékinésie peut soulever : les ressources légères (une herbe, un champignon, des os, un
+ * cocon, un cristal). Un arbre, un filon de roche, une croûte de salpêtre ne se déplacent pas.
+ */
+export const TELEKINESIS_LIGHT = Object.freeze(['herb', 'mushroom', 'bone_pile', 'silk_cocoon', 'mist_crystal'])
 
 /**
  * Les compagnons qu'on invoque : leur vie et leur attaque sont une part de celles de leur maître.
@@ -38,20 +62,87 @@ export const SUMMONS = Object.freeze({
   treant: Object.freeze({ id: 'treant', name: 'Tréant', hp: 0.9, attack: 0.4, guard: 0.45, turnLabel: 'Tour du tréant', icon: icon('druid'), sprite: '/assets/sprites/summons/treant.png', frames: 4 }),
 })
 
-export const FIELD_RULES = Object.freeze({
-  /** « Alliés proches » (guerrier, barde) : à tant de cases au plus. */
-  allyRange: 3,
-  /** Rempart : le bouclier vaut cette part de la vie du guerrier — pour lui, pour un allié. */
-  shieldSelf: 0.35,
-  shieldAlly: 0.2,
-  /** Hymne de marche : rapidité et mana par tour, tout le prochain combat. */
-  anthemSpeed: 4,
-  anthemMana: 6,
-  /** Furtivité : le nombre de pas. */
-  stealthSteps: 12,
-  /** Flèche soporifique : la portée (en cases) et la durée du sommeil (ms). */
-  sleepRange: 4,
-  sleepMs: 15000,
-  /** Seconde vie du guérisseur : la part de vie avec laquelle il se relève. */
-  wardHp: 0.5,
+/** Quand un sort de terrain lancé redevient prêt : la même règle pour tous. */
+export const FIELD_RECHARGE_TEXT = 'Il se recharge après un combat, en arrivant au campement ou en gagnant un niveau.'
+
+/** L'explication d'un compagnon : ce qu'il vaut par rapport à son maître. */
+const summonText = (kind, lead) =>
+  `${lead} Il a ${pct(kind.hp)} de ta vie, frappe à ${pct(kind.attack)} de ton attaque juste après ton tour, et a ${pct(kind.guard)} de chances de prendre à ta place le coup qui te vise. Il te suit de combat en combat tant qu’il tient debout. Un seul compagnon à la fois.`
+
+export const FIELD_SKILLS = Object.freeze({
+  // (jusqu'au 2026-12-10, le mage ouvrait un portail vers le campement : l'utilisateur l'a remplacé par la télékinésie)
+  mage: Object.freeze({
+    id: 'field_telekinesis',
+    classId: 'mage',
+    kind: 'telekinesis',
+    name: 'Télékinésie',
+    icon: icon('telekinesis'),
+    summary: 'Saisit à distance un objet léger et le déplace.',
+    text: `Saisit un objet léger jusqu’à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue : tire un levier hors d’atteinte, ramène contre toi un coffre, une bourse ou une ressource coincée, porte un tonneau de poudre ou une bombe allumée contre un mur fissuré, repousse un monstre de ${FIELD_RULES.telekinesisShove} cases (un dormeur, tu l’attires hors de son groupe). Rien de lourd : ni rocher, ni ce qu’un défi à plusieurs ou un mur à faire sauter enferme.`,
+  }),
+  necromancer: Object.freeze({
+    id: 'field_skeleton',
+    classId: 'necromancer',
+    kind: 'summon',
+    summon: 'skeleton',
+    name: 'Guerrier squelette',
+    icon: icon('necromancer'),
+    summary: 'Invoque un guerrier squelette qui se bat à tes côtés.',
+    text: summonText(SUMMONS.skeleton, 'Invoque un guerrier squelette qui se bat à tes côtés.'),
+  }),
+  healer: Object.freeze({
+    id: 'field_revive',
+    classId: 'healer',
+    kind: 'revive',
+    name: 'Résurrection',
+    icon: icon('healer'),
+    summary: 'Relève un allié tombé. Seul, te donne une seconde vie.',
+    text: `Relève un allié tombé sur ta carte, avec toute sa vie et son mana. S’il n’y a personne à relever, tu reçois une seconde vie : si tu tombes au prochain combat, tu te relèves avec ${pct(FIELD_RULES.wardHp)} de ta vie.`,
+  }),
+  assassin: Object.freeze({
+    id: 'field_stealth',
+    classId: 'assassin',
+    kind: 'stealth',
+    name: 'Furtivité',
+    icon: icon('assassin'),
+    summary: `Furtif ${FIELD_RULES.stealthSteps} pas : attaque par surprise, premier coup critique.`,
+    text: `Tu deviens furtif pendant ${FIELD_RULES.stealthSteps} pas : les monstres ne te remarquent plus. Marche sur l’un d’eux pour l’attaquer par surprise : tu joues le premier et ton premier coup est critique.`,
+  }),
+  archer: Object.freeze({
+    id: 'field_sleep',
+    classId: 'archer',
+    kind: 'sleep',
+    name: 'Flèche soporifique',
+    icon: icon('archer'),
+    summary: `Endort un monstre à distance pendant ${FIELD_RULES.sleepMs / 1000} secondes.`,
+    text: `Endort le monstre le plus proche, jusqu’à ${FIELD_RULES.sleepRange} cases, pendant ${FIELD_RULES.sleepMs / 1000} secondes : il ne bouge plus et ne remarque personne. L’attaquer dans son sommeil le prend par surprise. Sans effet sur un boss.`,
+  }),
+  warrior: Object.freeze({
+    id: 'field_shield',
+    classId: 'warrior',
+    kind: 'shield',
+    name: 'Rempart',
+    icon: icon('warrior'),
+    summary: 'Un bouclier pour le prochain combat, alliés proches compris.',
+    text: `Un bouclier en plus de ta vie pour le prochain combat : ${pct(FIELD_RULES.shieldSelf)} de ta vie pour toi, ${pct(FIELD_RULES.shieldAlly)} pour chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Il tient jusqu’à ce qu’il soit brisé, et ne se cumule pas.`,
+  }),
+  druid: Object.freeze({
+    id: 'field_treant',
+    classId: 'druid',
+    kind: 'summon',
+    summon: 'treant',
+    name: 'Tréant',
+    icon: icon('druid'),
+    summary: 'Invoque un tréant qui encaisse les coups à ta place.',
+    text: summonText(SUMMONS.treant, 'Invoque un tréant qui encaisse les coups à ta place.'),
+  }),
+  bard: Object.freeze({
+    id: 'field_anthem',
+    classId: 'bard',
+    kind: 'anthem',
+    name: 'Hymne de marche',
+    icon: icon('bard'),
+    summary: 'Rapidité et mana pour le prochain combat, alliés proches compris.',
+    text: `Pendant tout le prochain combat : +${FIELD_RULES.anthemSpeed} de rapidité et +${FIELD_RULES.anthemMana} de mana par tour, pour toi et chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Ne se cumule pas.`,
+  }),
 })

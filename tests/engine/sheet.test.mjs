@@ -27,7 +27,7 @@ test('fiche : on emporte ce qui fait le personnage, pas sa place dans sa campagn
   seeded(71, () => {
     const { hero } = home(engine)
     const sheet = engine.characterSheet(hero)
-    assert.deepEqual(Object.keys(sheet).sort(), ['classId', 'deaths', 'equipment', 'gold', 'inventory', 'level', 'lunarBlessingReceived', 'materials', 'name', 'passivePoints', 'passiveResetsUsed', 'quests', 'shrineBlessing', 'shrineFound', 'unlockedPassives', 'xp'])
+    assert.deepEqual(Object.keys(sheet).sort(), ['classId', 'deaths', 'equipment', 'gold', 'inventory', 'level', 'lunarBlessingReceived', 'materials', 'name', 'passivePoints', 'passiveResetsUsed', 'quests', 'shrineBlessing', 'shrineFound', 'tools', 'unlockedPassives', 'xp'])
     for (const left of ['id', 'mapId', 'position', 'eventLog', 'device', 'phase', 'discoveredSecretRooms', 'hp']) assert.equal(left in sheet, false, `${left} reste chez soi`)
     // une copie : la modifier ne touche pas au personnage d'origine
     sheet.inventory.length = 0
