@@ -5,17 +5,26 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
+import { campaignProblems, npcOn, saved, seeded, useGame } from './lib/harness.mjs'
 import { mulberry32 } from './lib/seed.mjs'
 
 const game = useGame()
+
+/**
+ * Le joueur de dés de la première carte. Un étage n'a que deux ou trois personnages (2026-12-10) : s'il
+ * n'y est pas, on l'y pose, tel que la carte le dessine.
+ */
+function gamblerOf(run, mapId) {
+  const model = game.data.MAPS[mapId].npcs.find((entry) => entry.role === 'gambler')
+  return npcOn(run, mapId, (entry) => entry.role === 'gambler', { ...model, purse: 200 })
+}
 
 /** Ana devant le joueur de dés de la première carte ; `gold` et `purse` fixés pour des comptes lisibles. */
 function table({ gold = 500, purse = 500 } = {}) {
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
   const mapId = data.MAP_ORDER[0]
-  const npc = run.world.maps[mapId].npcs.find((entry) => entry.role === 'gambler')
+  const npc = gamblerOf(run, mapId)
   assert.ok(npc, 'la première carte a son joueur de dés')
   run.players.p1.gold = gold
   npc.purse = purse
@@ -322,25 +331,23 @@ test('21 : pas en plein combat, ni à terre', () => {
   })
 })
 
-test('joueur de dés : toujours sur la première carte, parfois sur les autres, jamais dans les zones secrètes ni au tutoriel', () => {
+test('joueur de dés : parfois sur la première carte, parfois sur les autres — deux ou trois personnages par étage —, jamais dans les zones secrètes ni au tutoriel', () => {
   const { engine, data } = game
-  const maps = data.MAP_ORDER.slice(1)
   let present = 0
   let total = 0
+  let first = 0
   for (let seed = 1; seed <= 12; seed += 1) {
     seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
-      const first = run.world.maps[data.MAP_ORDER[0]].npcs.filter((npc) => npc.role === 'gambler')
-      assert.equal(first.length, 1, 'un seul sur la première carte')
-      assert.ok(first[0].purse >= 90, 'il a de quoi jouer')
-      for (const mapId of maps) {
-        engine.navigateToMap(run, 'p1', mapId)
+      for (const mapId of data.MAP_ORDER) {
+        if (mapId !== data.MAP_ORDER[0]) engine.navigateToMap(run, 'p1', mapId)
         const gamblers = run.world.maps[mapId].npcs.filter((npc) => npc.role === 'gambler')
-        assert.ok(gamblers.length <= 1)
+        assert.ok(gamblers.length <= 1, `${mapId} : un seul joueur de dés`)
         total += 1
         if (gamblers.length) {
           present += 1
-          assert.ok(gamblers[0].purse > first[0].purse - 60 && engine.gamblerCanPlay(gamblers[0]))
+          if (mapId === data.MAP_ORDER[0]) first += 1
+          assert.ok(gamblers[0].purse >= 90 && engine.gamblerCanPlay(gamblers[0]), `${mapId} : il a de quoi jouer`)
         }
       }
       const dungeon = engine.generateProceduralSecretDungeon(run, 'p1')
@@ -350,7 +357,8 @@ test('joueur de dés : toujours sur la première carte, parfois sur les autres, 
     })
   }
   const share = present / total
-  assert.ok(share > 0.2 && share < 0.5, `un joueur de dés sur ${Math.round(share * 100)} % des autres cartes`)
+  assert.ok(share > 0.05 && share < 0.5, `un joueur de dés sur ${Math.round(share * 100)} % des cartes`)
+  assert.ok(first > 0, `parfois sur la première carte (${first} fois sur 12)`)
   seeded(3, () => {
     const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
     engine.navigateToMap(run, 'p1', data.TUTORIAL_MAP_ID)

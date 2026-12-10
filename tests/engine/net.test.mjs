@@ -6,7 +6,7 @@
 import process from 'node:process'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { botsFor, campaignProblems, farness, seeded, useGame } from './lib/harness.mjs'
+import { botsFor, campaignProblems, farness, npcOn, seeded, useGame } from './lib/harness.mjs'
 
 const game = useGame()
 let net = null
@@ -742,6 +742,9 @@ test('21 chez un invité : il mise et joue par l’hôte, qui tire les dés ; sa
   await modules()
   const { engine } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  // (deux ou trois personnages par étage : le joueur de dés de la première carte n'y est pas toujours)
+  const first = game.data.MAP_ORDER[0]
+  npcOn(run, first, (entry) => entry.role === 'gambler', { ...game.data.MAPS[first].npcs.find((entry) => entry.role === 'gambler'), purse: 200 })
   const { host, code, network, holder, actions } = await hostWith(run)
   const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
   await until(() => mirror.run, 'arrivée')
@@ -963,7 +966,9 @@ test('campement chez un invité : il libère le forgeron, aide l’artificier, a
   // l'artificier attend sur la carte suivante : il veut du salpêtre, celui de l'invité
   engine.navigateToMap(holder.run, 'p2', data.MAP_ORDER[1])
   const second = holder.run.world.maps[data.MAP_ORDER[1]]
-  const asker = second.npcs.find((npc) => npc.artisan === 'artificer')
+  // (deux ou trois personnages par étage : s'il n'a pas eu de place sur celle-ci, on l'y pose, tel que le jeu le pose)
+  const artificer = data.ARTISANS.artificer
+  const asker = npcOn(holder.run, data.MAP_ORDER[1], (npc) => npc.artisan === 'artificer', { id: 'artisan_test', name: artificer.name, role: 'artisan', artisan: 'artificer', portrait: artificer.portrait, dialogue: artificer.asks })
   assert.ok(asker, 'l’artificier est là')
   me().position = { x: asker.x, y: asker.y }
   me().materials.saltpeter = 0

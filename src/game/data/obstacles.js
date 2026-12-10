@@ -159,7 +159,9 @@ export const OBSTACLE_RULES = Object.freeze({
  * Les passages clés : un obstacle en travers du chemin de la sortie.
  *   firstMap      : sur la toute première carte, toujours, et le plus simple (un éboulis)
  *   chance        : ailleurs, sur une carte du parcours sur deux (décision de l'utilisateur, 2026-12-09)
- *   nearMin       : le nombre de cases libres qu'il faut laisser du côté du départ
+ *   nearMin       : le nombre de cases libres qu'il faut laisser du côté du départ (12 : quatre joueurs qui
+ *                   arrivent ensemble y tiennent à trois pas l'un de l'autre — à 8, un recoin sur trente environ
+ *                   les serrait côte à côte sur la première carte)
  *   startDistance : jamais à moins de tant de pas du départ
  *   lineMax       : une barrière en ligne (rivière, éboulement) ne dépasse pas tant de cases
  *   barrelChance  : devant un éboulis, un tonneau de poudre pour qui veut aller vite
@@ -169,7 +171,7 @@ export const OBSTACLE_RULES = Object.freeze({
 export const PASSAGE_RULES = Object.freeze({
   firstMap: 'rubble',
   chance: 0.5,
-  nearMin: 8,
+  nearMin: 12,
   startDistance: 3,
   lineMax: 8,
   barrelChance: 0.5,

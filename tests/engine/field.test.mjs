@@ -173,7 +173,7 @@ test('chaque sort de terrain s’explique : une phrase pour choisir sa classe, u
 })
 
 test('le sort se lance hors combat, puis se recharge : après un combat, au campement, en gagnant un niveau', async () => {
-  const { engine } = game
+  const { engine, data } = game
   const net = await game.load('/src/net/coop.js')
   assert.ok(net.GUEST_ACTIONS.has('useFieldSkill'), 'un invité peut lancer le sien')
 
@@ -214,6 +214,32 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
   })
   assert.equal(engine.combatOf(second.run, 'p1'), null, 'la fuite a réussi')
   assert.equal(second.me.fieldSpent, undefined, 'rechargé après la fuite')
+
+  // … après une fuite, pour toutes les classes : le compagnon du druide et du nécromancien a fui avec
+  // son maître, et le sort est prêt quand même (« ils ne reset pas si l'on a fui », 2026-12-10)
+  for (const classId of CLASSES) {
+    const lab = field([classId])
+    lab.me.fieldSpent = true
+    if (data.FIELD_SKILLS[classId].kind === 'summon') {
+      lab.me.fieldSpent = false
+      assert.equal(engine.useFieldSkill(lab.run, 'p1').ok, true)
+    }
+    place(lab.me, lab.lane[7])
+    engine.startCombat(lab.run, 'p1', lab.foe)
+    withRandom(0, () => {
+      for (let guard = 0; guard < 30 && engine.combatOf(lab.run, 'p1'); guard += 1) {
+        const battle = engine.combatOf(lab.run, 'p1')
+        if (battle.actor === 'summon') engine.runSummonTurn(lab.run, 'p1')
+        else if (battle.actor === 'enemy') { battle.enemyStats = { ...battle.enemyStats, attack: 1 }; engine.runEnemyTurn(lab.run, 'p1') } else engine.fleeCombat(lab.run, 'p1')
+      }
+    })
+    assert.equal(engine.combatOf(lab.run, 'p1'), null, `${classId} : la fuite a réussi`)
+    if (data.FIELD_SKILLS[classId].kind === 'summon') assert.ok(lab.me.summon, `${classId} : le compagnon a fui avec lui`)
+    // (la télékinésie et la flèche attendent encore une cible à portée : seule compte la recharge)
+    const after = engine.fieldSkillState(lab.run, 'p1')
+    assert.equal(after.spent, false, `${classId} : rechargé après la fuite`)
+    if (!['telekinesis', 'sleep'].includes(data.FIELD_SKILLS[classId].kind)) assert.equal(after.reason, null, `${classId} : le sort est prêt après la fuite (${after.reason})`)
+  }
 
   // … à l'arrivée au campement
   const third = field(['warrior'])
@@ -486,12 +512,18 @@ test('nécromancien et druide — un compagnon, un seul à la fois, qui joue son
     assert.deepEqual([summon.kind, summon.name], [kind, model.name])
     assert.deepEqual([summon.maxHp, summon.hp, summon.attack], [Math.round(stats.maxHp * model.hp), Math.round(stats.maxHp * model.hp), Math.round(stats.attack * model.attack)])
     assert.equal(summon.guard, model.guard)
-    // pas deux compagnons : même rechargé, le sort attend que le premier tombe
+    // pas deux compagnons : rechargé, le sort remplace le premier par un compagnon frais (comme les autres
+    // classes, il est prêt après chaque combat, même si le compagnon tient encore debout)
+    summon.hp = 1
+    summon.strikes = 3
     delete me.fieldSpent
+    assert.equal(engine.fieldSkillState(run, 'p1').ready, true, 'compagnon debout, le sort rechargé est prêt')
     const second = engine.useFieldSkill(run, 'p1')
-    assert.equal(second.ok, false)
-    assert.match(second.reason, /encore à tes côtés/)
-    assert.equal(me.summon, summon)
+    assert.deepEqual([second.ok, second.renewed], [true, true])
+    assert.notEqual(me.summon, summon, 'un compagnon neuf')
+    assert.deepEqual([me.summon.kind, me.summon.hp, me.summon.maxHp, me.summon.strikes], [kind, summon.maxHp, summon.maxHp, undefined], 'plein de forces, toujours un seul')
+    assert.equal(me.fieldSpent, true)
+    assert.match(engine.useFieldSkill(run, 'p1').reason, /recharge/)
     assert.equal(saved(run).players.p1.summon.kind, kind, 'il est enregistré avec la partie')
 
     // en combat, il ne frappe pas avec son maître : il a son propre tour, juste après

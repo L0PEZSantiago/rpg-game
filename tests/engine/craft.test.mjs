@@ -12,7 +12,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
-import { campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
+import { campaignProblems, npcOn, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 import { PROFILES, playCampaign } from './sim/balance-lib.mjs'
 
 const game = useGame()
@@ -315,7 +315,7 @@ test('récolte, monstres et recyclage suivent la région : la même veine donne 
   })
 })
 
-test('ressources de région : champignons et gemmes au hasard, cristal, ossements et cocons à coup sûr dès leur carte', () => {
+test('ressources de région : champignons et gemmes au hasard, cristal, ossements et cocons dès leur carte — deux fois moins qu’avant (2026-12-10), un étage sur deux environ', () => {
   const { engine, data } = game
   const SURE = { mist_crystal: 5, bone_pile: 9, silk_cocoon: 13 }
   const regional = new Set(data.REGIONAL_NODES.map((rule) => rule.type))
@@ -327,6 +327,8 @@ test('ressources de région : champignons et gemmes au hasard, cristal, ossement
     ['silk_cocoon', 13, 1, 2],
   ])
   const seen = Object.fromEntries([...regional].map((type) => [type, 0]))
+  // pour cristal, ossements et cocons : les étages de leur région, et combien en portaient
+  const sure = Object.fromEntries(Object.keys(SURE).map((type) => [type, { floors: 0, nodes: 0 }]))
   const SEEDS = 14
   for (let seed = 1; seed <= SEEDS; seed += 1) {
     seeded(seed * 7, () => {
@@ -352,7 +354,11 @@ test('ressources de région : champignons et gemmes au hasard, cristal, ossement
         for (const [type, fromMap] of Object.entries(SURE)) {
           const count = nodes.filter((node) => node.type === type).length
           if (index < fromMap) assert.equal(count, 0, `${mapId} : pas de ${type}`)
-          else assert.ok(count >= 1 + (type === 'mist_crystal' && fog ? 1 : 0) && count <= 3, `${mapId} (graine ${seed}) : ${count} ${type}${fog ? ', étage de brume' : ''}`)
+          else {
+            assert.ok(count <= 3, `${mapId} (graine ${seed}) : ${count} ${type}${fog ? ', étage de brume' : ''}`)
+            sure[type].floors += 1
+            sure[type].nodes += count
+          }
         }
         assert.ok(nodes.filter((node) => node.type === 'gem_vein').length <= 1 && nodes.filter((node) => node.type === 'mushroom').length <= 2, mapId)
       })
@@ -366,9 +372,14 @@ test('ressources de région : champignons et gemmes au hasard, cristal, ossement
     })
   }
   const maps = SEEDS * data.MAP_ORDER.length
-  // des champignons sur les trois quarts des cartes environ (parfois deux), une veine de gemmes sur un peu moins de la moitié à partir de la deuxième
-  assert.ok(seen.mushroom > maps * 0.85 && seen.mushroom < maps * 1.35, `${seen.mushroom} champignons sur ${maps} cartes`)
-  assert.ok(seen.gem_vein > (maps - SEEDS) * 0.3 && seen.gem_vein < (maps - SEEDS) * 0.6, `${seen.gem_vein} veines de gemmes`)
+  // deux fois moins qu'avant (la moitié de ce que tirent les règles) : des champignons sur un peu plus de la moitié des
+  // cartes (1,1 tiré en moyenne), une veine de gemmes sur une carte sur cinq environ à partir de la deuxième (0,45 tiré)
+  assert.ok(seen.mushroom > maps * 0.42 && seen.mushroom < maps * 0.7, `${seen.mushroom} champignons sur ${maps} cartes`)
+  assert.ok(seen.gem_vein > (maps - SEEDS) * 0.12 && seen.gem_vein < (maps - SEEDS) * 0.34, `${seen.gem_vein} veines de gemmes`)
+  // cristal, ossements, cocons : un tiré à coup sûr (et parfois un deuxième), la moitié gardée
+  for (const [type, { floors, nodes }] of Object.entries(sure)) {
+    assert.ok(nodes / floors > 0.4 && nodes / floors < 0.95, `${type} : ${nodes} sur ${floors} étages de sa région`)
+  }
   // chaque ressource a son image sur la carte, chaque matériau son icône
   for (const type of regional) {
     assert.ok(existsSync(`./assets/sprites/explore/${type}.svg`), `l’image de ${type}`)
@@ -534,13 +545,11 @@ test('gemmes : elles se vendent 45 or pièce, au campement ou devant un marchand
   seeded(21, () => {
     const run = fresh()
     const me = run.players.p1
-    // (un marchand ne tient pas boutique sur chaque carte : on avance jusqu'à la première qui en a un)
-    let state = null
-    let merchant = null
-    for (let index = 1; index < data.MAP_ORDER.length && !merchant; index += 1) {
-      state = travelTo(run, index)
-      merchant = state.npcs.find((npc) => npc.role === 'merchant')
-    }
+    // (un marchand ne tient pas boutique sur chaque carte — deux ou trois personnages par étage : sur la deuxième
+    // carte, celui qu'elle dessine, posé s'il n'a pas eu de place)
+    const state = travelTo(run, 1)
+    const model = Object.values(data.MAPS).flatMap((map) => map.npcs ?? []).find((npc) => npc.role === 'merchant')
+    const merchant = npcOn(run, data.MAP_ORDER[1], (npc) => npc.role === 'merchant', model)
     assert.ok(merchant, 'un marchand sur le parcours')
     for (const enemy of state.enemies) Object.assign(enemy, { x: -40, y: -40 })
     me.materials.gem = 5

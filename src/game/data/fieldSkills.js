@@ -67,7 +67,7 @@ export const FIELD_RECHARGE_TEXT = 'Il se recharge après un combat, en arrivant
 
 /** L'explication d'un compagnon : ce qu'il vaut par rapport à son maître. */
 const summonText = (kind, lead) =>
-  `${lead} Il a ${pct(kind.hp)} de ta vie, frappe à ${pct(kind.attack)} de ton attaque juste après ton tour, et a ${pct(kind.guard)} de chances de prendre à ta place le coup qui te vise. Il te suit de combat en combat tant qu’il tient debout. Un seul compagnon à la fois.`
+  `${lead} Il a ${pct(kind.hp)} de ta vie, frappe à ${pct(kind.attack)} de ton attaque juste après ton tour, et a ${pct(kind.guard)} de chances de prendre à ta place le coup qui te vise. Il te suit de combat en combat tant qu’il tient debout. Un seul compagnon à la fois : relancé, le sort le remet à neuf.`
 
 export const FIELD_SKILLS = Object.freeze({
   // (jusqu'au 2026-12-10, le mage ouvrait un portail vers le campement : l'utilisateur l'a remplacé par la télékinésie)

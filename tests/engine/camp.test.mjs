@@ -222,7 +222,9 @@ test('tant qu’il n’est pas libre, un artisan attend sur chaque carte suivant
     for (const index of [0, 1, 2, 3]) {
       const state = floor(run, index)
       assert.deepEqual([state.event?.kind, state.event?.artisan], ['prisoner', 'smith'], `carte ${index + 1}`)
-      assert.deepEqual(artisansOn(state).map((npc) => npc.artisan).sort(), index === 0 ? ['smith'] : ['artificer', 'smith'], `carte ${index + 1}`)
+      // (l'artificier, lui, attend là où il reste de la place : deux ou trois personnages par étage)
+      assert.deepEqual(artisansOn(state).map((npc) => npc.artisan).filter((id) => id !== 'artificer'), ['smith'], `carte ${index + 1}`)
+      assert.ok(artisansOn(state).filter((npc) => npc.artisan === 'artificer').length <= (index === 0 ? 0 : 1), `carte ${index + 1} : l’artificier une fois au plus, jamais sur la première`)
     }
     // libéré sur la quatrième carte : ses autres cages se vident, leurs geôliers redeviennent des monstres comme les autres
     assert.equal(rescue(run).ok, true)
@@ -242,8 +244,10 @@ test('tant qu’il n’est pas libre, un artisan attend sur chaque carte suivant
     travel(run, 5, 9)
     for (const index of [5, 6, 7, 8, 9]) {
       assert.equal(floor(run, index).event?.artisan, undefined, `carte ${index + 1}`)
-      assert.deepEqual(artisansOn(floor(run, index)).map((npc) => npc.artisan), ['artificer'], 'l’artificier, lui, attend toujours')
+      assert.ok(artisansOn(floor(run, index)).every((npc) => npc.artisan === 'artificer'), `carte ${index + 1} : plus que l’artificier`)
     }
+    // l'artificier, lui, attend toujours : sur les cartes où il reste de la place pour lui
+    assert.ok([5, 6, 7, 8, 9].some((index) => artisansOn(floor(run, index)).some((npc) => npc.artisan === 'artificer')), 'l’artificier attend toujours')
     assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
@@ -267,7 +271,8 @@ test('l’herboriste n’est jamais sur la première carte, et un étage sans mo
     }
     // (la première carte est née avec la cage du forgeron ; ce sont les suivantes qu'on regarde)
     travel(run, 1, 1)
-    assert.deepEqual([floor(run, 1).event?.artisan, artisansOn(floor(run, 1)).map((npc) => npc.artisan).sort()], ['herbalist', ['artificer', 'herbalist']])
+    assert.equal(floor(run, 1).event?.artisan, 'herbalist')
+    assert.deepEqual(artisansOn(floor(run, 1)).map((npc) => npc.artisan).filter((id) => id !== 'artificer'), ['herbalist'], '(l’artificier, s’il reste de la place)')
   })
 })
 
@@ -277,8 +282,15 @@ test('l’artificier demande du salpêtre : quatre poignées, et son atelier ouv
     const run = fresh()
     const me = run.players.p1
     assert.deepEqual(artisansOn(floor(run, 0)).filter((npc) => npc.role === 'artisan'), [], 'pas sur la première carte')
-    const mapId = travel(run, 1, 2)
-    const state = floor(run, 2)
+    // il attend sur une des cartes suivantes, la première où il reste de la place (deux ou trois personnages par étage)
+    let at = 0
+    for (let index = 1; index <= 8 && !at; index += 1) {
+      travel(run, index, index)
+      if (floor(run, index).npcs.some((entry) => entry.role === 'artisan')) at = index
+    }
+    assert.ok(at > 0, 'l’artificier attend sur une carte suivante')
+    const mapId = data.MAP_ORDER[at]
+    const state = floor(run, at)
     const npc = state.npcs.find((entry) => entry.role === 'artisan')
     assert.deepEqual([npc.artisan, npc.name, npc.dialogue], ['artificer', data.ARTISANS.artificer.name, data.ARTISANS.artificer.asks])
     assert.deepEqual(data.ARTISANS.artificer.wants, { saltpeter: 4 })
@@ -297,10 +309,10 @@ test('l’artificier demande du salpêtre : quatre poignées, et son atelier ouv
     assert.deepEqual(engine.helpArtisan(run, 'p1', npc.id), { ok: true, npcId: npc.id, artisan: 'artificer', building: 'workshop' })
     assert.deepEqual([me.materials.saltpeter, engine.buildingLevelOf(run, 'workshop')], [2, 1])
     assert.ok(told(me, data.ARTISANS.artificer.freed))
-    for (const index of [1, 2]) assert.equal(artisansOn(floor(run, index)).some((entry) => entry.artisan === 'artificer'), false, 'il a quitté toutes les cartes')
+    for (let index = 1; index <= at; index += 1) assert.equal(artisansOn(floor(run, index)).some((entry) => entry.artisan === 'artificer'), false, 'il a quitté toutes les cartes')
     assert.deepEqual(engine.helpArtisan(run, 'p1', npc.id), { ok: false, reason: 'Personne à aider ici.' })
-    travel(run, 3, 3)
-    assert.equal(artisansOn(floor(run, 3)).some((entry) => entry.artisan === 'artificer'), false, 'ni les suivantes')
+    travel(run, at + 1, at + 1)
+    assert.equal(artisansOn(floor(run, at + 1)).some((entry) => entry.artisan === 'artificer'), false, 'ni les suivantes')
     // au campement : des bombes, une par fabrication
     rich(me)
     me.materials.bomb = 0
@@ -544,7 +556,9 @@ test('une campagne d’avant les bâtiments reçoit ceux qu’elle a déjà mér
     const run = old(0, false)
     assert.deepEqual(campaignProblems(engine, run), [])
     travel(run, 1, 1)
-    assert.deepEqual([floor(run, 1).event?.artisan, artisansOn(floor(run, 1)).map((npc) => npc.artisan).sort()], ['smith', ['artificer', 'smith']])
+    // (la cage du forgeron toujours ; l'artificier, s'il reste de la place : deux ou trois personnages par étage)
+    assert.equal(floor(run, 1).event?.artisan, 'smith')
+    assert.deepEqual(artisansOn(floor(run, 1)).map((npc) => npc.artisan).filter((id) => id !== 'artificer'), ['smith'])
     // une campagne qui a déjà son campement le garde tel quel, quoi qu'elle ait parcouru
     const kept = fresh()
     travel(kept, 1, 5)
@@ -561,7 +575,10 @@ test('à plusieurs : cage et artisan restent uniques et accessibles sur une cart
       const mapId = travel(run, 1, 1)
       const state = floor(run, 1)
       const reach = walkSteps(game, run, mapId, state.start)
-      assert.deepEqual(artisansOn(state).map((npc) => npc.artisan).sort(), ['artificer', 'smith'], `graine ${seed}`)
+      // la cage du forgeron toujours ; l'artificier quand il reste de la place (deux ou trois personnages par étage)
+      const ids = artisansOn(state).map((npc) => npc.artisan)
+      assert.deepEqual(ids.filter((id) => id !== 'artificer'), ['smith'], `graine ${seed}`)
+      assert.ok(ids.filter((id) => id === 'artificer').length <= 1, `graine ${seed} : un seul artificier`)
       for (const npc of artisansOn(state)) {
         assert.ok(AROUND.some(([dx, dy]) => reach.has(`${npc.x + dx},${npc.y + dy}`)), `${npc.name} accessible (graine ${seed})`)
       }

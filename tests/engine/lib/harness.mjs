@@ -235,6 +235,46 @@ export function plainFloor(state) {
   return state
 }
 
+/**
+ * Un étage n'a que deux ou trois personnages, tirés au hasard (décision de l'utilisateur, 2026-12-10) :
+ * pour un test qui a besoin d'un PNJ précis, celui de l'étage `mapId` qui répond à `match` — ou, s'il
+ * n'y est pas, une copie de `model` posée sur une case libre qu'on rejoint à pied depuis le départ,
+ * à l'écart des murs (une case voisine libre, au moins). Rend le PNJ.
+ */
+export function npcOn(run, mapId, match, model) {
+  const state = run.world.maps[mapId]
+  const here = state.npcs.find(match)
+  if (here) return here
+  const key = (entity) => `${entity.x},${entity.y}`
+  const taken = new Set(
+    [state.start, state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.enemies, ...(state.traps ?? []), ...(state.obstacles ?? []), ...(state.obstacleLevers ?? []), ...(state.barrels ?? []), ...Object.values(run.players).map((player) => player.position)]
+      .filter(Boolean)
+      .map(key),
+  )
+  // (à pied depuis le départ, obstacles fermés : jamais derrière un passage)
+  const plan = state.tiles.map(String)
+  const seen = new Set([key(state.start)])
+  const queue = [state.start]
+  const open = (x, y) => plan[y]?.[x] === '.'
+  for (let at = 0; at < queue.length; at += 1) {
+    const { x, y } = queue[at]
+    const free = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dy]) => open(x + dx, y + dy) && !taken.has(`${x + dx},${y + dy}`))
+    if (at > 0 && !taken.has(`${x},${y}`) && state.tiles[y][x] === '.' && free.length >= 2) {
+      const npc = { ...model, x, y }
+      state.npcs.push(npc)
+      return npc
+    }
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const next = { x: x + dx, y: y + dy }
+      if (open(next.x, next.y) && !seen.has(key(next))) {
+        seen.add(key(next))
+        queue.push(next)
+      }
+    }
+  }
+  throw new Error(`pas de case libre pour ${model.name} sur ${mapId}`)
+}
+
 /** Copie d'une campagne telle qu'elle serait écrite dans la sauvegarde. */
 export const saved = (run) => JSON.parse(JSON.stringify(run))
 

@@ -76,6 +76,7 @@ test('en solo, les cartes ne changent pas', () => {
 test('à plusieurs, chaque carte de la progression reçoit une deuxième partie reliée à la première', () => {
   const { engine, data } = game
   const mouths = { all: 0, onNode: 0 }
+  const harvest = { drawn: 0, kept: 0 }
   for (const mapId of data.MAP_ORDER) {
     for (const seed of [1, 2, 3, 4, 5, 6]) {
       seeded(seed, () => {
@@ -196,10 +197,15 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
         assert.equal(newChests.length, 1, `${label} : un coffre de plus`)
         assert.ok(newChests[0].x >= VIEW && newChests[0].opened === false && newChests[0].rarityBias, `${label} : coffre fermé dans la deuxième partie`)
         const newResources = state.resources.slice(before.resources.length).filter((resource) => !resource.zone && !data.OBSTACLE_WORKS[resource.type])
-        // deux à récolter comme dans la première, et le matériau du palier de la région (cristal, ossements, cocon)
+        // deux à récolter comme dans la première, et le matériau du palier de la région (cristal, ossements, cocon) :
+        // tirés, puis la moitié gardée (deux fois moins de ressources, 2026-12-10)
         const sure = data.REGIONAL_NODES.filter((rule) => rule.chance >= 1 && data.MAP_ORDER.indexOf(mapId) >= rule.fromMap)
-        assert.equal(newResources.length, (data.MAPS[mapId].resources?.length ? 2 : 0) + sure.length, `${label} : ressources de la deuxième partie`)
-        assert.deepEqual(newResources.map((resource) => resource.type).filter((type) => sure.some((rule) => rule.type === type)).sort(), sure.map((rule) => rule.type).sort(), `${label} : le matériau du palier dans la deuxième partie`)
+        const drawn = (data.MAPS[mapId].resources?.length ? 2 : 0) + sure.length
+        assert.ok(newResources.length <= drawn, `${label} : ressources de la deuxième partie (${newResources.length} sur ${drawn} tirées)`)
+        harvest.drawn += drawn
+        harvest.kept += newResources.length
+        const rare = newResources.map((resource) => resource.type).filter((type) => sure.some((rule) => rule.type === type))
+        assert.ok(rare.every((type, index) => rare.indexOf(type) === index), `${label} : le matériau du palier, une fois au plus, dans la deuxième partie`)
         for (const resource of newResources) assert.ok(resource.x >= VIEW && resource.charges > 0 && resource.type, `${label} : ressource à récolter`)
         const taken = [...state.enemies.filter((enemy) => enemy.alive), ...state.chests, ...state.resources, ...state.npcs].map((entity) => key(entity.x, entity.y))
         assert.equal(new Set(taken).size, taken.length, `${label} : une seule chose par case`)
@@ -209,6 +215,7 @@ test('à plusieurs, chaque carte de la progression reçoit une deuxième partie 
     }
   }
   assert.ok(mouths.onNode <= mouths.all * 0.03, `un passage donne rarement sur un filon ou un arbre (${mouths.onNode} sur ${mouths.all})`)
+  assert.ok(harvest.kept > harvest.drawn * 0.35 && harvest.kept < harvest.drawn * 0.65, `la moitié des ressources tirées dans la deuxième partie (${harvest.kept} sur ${harvest.drawn})`)
 })
 
 test('les six tracés de deuxième partie sont utilisés, retournements compris', () => {
@@ -268,15 +275,17 @@ test('une partie par joueur présent : trois à trois, quatre à quatre, chacune
           }
           // tout le sol de la nouvelle partie se rejoint à pied depuis le départ
           const reach = reachableFrom(openPlan(state), state.start)
+          // (sa taille : son sol, et ce que les zones d'une partie assemblée y posent — obstacles, eau)
           let floor = 0
           for (let y = 0; y < ROWS; y += 1) {
             for (let x = VIEW * (parts - 1); x < VIEW * parts; x += 1) {
-              if (state.tiles[y][x] !== '.') continue
+              if (state.tiles[y][x] === '#') continue
               floor += 1
+              if (state.tiles[y][x] !== '.') continue
               assert.ok(reach.has(key(x, y)), `${label} : case ${x},${y} de la partie ${parts} accessible`)
             }
           }
-          assert.ok(floor >= 80, `${label} : ${floor} cases de sol dans la partie ${parts}`)
+          assert.ok(floor >= 80, `${label} : ${floor} cases hors murs dans la partie ${parts}`)
           // elle est peuplée comme les autres : ses monstres, un coffre, de quoi récolter
           const fresh = (list, old) => list.slice(old.length)
           // (le second boss des cartes avancées, posé à la première arrivée, se compte à part)
@@ -407,8 +416,10 @@ test('les PNJ que personne n’a rencontrés sont répartis au hasard entre les 
     assert.ok(count > placed * 0.2 && count < placed * 0.5, `partie ${index + 1} : ${count} PNJ sur ${placed}`)
   }
   // un PNJ déjà rencontré reste où il est quand la carte grandit ; les autres peuvent partir
+  // (deux ou trois personnages par étage : on compte la part de ceux qui partent, une sur trois parties restant sur place)
   let moved = 0
-  for (let seed = 1; seed <= 20; seed += 1) {
+  let strangers = 0
+  for (let seed = 1; seed <= 40; seed += 1) {
     seeded(seed, () => {
       const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
       const state = run.world.maps[data.MAP_ORDER[0]]
@@ -420,9 +431,10 @@ test('les PNJ que personne n’a rencontrés sont répartis au hasard entre les 
       assert.deepEqual([known.x, known.y], [before[0].x, before[0].y], `graine ${seed} : ${known.name}, déjà rencontré, n’a pas bougé`)
       assert.deepEqual(state.npcs.map((npc) => npc.id), before.map((npc) => npc.id), 'les mêmes PNJ, dans le même ordre')
       moved += unknown.filter((npc, index) => npc.x !== before[index + 1].x || npc.y !== before[index + 1].y).length
+      strangers += unknown.length
     })
   }
-  assert.ok(moved > 20, `des PNJ pas encore rencontrés ont changé de place (${moved})`)
+  assert.ok(strangers >= 20 && moved > strangers * 0.4, `des PNJ pas encore rencontrés ont changé de place (${moved} sur ${strangers})`)
 })
 
 test('un passage ne part jamais d’une zone fermée de la première partie, et ne la longe pas', () => {

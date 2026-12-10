@@ -119,12 +119,13 @@ function revealAll({ engine, run, pid }) {
 }
 
 /** Pose le héros sur une case de sol libre à côté de `cell` (à `gap` cases si on ne veut pas le toucher). Vrai si c'est fait. */
-function standNear({ engine, run, pid }, cell, gap = 1) {
+function standNear({ engine, run, pid }, cell, gap = 1, { exact = false } = {}) {
   const me = run.players[pid]
   const state = run.world.maps[me.mapId]
   const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.traps.filter((trap) => !trap.triggered), ...state.enemies.filter((enemy) => enemy.alive), ...engine.playersOnMap(run, me.mapId).filter((player) => player.id !== pid).map((player) => player.position)]
     .filter(Boolean).map((entry) => `${entry.x},${entry.y}`))
-  for (const reach of [gap, gap + 1, gap + 2]) {
+  // (`exact` : à `gap` cases tout juste, ou rien)
+  for (const reach of exact ? [gap] : [gap, gap + 1, gap + 2]) {
     for (const [dx, dy] of AROUND) {
       const spot = { x: cell.x + dx * reach, y: cell.y + dy * reach }
       const calm = !state.enemies.some((enemy) => enemy.alive && Math.abs(enemy.x - spot.x) + Math.abs(enemy.y - spot.y) <= 1)
@@ -247,13 +248,18 @@ export function runTestTool(ctx, id) {
       return ok('Deux boss gardent cette carte : il faut vaincre les deux pour ouvrir la sortie.')
     }
     if (id === 'snare') {
-      const state = rerollFloor(ctx, progressionMap(run, pid, 0), (floor) => floor.traps.some((trap) => trap.type === 'snare'))
+      // (un étage où l'on tient sur une case voisine du piège : le message dit « juste à côté »)
+      const besideSnare = (floor) => {
+        const trap = floor.traps.find((entry) => entry.type === 'snare')
+        return Boolean(trap) && standNear(ctx, trap, 1, { exact: true })
+      }
+      const state = rerollFloor(ctx, progressionMap(run, pid, 0), besideSnare)
       if (!state) return fail('Le hasard n’a pas voulu : réessaie.')
       state.modifiers = []
       delete state.storm
       revealAll(ctx)
       const trap = state.traps.find((entry) => entry.type === 'snare')
-      standNear(ctx, trap)
+      standNear(ctx, trap, 1, { exact: true })
       const side = trap.x > me.position.x ? 'à droite' : trap.x < me.position.x ? 'à gauche' : trap.y > me.position.y ? 'en bas' : 'en haut'
       return ok(`Piège à mâchoires : il est sur la case juste ${side} de toi. Marche dessus, puis fais venir un allié.`)
     }

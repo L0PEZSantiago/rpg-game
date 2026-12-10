@@ -91,7 +91,8 @@ function quietPair(run, mapId) {
 function findQuietPair(run, mapId) {
   const { engine } = game
   const state = run.world.maps[mapId]
-  const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.traps, ...(state.event?.clues ?? []), state.event?.treasure].filter(Boolean).map(key))
+  // (ni sur un obstacle — un pont de cordes se rompt après un passage — ni sur un tonneau)
+  const busy = new Set([state.exit, state.secretPortal, state.backPortal, state.campPortal, ...state.npcs, ...state.chests, ...state.resources, ...state.traps, ...(state.obstacles ?? []), ...(state.barrels ?? []), ...(state.event?.clues ?? []), state.event?.treasure].filter(Boolean).map(key))
   for (const trap of state.traps) {
     if (trap.gate) busy.add(key(trap.gate))
     if (trap.from) busy.add(key(trap.from))

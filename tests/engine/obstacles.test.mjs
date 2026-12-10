@@ -582,6 +582,30 @@ test('jamais contourné : passage clé, zones et recoins tiennent — à pied, p
   assert.ok(stats.floors >= 500 && stats.passages >= 200 && stats.zones >= 400 && stats.nooks >= 80 && stats.arrivals >= 700 && stats.wide >= 300, JSON.stringify(stats))
 })
 
+test('jamais contourné : un étage créé d’emblée pour plusieurs joueurs (ses parties percées à sa création)', () => {
+  const { engine, data } = game
+  // (graine 19, abyssal_archive à trois : le seul couloir possible longeait un mur fissuré ouvrant au-delà
+  // de la grille — le mur ne tombe plus ; sans cela, la carte ne s'agrandissait pas, ou la grille se contournait)
+  const cases = [[19, 'abyssal_archive', 3]]
+  for (let seed = 1; seed <= 6; seed += 1) {
+    for (const mapId of data.MAP_ORDER.slice(1)) for (const players of [2, 3, 4]) cases.push([seed * 7 + players, mapId, players])
+  }
+  let wide = 0
+  for (const [seed, mapId, players] of cases) {
+    seeded(seed, () => {
+      const run = engine.createRun({ name: 'Ana', classId: CLASSES[0], difficulty: 'normal' })
+      for (let index = 1; index < players; index += 1) engine.addPlayer(run, { name: ['Bo', 'Cy', 'Dee'][index - 1], classId: CLASSES[index] })
+      for (const pid of run.playerOrder) engine.navigateToMap(run, pid, mapId)
+      const state = run.world.maps[mapId]
+      const label = `${mapId}, graine ${seed}, ${players} joueurs`
+      if (data.MAPS[mapId].noVariants !== true && state.width === W * players) wide += 1
+      if (seed === 19 && mapId === 'abyssal_archive') assert.equal(state.width, W * 3, `${label} : la carte s’agrandit`)
+      assert.deepEqual(bypassesOn(run, mapId), [], label)
+    })
+  }
+  assert.ok(wide > cases.length * 0.8, `${wide} cartes agrandies sur ${cases.length}`)
+})
+
 test('jamais contourné : tué par la brume, on ne reprend pas sur la rive qu’un pont à bâtir garde', () => {
   const { engine } = game
   onZone('river', ({ run, state, me, at }) => {
@@ -686,7 +710,8 @@ function walkOut(ctx, label) {
 test('pour de bon : un joueur seul franchit chaque sorte de passage clé avec les gestes du jeu, sans bombe ni bois', () => {
   const { engine, data } = game
   const crossed = new Map()
-  for (let seed = 1; seed <= 60 && crossed.size < data.PASSAGE_RULES.kinds.length; seed += 1) {
+  // (le pont est rare — un étage sur 650 environ — : on cherche loin, on s'arrête dès que tout a été franchi)
+  for (let seed = 1; seed <= 200 && crossed.size < data.PASSAGE_RULES.kinds.length; seed += 1) {
     for (const [mapIndex, mapId] of data.MAP_ORDER.entries()) {
       seeded(seed * 53 + mapIndex, () => {
         const ctx = groupOn(mapIndex)
@@ -1260,7 +1285,8 @@ test('une bourse tombée : de l’or, pas d’objet ; des pieux autour', () => {
   })
   // les pieux sont bien posés à la création, jamais dans la salle où l'on arrive
   let seen = 0
-  for (let seed = 1; seed <= 200 && seen < 5; seed += 1) {
+  // (une zone parmi une trentaine : on cherche loin, on s'arrête à cinq)
+  for (let seed = 1; seed <= 800 && seen < 5; seed += 1) {
     seeded(seed * 3, () => {
       const { state } = groupOn(1 + (seed % 10))
       const quarter = state.assembled?.indexOf('spikes') ?? -1

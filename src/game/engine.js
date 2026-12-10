@@ -1611,6 +1611,28 @@ function takeCellFromPool(pool, blockedSet, anchor = null, minDistance = 0) {
   return cell
 }
 
+/**
+ * La case libre la plus proche de (x, y) qui ne ferme aucun passage : un portail posé sur la seule case
+ * qui sort d'un recoin — celui du départ, par exemple — obligerait à marcher dessus, et donc à changer
+ * de carte, pour aller plus loin. Faute de mieux, la plus proche.
+ */
+function findOpenPortalCell(map, x, y, blocked, tiles, start) {
+  const reach = walkingDistances(map, tiles, [start])
+  const skip = new Set(blocked)
+  for (let tries = 0; tries < 16; tries += 1) {
+    const cell = findNearestWalkable(map, x, y, skip, tiles)
+    const key = toKey(cell.x, cell.y)
+    if (skip.has(key)) break
+    if (reach.has(key)) {
+      const shut = [...tiles]
+      setTile(shut, cell.x, cell.y, '#')
+      if (walkingDistances(map, shut, [start]).size === reach.size - 1) return cell
+    }
+    skip.add(key)
+  }
+  return findNearestWalkable(map, x, y, blocked, tiles)
+}
+
 function findNearestWalkable(map, x, y, blockedSet = new Set(), tiles = map.tiles) {
   if (mapIsWalkable(map, x, y, tiles) && !blockedSet.has(toKey(x, y))) {
     return { x, y }
@@ -1934,6 +1956,101 @@ function createEnemyInstance(spawn, cell, isBoss = false) {
   }
 }
 
+/**
+ * Combien de personnages un étage accueille : deux ou trois, tirés au hasard, jamais plus — seul comme
+ * à plusieurs (la carte agrandie garde les mêmes, répartis entre ses parties). Décision de
+ * l'utilisateur, 2026-12-10 : « par zone, et aussi en multi, je veux max 2 à 3 pnj ».
+ */
+export const NPC_RULES = Object.freeze({ fewest: 2, most: 3 })
+
+/** Ce qui se dresse sur la carte sans être un personnage : forge runique, autel lunaire, cercle rituel, autel assiégé, cage d'un événement. */
+const NPC_OBJECT_ROLES = new Set(['runic_forge', 'shrine', 'ritual', 'defense_altar'])
+export function isNpcPerson(npc) {
+  if (NPC_OBJECT_ROLES.has(npc?.role)) return false
+  // (la cage d'un événement est un objet ; celle d'un artisan du campement, c'est lui qu'on voit)
+  return !(npc?.role === 'prisoner' && !npc.artisan)
+}
+
+/**
+ * Ceux qu'un étage garde toujours, quel que soit le nombre : un PNJ dessiné à sa place, un donneur de
+ * quête, le Passeur des Enfers, l'artisan en cage (sa cage est l'événement de l'étage), le marchand
+ * égaré qu'annonce la règle de l'étage.
+ */
+function npcStays(npc, modifiers = []) {
+  if (npc.fixed || npc.role === 'quest' || npc.role === 'hell_keeper' || npc.role === 'prisoner') return true
+  return npc.role === 'wandering_merchant' && modifiers.includes('lost_merchant')
+}
+
+/**
+ * Ne garde que deux ou trois personnages sur l'étage qu'on vient de créer (`npcs`, modifié sur place).
+ * Restent d'abord ceux de `npcStays`, puis l'artisan qui demande un service (il ouvre un bâtiment pour
+ * toute la campagne ; sinon il attend une carte suivante), puis le PNJ aux énigmes d'un étage qui cache
+ * un portail secret (son énigme l'ouvre) ; les autres au hasard. Le sertisseur ou la voyante écartés
+ * reviennent au plus tôt sur l'étage suivant. Rend ceux qui sont partis.
+ */
+function keepFewNpcs(npcs, modifiers, counters, { secretPortal = false } = {}) {
+  const people = npcs.filter(isNpcPerson)
+  if (people.length <= NPC_RULES.fewest) return []
+  const room = chance(0.5) ? NPC_RULES.fewest : NPC_RULES.most
+  if (people.length <= room) return []
+  const rank = (npc) => {
+    if (npcStays(npc, modifiers)) return 0
+    if (npc.role === 'artisan') return 1
+    if (npc.role === 'lore' && secretPortal) return 2
+    return 3
+  }
+  const ordered = shuffled(people).sort((a, b) => rank(a) - rank(b))
+  // (ceux qui restent toujours restent tous — jamais plus de trois sur les cartes d'aujourd'hui, un test y veille)
+  const keep = Math.max(room, ordered.filter((npc) => rank(npc) === 0).length)
+  const gone = new Set(ordered.slice(keep).map((npc) => npc.id))
+  const removed = []
+  for (let at = npcs.length - 1; at >= 0; at -= 1) {
+    const npc = npcs[at]
+    if (!gone.has(npc.id)) continue
+    removed.push(...npcs.splice(at, 1))
+    if (npc.role === 'spirit_socketer') counters.sinceSocketer = SPIRIT_SOCKETER_MIN_GAP - 1
+    if (npc.role === 'spirit_identifier') counters.sinceIdentifier = SPIRIT_IDENTIFIER_MIN_GAP - 1
+  }
+  return removed
+}
+
+/**
+ * Deux fois moins de ressources à récolter sur les cartes (décision de l'utilisateur, 2026-12-10 : « je
+ * veux 2 fois moins de ressource dans les maps, les ressources récoltables j'entends »).
+ */
+export const HARVEST_SHARE = 0.5
+
+/**
+ * Ne garde que la part HARVEST_SHARE des ressources à récolter posées au hasard dans `list` (modifiée
+ * sur place) : sorte par sorte, au hasard, un reste fractionnaire se jouant à pile ou face — on en
+ * garde en moyenne exactement la moitié, et chaque sorte reste possible. Les filons des zones et des
+ * recoins (dessinés par la salle, ou au bout d'un obstacle : `zone`) ne sont pas touchés, ni ce qui
+ * n'est pas une ressource à récolter (obstacles, monticules). Une ressource ne bloque pas le passage :
+ * en retirer n'ouvre aucun chemin. Rend celles qui sont parties.
+ */
+function thinHarvest(list) {
+  const byType = new Map()
+  for (const entry of list) {
+    if (!RESOURCE_TABLE[entry.type] || entry.zone) continue
+    byType.set(entry.type, [...(byType.get(entry.type) ?? []), entry])
+  }
+  const gone = new Set()
+  for (const group of byType.values()) {
+    const share = group.length * HARVEST_SHARE
+    const keep = Math.floor(share) + (chance(share - Math.floor(share)) ? 1 : 0)
+    for (const entry of shuffled(group).slice(keep)) gone.add(entry)
+  }
+  for (let at = list.length - 1; at >= 0; at -= 1) {
+    if (gone.has(list[at])) list.splice(at, 1)
+  }
+  return [...gone]
+}
+
+/** L'artisan du campement qu'une carte du parcours (rang `index`) garde en cage, s'il en reste un à délivrer. */
+function captiveArtisanFor(index, artisans) {
+  return index >= 0 ? artisans.map((id) => ARTISANS[id]).find((artisan) => artisan?.way === 'rescue' && index >= artisan.fromMap) ?? null : null
+}
+
 function rollAuxiliaryNpcSpawns(map, mapId, pool, blocked, start, npcs, counters) {
   if (map.isSecret || map.isSecretRoom || mapId === TUTORIAL_MAP_ID) {
     return
@@ -2048,12 +2165,13 @@ function hardModifierCount(mapState) {
  * Les modificateurs d'un étage qu'on vient de créer : un ou deux sur les cartes du parcours, parfois un
  * seul et jamais un difficile sur la première ; aucun ailleurs (tutoriel, zones secrètes).
  */
-function rollFloorModifiers(mapId) {
+function rollFloorModifiers(mapId, { merchant = true } = {}) {
   const index = MAP_ORDER.indexOf(mapId)
   if (index < 0) {
     return []
   }
-  const all = Object.values(FLOOR_MODIFIERS)
+  // (un étage qui a déjà ses trois personnages n'a pas de place pour un marchand égaré)
+  const all = Object.values(FLOOR_MODIFIERS).filter((entry) => merchant || entry.id !== 'lost_merchant')
   if (index === 0) {
     return chance(FLOOR_RULES.firstMapChance) ? [randomChoice(all.filter((entry) => !entry.hard)).id] : []
   }
@@ -2210,7 +2328,7 @@ function rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, counter
   const basics = enemies.filter((enemy) => !enemy.isBoss && !enemy.stealth)
   // un artisan du campement est enfermé ici : sa cage prend la place de l'événement de l'étage,
   // dès la première carte, et sur chaque carte suivante tant qu'il n'est pas libre
-  const captive = index >= 0 ? artisans.map((id) => ARTISANS[id]).find((artisan) => artisan?.way === 'rescue' && index >= artisan.fromMap) : null
+  const captive = captiveArtisanFor(index, artisans)
   if (captive && basics.length) {
     const cell = takeCellFromPool(pool, blocked, start, 4)
     if (cell) {
@@ -2915,7 +3033,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   let backPortal = null
   if (baseBackPortal) {
     const backPoint = map.backPortal ? transformedBack : transformPoint(baseBackPortal, layoutVariant, map.width, map.height)
-    const backCell = findNearestWalkable(map, backPoint.x, backPoint.y, blocked, tiles)
+    const backCell = findOpenPortalCell(map, backPoint.x, backPoint.y, blocked, tiles, start)
     backPortal = {
       ...baseBackPortal,
       x: backCell.x,
@@ -3091,7 +3209,8 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     if (cache) cacheLevers.push(cache)
   }
   // les modificateurs de l'étage, et ce qu'ils changent dès sa création
-  const modifiers = rollFloorModifiers(mapId)
+  const settled = npcs.filter((npc) => isNpcPerson(npc) && npcStays(npc)).length + (captiveArtisanFor(MAP_ORDER.indexOf(mapId), artisans) ? 1 : 0)
+  const modifiers = rollFloorModifiers(mapId, { merchant: settled < NPC_RULES.most })
   if (modifiers.includes('rich_vein')) {
     for (const resource of resources) resource.charges = Math.max(1, resource.charges ?? 1) * 2
   }
@@ -3162,10 +3281,18 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     // (le filon riche vaut aussi pour le salpêtre)
     if (modifiers.includes('rich_vein')) for (const vein of veins) vein.charges *= 2
     resources.push(...veins)
+  }
+  // deux fois moins de ressources à récolter, et deux ou trois personnages, pas plus — avant les fissures,
+  // qui voient ainsi libres les cases qu'ils laissent (le tonneau de la première carte s'y pose)
+  for (const gone of [...thinHarvest(resources), ...keepFewNpcs(npcs, modifiers, spawnCounters, { secretPortal: Boolean(secretPortal) })]) {
+    blocked.delete(toKey(gone.x, gone.y))
+  }
+  if (livingTraps) {
     const leverWalls = [...leversOf(map, { cacheLevers }).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]
     ;({ cracks, barrels } = placeCracks(map, tiles, blocked, start, { avoid: leverWalls, firstMap: mapId === MAP_ORDER[0] }))
-    // … et ce qui ne pousse que dans la région de cette carte (champignons, gemmes, cristal de brume…)
+    // … et ce qui ne pousse que dans la région de cette carte (champignons, gemmes, cristal de brume…) — la moitié, là aussi
     const nodes = placeRegionalNodes(map, tiles, pool, blocked, start, MAP_ORDER.indexOf(mapId), { fog: modifiers.includes('thick_mist') })
+    for (const gone of thinHarvest(nodes)) blocked.delete(toKey(gone.x, gone.y))
     if (modifiers.includes('rich_vein')) for (const node of nodes) node.charges *= 2
     resources.push(...nodes)
   }
@@ -3301,6 +3428,20 @@ function widenMapState(run, mapId) {
  * contourne pas par la partie voisine.
  * Rend true si la carte a été agrandie.
  */
+/**
+ * Un mur qui tombait — un mur fissuré, le mur d'une cache à levier — redevient un simple mur : un couloir
+ * percé le longe, et l'ouvrir relierait les deux côtés d'un passage. La fissure disparaît ; la cache et
+ * son levier aussi. (Seulement ce que personne n'a encore ouvert : un mur tombé est déjà du sol.)
+ */
+function retireFallingWall(state, wall) {
+  const at = (cell) => cell.x === wall.x && cell.y === wall.y
+  state.cracks = (state.cracks ?? []).filter((crack) => !at(crack))
+  const gone = (state.cacheLevers ?? []).filter((lever) => (lever.opensWalls ?? []).some(at))
+  if (!gone.length) return
+  state.cacheLevers = state.cacheLevers.filter((lever) => !gone.includes(lever))
+  for (const lever of gone) if (state.levers) delete state.levers[lever.id]
+}
+
 function addMapPart(run, mapId) {
   const map = currentMapById(mapId)
   const state = run.world?.maps?.[mapId]
@@ -3333,6 +3474,12 @@ function addMapPart(run, mapId) {
   }
   // … ni ne perce une case du passage clé (l'eau d'une rivière sans pont ni gué y comprise)
   for (const [x, y] of state.passage?.cells ?? []) occupied.add(toKey(x, y))
+  // les murs qu'on fait tomber (une cache à levier, un mur fissuré) : n'ouvrant que sur leur niche, ils
+  // ouvriraient aussi sur le couloir percé contre eux — un raccourci, si la niche est de l'autre côté.
+  // Ceux de l'étage tiré au hasard (cache à levier, fissure hors zone) peuvent redevenir de simples murs
+  // (`retiring`) ; ceux que dessinent la carte ou une zone, non.
+  const falling = new Set([...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? []), ...(state.cracks ?? [])].map((cell) => toKey(cell.x, cell.y)))
+  const retiring = new Set([...(state.cacheLevers ?? []).flatMap((lever) => lever.opensWalls ?? []), ...(state.cracks ?? []).filter((crack) => !crack.zone)].map((cell) => toKey(cell.x, cell.y)))
   const candidates = []
   for (let y = 1; y < map.height - 1; y += 1) {
     // à gauche, on reste dans la dernière partie ; à droite, dans la nouvelle
@@ -3346,8 +3493,14 @@ function addMapPart(run, mapId) {
     // une case percée ne doit toucher aucune zone encore fermée de la première partie, ni rien de
     // l'autre côté du passage clé : le passage percé relierait les deux côtés
     let opensClosedArea = false
+    const risky = []
     for (let x = left + 1; x < base; x += 1) {
       for (const ny of [y - 1, y + 1]) {
+        if (falling.has(toKey(x, ny)) && grid[ny]?.[x] === '#') {
+          const shortcut = mapNeighbors(x, ny).some(([wx, wy]) => wy !== y && grid[wy]?.[wx] === '.' && (!reachable.has(toKey(wx, wy)) || near.has(toKey(wx, wy)) !== near.has(toKey(left, y))))
+          if (shortcut && retiring.has(toKey(x, ny))) risky.push({ x, y: ny })
+          else if (shortcut) opensClosedArea = true
+        }
         if (grid[ny]?.[x] !== '.') continue
         if (!reachable.has(toKey(x, ny)) || near.has(toKey(x, ny)) !== near.has(toKey(left, y))) opensClosedArea = true
       }
@@ -3360,12 +3513,15 @@ function addMapPart(run, mapId) {
       }
     }
     if (!opensClosedArea) {
-      candidates.push({ y, left, right, cost: base - 1 - left + (right - base), clear: !occupied.has(toKey(left, y)), near: near.has(toKey(left, y)) })
+      candidates.push({ y, left, right, cost: base - 1 - left + (right - base), clear: !occupied.has(toKey(left, y)), near: near.has(toKey(left, y)), risky })
     }
   }
   if (!candidates.length) {
     return false
   }
+  // de préférence, un passage qui ne longe aucun de ces murs ; sinon, ceux qu'il longe ne tomberont plus
+  const safe = candidates.filter((entry) => !entry.risky.length)
+  if (safe.length) candidates.splice(0, candidates.length, ...safe)
   // tous les passages du même côté du passage clé — il ne se contourne pas par la partie voisine —, celui
   // du départ de préférence ; mais d'abord, un passage qui ne débouche pas sur une case occupée
   const sides = [candidates.filter((entry) => entry.near), candidates.filter((entry) => !entry.near)]
@@ -3384,6 +3540,7 @@ function addMapPart(run, mapId) {
     for (let x = gate.left + 1; x < gate.right; x += 1) {
       grid[gate.y][x] = '.'
     }
+    for (const wall of gate.risky) retireFallingWall(state, wall)
   }
   state.tiles = grid.map((row) => row.join(''))
   state.width = base + part
@@ -3439,11 +3596,12 @@ function addMapPart(run, mapId) {
       return { id: uid('resource'), type: model.type, charges: model.charges }
     })
     : []
-  state.resources.push(
-    ...placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y })),
-  )
+  const gathered = placeRandomizedEntities(wide, state.tiles, harvest, pool, blocked, door, 3, (resource, cell) => ({ ...resource, x: cell.x, y: cell.y }))
   // … et le matériau du palier de la région (cristal, ossements, cocon) : à plusieurs, chacun a de quoi forger
-  state.resources.push(...placeRegionalNodes(wide, state.tiles, pool, blocked, door, MAP_ORDER.indexOf(mapId), { sure: true }))
+  gathered.push(...placeRegionalNodes(wide, state.tiles, pool, blocked, door, MAP_ORDER.indexOf(mapId), { sure: true }))
+  // (deux fois moins, comme sur le reste de la carte)
+  for (const gone of thinHarvest(gathered)) blocked.delete(toKey(gone.x, gone.y))
+  state.resources.push(...gathered)
   // ce que dessinent les zones de la nouvelle partie
   if (assembly?.features.length) {
     state.obstacles ??= []
@@ -8883,11 +9041,15 @@ function placeNook(map, mapIndex, tiles, blocked, start, into) {
   const reachable = walkingDistances(map, tiles, [start])
   const floor = (x, y) => mapIsWalkable(map, x, y, tiles)
   const free = (cell) => !blocked.has(toKey(cell.x, cell.y))
+  // (un vrai mur : ni un obstacle qu'on ouvre — le rocher d'une zone, une herse —, ni de l'eau qu'un pont franchit)
+  const solid = (x, y) => (tiles[y]?.[x] ?? '#') === '#'
   const spots = []
   for (const key of reachable.keys()) {
     const [x, y] = key.split(',').map(Number)
     // ni dans les dernières colonnes (la carte s'agrandit par là), ni près du départ
     if (x >= map.width - 2 || (reachable.get(key) ?? 0) < 4 || !free({ x, y })) continue
+    // le fond ne touche que du sol (ses seuils) et de vrais murs : rien d'autre ne l'ouvre
+    if (!mapNeighbors(x, y).every(([nx, ny]) => floor(nx, ny) || solid(nx, ny))) continue
     const doors = mapNeighbors(x, y).filter(([nx, ny]) => floor(nx, ny)).map(([nx, ny]) => ({ x: nx, y: ny }))
     if (doors.length === 1) {
       // un cul-de-sac : le seuil est une case de couloir, entre le fond et le reste de la carte
@@ -12896,7 +13058,8 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
  *   player.fieldBuffs    { shield?: valeur, anthem?: { speed, mana }, ward?: true } — pour le prochain
  *                        combat ; une clé par effet : rien ne se cumule
  *   player.stealth       { steps } — furtif encore tant de pas (assassin)
- *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois ; en combat il joue son propre tour
+ *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois (relancé, le sort
+ *                        le remplace, plein de forces) ; en combat il joue son propre tour
  *   enemy.lulled         endormi par une flèche : il ne remarque personne et se réveille à son heure
  *   mapState.campPortal  { x, y, mage: pid, away: [pid…] } — le portail d'un mage (se referme au dernier retour)
  */
@@ -13158,7 +13321,6 @@ function fieldSkillBlock(run, pid) {
   if (me.snared) return 'Tu es pris au piège.'
   if (me.fieldSpent) return 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
   if (skill.kind === 'telekinesis' && !telekinesisTargets(run, pid).length) return `Rien de léger à saisir à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue.`
-  if (skill.kind === 'summon' && me.summon) return `${me.summon.name} est encore à tes côtés.`
   if (skill.kind === 'stealth' && me.stealth) return 'Tu es déjà furtif.'
   if (skill.kind === 'sleep' && !sleepTargets(run, pid).length) return 'Aucun ennemi à portée de flèche.'
   if (skill.kind === 'revive' && !fallenAllies(run, pid).length && me.fieldBuffs?.ward) return 'Ta seconde vie est déjà prête.'
@@ -13205,10 +13367,14 @@ export function useFieldSkill(run, pid, targetId = '') {
     if (!moved.ok) return moved
     Object.assign(result, { target: target.kind, id: target.entity.id, from: moved.from, to: moved.to, ...(moved.lever ? { lever: moved.lever } : {}) })
   } else if (skill.kind === 'summon') {
+    // un seul compagnon à la fois : relancé, le sort le remplace par un compagnon frais (le sort se
+    // recharge après chaque combat, fuite comprise, pour toutes les classes)
     const kind = SUMMONS[skill.summon]
     const maxHp = Math.max(1, Math.round(stats.maxHp * kind.hp))
+    const renewed = Boolean(me.summon)
     me.summon = { kind: kind.id, name: kind.name, hp: maxHp, maxHp, attack: Math.max(1, Math.round(stats.attack * kind.attack)), defense: stats.defense, guard: kind.guard }
-    appendLog(run, pid, `${kind.name} se lève à tes côtés.`)
+    if (renewed) result.renewed = true
+    appendLog(run, pid, renewed ? `${kind.name} reprend toutes ses forces.` : `${kind.name} se lève à tes côtés.`)
   } else if (skill.kind === 'revive') {
     const fallen = fallenAllies(run, pid)[0]
     if (fallen) {

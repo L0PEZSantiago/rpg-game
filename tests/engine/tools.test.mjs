@@ -30,8 +30,19 @@ const dull = (body) => withRandom(0.99, body)
  * Une campagne sur la troisième carte, étage sans règle spéciale, avec une salle dégagée taillée dans
  * la carte : `room[y][x]`, `rows` rangées de `length` cases, entourée de murs pleins. Rien d'autre n'y
  * traîne ; un seul monstre ordinaire (`foe`) attend ailleurs. `classes` : la classe de chaque joueur.
+ * (Les murs de la salle coupent parfois le chemin de la sortie — une fois sur trois cents environ : on
+ * tire alors un autre étage, pour que la campagne d'essai reste une campagne valide.)
  */
-function yard(classes = ['warrior'], { mapIndex = 2, length = 9, rows = 5 } = {}) {
+function yard(classes = ['warrior'], options = {}) {
+  let lab = null
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    lab = yardOn(classes, options)
+    if (!campaignProblems(game.engine, lab.run).length) return lab
+  }
+  return lab
+}
+
+function yardOn(classes, { mapIndex = 2, length = 9, rows = 5 } = {}) {
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: classes[0], difficulty: 'normal' })
   for (const [index, classId] of classes.slice(1).entries()) engine.addPlayer(run, { name: ['Bo', 'Cy', 'Dee'][index], classId })

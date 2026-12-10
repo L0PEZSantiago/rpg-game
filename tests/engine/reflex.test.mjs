@@ -663,12 +663,14 @@ test('Cerbère est un vrai défi : plus dur qu’un boss de carte pour tous, et 
     const rate = (list) => list.filter((fight) => fight.won).length / Math.max(1, list.length)
     return { fights, wins: rate(fights), bossWins: rate(bosses), turns: mean(fights.filter((fight) => fight.won).map((fight) => fight.turns)), bossTurns: mean(bosses.filter((fight) => fight.won).map((fight) => fight.turns)), trials: mean(fights.map((fight) => fight.reflexes ?? 0)) }
   }
-  const clumsy = campaign(PROFILES.optimise, 0)
-  const sharp = campaign(PROFILES.optimise, 0.9)
+  // (quatre graines : sur deux, seize combats, une victoire de plus ou de moins renversait la comparaison des
+  // réflexes — mesuré sur six graines, 35 % sans contre 50 % avec)
+  const clumsy = campaign(PROFILES.optimise, 0, [11, 22, 33, 44])
+  const sharp = campaign(PROFILES.optimise, 0.9, [11, 22, 33, 44])
   // (le joueur ordinaire gagne rarement : mesuré sur huit graines, sinon une victoire de plus ou de moins
   // — un étage tiré autrement — fait basculer le compte ; il gagne environ six fois sur cent)
   const ordinary = campaign(PROFILES.normal, 0.6, [11, 22, 33, 44, 55, 66, 77, 88])
-  for (const [label, result, floor, seeds] of [['optimisé, maladroit', clumsy, 0.1, 2], ['optimisé, adroit', sharp, 0.1, 2], ['normal', ordinary, 0.03, 8]]) {
+  for (const [label, result, floor, seeds] of [['optimisé, maladroit', clumsy, 0.1, 4], ['optimisé, adroit', sharp, 0.1, 4], ['normal', ordinary, 0.03, 8]]) {
     assert.equal(result.fights.length, classes.length * seeds, `${label} : chacun arrive jusqu’à Cerbère`)
     assert.ok(result.wins < result.bossWins, `${label} : plus dur qu’un boss de carte (${Math.round(result.wins * 100)} % contre ${Math.round(result.bossWins * 100)} %)`)
     assert.ok(result.wins > floor, `${label} : pas impossible (${Math.round(result.wins * 100)} %)`)
