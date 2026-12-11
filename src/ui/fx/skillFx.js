@@ -971,13 +971,16 @@ const FX = {
       }
     },
   },
-  /** Égide : une coupole dorée se referme autour du guérisseur. */
-  aegis: {
-    ms: 950,
+  /** Purification : des fumées d'ombre s'arrachent de chaque allié et se dissipent dans un éclat de lumière. */
+  purify: {
+    ms: 1000,
     draw(ctx, k, g, s) {
       for (const box of g.to) {
-        dome(ctx, g, k, 0, 1, box, { color: HOLY[2], hi: '#ffffff', rgb: [255, 220, 110] })
-        rise(ctx, g, s, k, 0.2, 1, box, { n: 6, height: 0.7, draw: (i, x, y, alpha) => cell(ctx, g, x, y, i % 2 ? HOLY[1] : '#ffffff', 1, alpha) })
+        const c = chest(box)
+        rise(ctx, g, s, k, 0, 0.6, box, { n: 9, height: 1.05, sway: 0.12, base: 0.8, draw: (i, x, y, alpha) => cell(ctx, g, x, y, SHADOW[1 + (i % 3)], 2, alpha) })
+        glow(ctx, c.x, c.y, g.L * 0.5, [255, 250, 220], 0.55 * bell(span(k, 0.35, 0.8)))
+        ring(ctx, g, k, 0.4, 0.95, c, { rx: box.w * 0.55, ry: box.h * 0.45, color: '#ffffff', size: 2, n: 26 })
+        burst(ctx, g, s, k, 0.45, 1, c, { n: 12, colors: HOLY, reach: 0.42, gravity: -0.2, id: 3 })
       }
     },
   },
@@ -1312,7 +1315,7 @@ export const SKILL_FX = Object.freeze({
 
   healer_mend: spec('mend', 'fx-mend', 'ally'),
   healer_smite: spec('smite', 'fx-smite'),
-  healer_aegis: spec('aegis', 'fx-aegis', 'self'),
+  healer_purify: spec('purify', 'fx-purify', 'allies'),
   healer_circle: spec('healCircle', 'fx-circle', 'allies'),
 })
 

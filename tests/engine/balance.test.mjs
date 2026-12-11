@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { plainFloors, seeded, useGame } from './lib/harness.mjs'
 import { PROFILES, mean, playCampaign, quantile, summarize } from './sim/balance-lib.mjs'
-import { basicStatsByMap } from './sim/staircase.mjs'
+import { STAIRCASE, basicStatsByMap, effectiveHp, measureBossBlows } from './sim/staircase.mjs'
 
 const game = useGame()
 const DIFFICULTIES = ['normal', 'hard', 'hardcore']
@@ -104,15 +104,58 @@ test('le réglage couvre toutes les cartes du parcours, dans des bornes raisonna
       assert.ok(entry[key].every((value) => Number.isFinite(value) && value > 0), `${label}.${key}`)
       assert.equal(entry[key][0], 1, `${label}.${key} : la première carte n’est pas touchée`)
     }
-    assert.ok(entry.hp.every((value) => value >= 0.5 && value <= 6), `${label} : points de vie`)
+    if (label !== 'boss') assert.ok(entry.hp.every((value) => value >= 0.5 && value <= 6), `${label} : points de vie`)
     assert.ok(entry.attack.every((value) => value >= 0.15 && value <= 1.5), `${label} : attaque`)
   }
-  assert.ok(tuning.boss.hp.every((value) => value >= 1 && value <= 3), 'un boss ne perd jamais de points de vie')
-  // un boss qui dure plus longtemps frappe moins fort d'autant : le combat s'allonge sans devenir plus mortel
+  // un boss des premières cartes ne perd jamais de points de vie ; à partir de la carte 9, il en perd (retour de
+  // l'utilisateur du 2026-12-11 : « oui baisse leur vie pour tous »), jamais plus des quatre cinquièmes
+  const length = STAIRCASE.bossLength
+  tuning.boss.hp.forEach((value, index) => {
+    if (index < length.from) assert.ok(value >= 1 && value <= 3, `${data.MAP_ORDER[index]} : un boss ne perd pas de points de vie (${value})`)
+    else assert.ok(value >= 0.2 && value <= 3, `${data.MAP_ORDER[index]} : points de vie du boss × ${value}`)
+  })
+  // un boss qui dure plus longtemps frappe moins fort d'autant : le combat s'allonge sans devenir plus mortel ;
+  // à partir de la carte 9, son attaque baisse encore (ses coups pèsent autant que ceux des premiers boss)
+  const { from } = STAIRCASE.bossBlows
   data.MAP_ORDER.forEach((mapId, index) => {
     const threat = tuning.boss.hp[index] * tuning.boss.attack[index]
-    assert.ok(threat >= 0.97 && threat <= 1.1, `${mapId} : points de vie × attaque du boss = ${threat.toFixed(2)}`)
+    if (index < from) assert.ok(threat >= 0.97 && threat <= 1.1, `${mapId} : points de vie × attaque du boss = ${threat.toFixed(2)}`)
+    else assert.ok(threat <= 1.1, `${mapId} : points de vie × attaque du boss = ${threat.toFixed(2)}, jamais plus`)
   })
+})
+
+// Retour de l'utilisateur du 2026-12-11 : « à partir du niveau 9 ou 10 […] ça commence à être abusé en terme de
+// dégâts que l'on reçoit en tant que joueur ». Avant : 21 % de la vie du héros par tour de boss sur ces cartes,
+// jusqu'à 26 %, contre 14 % pour les premiers boss.
+// Les combats de boss du joueur ordinaire, mesurés une fois pour les deux tests qui suivent (d'autres graines que
+// celles du réglage : la mesure confirme le réglage, elle ne le rejoue pas).
+let bossFights = null
+const measuredBosses = () => (bossFights ??= measureBossBlows({ engine: game.engine, data: game.data, runs: 3, seeds: 9000 }))
+
+test('à partir de la carte 9, un tour de boss n’enlève pas plus au héros qu’un tour des premiers boss', () => {
+  const { data } = game
+  const { from, share } = STAIRCASE.bossBlows
+  const { blows } = measuredBosses()
+  const percent = (value) => `${Math.round(value * 1000) / 10} %`
+  const early = mean(blows.slice(1, from))
+  const late = blows.slice(from)
+  late.forEach((value, offset) => assert.ok(value <= share + 0.03, `${data.MAP_ORDER[from + offset]} : un tour du boss enlève ${percent(value)} de la vie du héros`))
+  assert.ok(mean(late) <= early + 0.02, `cartes ${from + 1} à ${blows.length} : ${percent(mean(late))} par tour de boss, contre ${percent(early)} pour les premiers boss`)
+})
+
+// Même retour, puis « oui baisse leur vie pour tous ». Avant : le joueur ordinaire battait 10 à 15 % des boss des
+// cartes 9 à 18 (aucun sur certaines), contre 61 % pour ceux des cartes 2 à 8 ; il en bat maintenant 31 à 35 %. Leur
+// vie ne baisse pas plus : ils restent les plus longs à abattre de leur carte, armure comprise.
+test('à partir de la carte 9, les boss se laissent battre bien plus souvent qu’avant', () => {
+  const { data } = game
+  const { from } = STAIRCASE.bossLength
+  const { wins } = measuredBosses()
+  const percent = (value) => `${Math.round(value * 100)} %`
+  const late = wins.slice(from)
+  // (mesure faite dans ce fichier, après les tests qui la précèdent : 24 % en moyenne et 8 % au plus bas ; seule, avec
+  // les mêmes graines, elle donne 32 % et 13 % — l'état du moteur laissé par un test change un peu les suivants)
+  late.forEach((value, offset) => assert.ok(value >= 0.05, `${data.MAP_ORDER[from + offset]} : ${percent(value)} de victoires contre le boss`))
+  assert.ok(mean(late) >= 0.2, `cartes ${from + 1} à ${wins.length} : ${percent(mean(late))} de victoires contre le boss, ${percent(mean(wins.slice(1, from)))} sur les cartes 2 à ${from} (${wins.map(percent).join(' ')})`)
 })
 
 test('les monstres de la première carte restent tels qu’ils étaient, dans chaque difficulté', () => {
@@ -181,7 +224,8 @@ test('au combat, chaque monstre reçoit le réglage de sa carte, dans chaque dif
         const bossStats = statsInCombat(run, boss)
         assert.equal(bossStats.maxHp, Math.floor(bossBefore.maxHp * expectedBoss.hp), `${label} : points de vie du boss`)
         assert.equal(bossStats.attack, Math.floor(bossBefore.attack * expectedBoss.attack), `${label} : attaque du boss`)
-        assert.equal(bossStats.enrageDelay, expectedBoss.hp)
+        // sa colère arrive plus tard s'il a plus de points de vie, jamais plus tôt s'il en a moins
+        assert.equal(bossStats.enrageDelay, Math.max(1, expectedBoss.hp))
       })
     })
   }
@@ -195,9 +239,15 @@ test('un boss reste plus coriace que les monstres de sa carte', () => {
       const state = run.world.maps[mapId]
       const boss = state.enemies.find((enemy) => enemy.isBoss)
       if (!boss) return
-      const toughest = Math.max(...state.enemies.filter((enemy) => !enemy.isBoss).map((enemy) => statsInCombat(run, enemy).maxHp))
-      const bossHp = statsInCombat(run, boss).maxHp
-      assert.ok(bossHp >= toughest * 1.15, `${mapId} : boss ${bossHp} PV, monstre le plus coriace ${toughest} PV`)
+      const basics = state.enemies.filter((enemy) => !enemy.isBoss).map((enemy) => statsInCombat(run, enemy))
+      const bossStats = statsInCombat(run, boss)
+      // plus long à abattre, armure comprise, sur toutes les cartes
+      const toughest = Math.max(...basics.map(effectiveHp))
+      assert.ok(effectiveHp(bossStats) >= toughest, `${mapId} : boss ${Math.round(effectiveHp(bossStats))} à infliger, monstre le plus coriace ${Math.round(toughest)}`)
+      // avant la carte 9, plus de points de vie aussi (ensuite, sa vie baissée, c'est son armure qui le rend coriace)
+      if (mapIndex >= STAIRCASE.bossLength.from) return
+      const most = Math.max(...basics.map((stats) => stats.maxHp))
+      assert.ok(bossStats.maxHp >= most * 1.15, `${mapId} : boss ${bossStats.maxHp} PV, monstre le plus coriace ${most} PV`)
     })
   })
 })
@@ -301,6 +351,46 @@ test('un monstre qu’on fuit reste blessé dans la même proportion', () => {
   }
 })
 
+/** Tour où le boss se met en colère, dans un combat où personne ne meurt (le héros se soigne, le boss aussi). */
+function firstEnragedTurn(run, boss) {
+  const { engine } = game
+  engine.startCombat(run, 'p1', boss)
+  let enragedAt = null
+  for (let guard = 0; guard < 200 && enragedAt == null; guard += 1) {
+    const battle = engine.combatOf(run, 'p1')
+    assert.ok(battle, 'le combat continue')
+    engine.syncVitals(run, 'p1', true)
+    battle.enemyHp = battle.enemyStats.maxHp
+    battle.playerEffects = []
+    if (battle.actor === 'enemy') {
+      const turn = battle.turn
+      engine.runEnemyTurn(run, 'p1')
+      if (battle.enraged) enragedAt = turn
+    } else {
+      engine.endPlayerTurn(run, 'p1')
+    }
+  }
+  assert.ok(enragedAt != null, 'le boss finit par se mettre en colère')
+  return enragedAt
+}
+
+test('un boss aux points de vie baissés ne perd pas patience plus tôt', () => {
+  const { data } = game
+  // le Héraut d'onyx de la treizième carte : colère au tour 14 d'origine, la moitié de ses points de vie
+  seeded(37, () => {
+    const mapIndex = 12
+    const mapId = data.MAP_ORDER[mapIndex]
+    const run = soloOn(mapId)
+    const boss = run.world.maps[mapId].enemies.find((enemy) => enemy.isBoss)
+    const pattern = data.ENEMY_TEMPLATES[boss.templateId].pattern
+    assert.ok(pattern?.enrage, 'ce boss a une colère')
+    assert.ok(bossTuning(mapIndex).hp < 0.7, 'et ses points de vie sont baissés')
+    const enragedAt = firstEnragedTurn(run, boss)
+    assert.ok(enragedAt >= pattern.enrage.turn, `colère au tour ${enragedAt}, pas avant le tour ${pattern.enrage.turn}`)
+    assert.ok(enragedAt <= pattern.enrage.turn + 1, `colère au tour ${enragedAt}, attendue vers le tour ${pattern.enrage.turn}`)
+  })
+})
+
 test('un boss aux points de vie relevés perd patience plus tard', () => {
   const { engine, data } = game
   // le Titan de la forge de la sixième carte : colère au tour 12 d'origine
@@ -315,24 +405,7 @@ test('un boss aux points de vie relevés perd patience plus tard', () => {
     assert.ok(factor > 1.2, 'et ses points de vie sont relevés')
     const expected = Math.round(pattern.enrage.turn * factor)
 
-    engine.startCombat(run, 'p1', boss)
-    let enragedAt = null
-    for (let guard = 0; guard < 200 && enragedAt == null; guard += 1) {
-      const battle = engine.combatOf(run, 'p1')
-      assert.ok(battle, 'le combat continue')
-      // personne ne meurt : le héros se soigne, le boss aussi
-      engine.syncVitals(run, 'p1', true)
-      battle.enemyHp = battle.enemyStats.maxHp
-      battle.playerEffects = []
-      if (battle.actor === 'enemy') {
-        const turn = battle.turn
-        engine.runEnemyTurn(run, 'p1')
-        if (battle.enraged) enragedAt = turn
-      } else {
-        engine.endPlayerTurn(run, 'p1')
-      }
-    }
-    assert.ok(enragedAt != null, 'le boss finit par se mettre en colère')
+    const enragedAt = firstEnragedTurn(run, boss)
     assert.ok(enragedAt >= expected, `colère au tour ${enragedAt}, pas avant le tour ${expected}`)
     assert.ok(enragedAt <= expected + 1, `colère au tour ${enragedAt}, attendue vers le tour ${expected}`)
     assert.ok(enragedAt > pattern.enrage.turn + 2, 'plus tard qu’avant le rééquilibrage')
@@ -407,8 +480,10 @@ test('en difficile et en hardcore aussi : comme avant au début, puis un cran de
     ['difficile', { difficulte: 'hard' }, [606, 707, 1606, 2606, 3606, 4606], { turns: 2.6, lost: 0.2 }, { slack: 0.1, overall: 0.1 }, 0.7],
     // (en hardcore on ne compte que les combats gagnés, et le joueur automatique en perd beaucoup sur les
     // dernières cartes : la durée moyenne y saute d'une carte à l'autre, d'où une marge plus large)
-    // (sept campagnes par classe : avec cinq, la seizième carte n'avait que 66 combats et sa moyenne sautait)
-    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808, 4808, 5808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2],
+    // (sept campagnes par classe : avec cinq, la seizième carte n'avait que 66 combats et sa moyenne sautait ;
+    // dix depuis le 2026-12-11 : les boss de fin frappant moins fort, il atteint plus souvent les deux dernières
+    // cartes, jugées à leur tour, et avec sept la dix-septième n'avait que 93 combats)
+    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808, 4808, 5808, 6808, 7808, 8808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2],
   ]
   for (const [name, options, seeds, first, danger, turnsSlack] of cases) {
     const basic = basicFights({ seeds, options }).filter((fight) => !fight.boss && !fight.secret)

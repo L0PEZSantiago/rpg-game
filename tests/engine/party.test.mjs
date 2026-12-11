@@ -911,6 +911,8 @@ test('un joueur qui tombe au début de son tour (poison) passe la main au suivan
     const [first, second] = combat.order
     const sheet = combat.participants[0] === first ? combat : combat.allies[first]
     sheet.playerEffects.push({ id: 'poison', type: 'dot', value: 99999, turns: 3 })
+    // (les maux n'enlèvent plus qu'une part de la vie maximale par tour : il est déjà au bord de tomber)
+    run.players[first].hp = 1
     allEndTurn(run, combat)
     assert.equal(combat.actor, 'enemy')
     const turnBefore = combat.turn

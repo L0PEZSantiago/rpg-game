@@ -49,6 +49,7 @@ test('l’animation d’une compétence correspond à ce qu’elle fait', async 
       if (['buff', 'guard', 'flee', 'shield'].includes(skill.effect)) assert.equal(aim, 'self', `${label} : sur le lanceur`)
       else if (skill.effect === 'heal') assert.ok(aim === (skill.allyTarget === 'all' ? 'allies' : skill.allyTarget ? 'ally' : 'self'), `${label} : sur ceux qu’elle soigne (${aim})`)
       else if (skill.effect === 'heal_and_damage') assert.equal(aim, 'both', `${label} : sur la cible et le lanceur`)
+      else if (skill.effect === 'cleanse') assert.equal(aim, skill.allyTarget === 'all' ? 'allies' : 'self', `${label} : sur ceux qu’elle purifie`)
       else assert.equal(aim, 'foe', `${label} : sur l’ennemi`)
     }
   }

@@ -795,18 +795,18 @@ const RAW_CLASS_DEFINITIONS = [
         effect: 'damage',
         power: 1.85,
       },
+      // (jusqu'au 2026-12-11, l'Égide : +30 % de défense pendant 2 tours ; l'utilisateur l'a remplacée par
+      // un sort « qui supprime malédiction et d'autres altérations d'états » ; coûts proposés par Claude)
       {
-        id: 'healer_aegis',
-        name: 'Égide',
+        id: 'healer_purify',
+        name: 'Purification',
         unlockLevel: 5,
-        description: '+30% de défense pendant 2 tours.',
+        description: 'Retire malédiction, brûlure, poison, saignement et toute altération (étourdissement, peur, sommeil, affaiblissement…) de toi et de tes alliés du combat.',
         apCost: 3,
-        manaCost: 16,
+        manaCost: 18,
         cooldown: 3,
-        effect: 'buff',
-        buffType: 'defensePercent',
-        buffValue: 0.3,
-        buffTurns: 2,
+        effect: 'cleanse',
+        allyTarget: 'all',
       },
       {
         id: 'healer_circle',

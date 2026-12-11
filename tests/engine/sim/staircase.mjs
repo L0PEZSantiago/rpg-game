@@ -13,7 +13,7 @@
  *   npm run sim:balance -- --calibrer --runs=6  plus vite, moins précis (10 campagnes par classe sinon)
  */
 import { installDeterminism } from '../lib/seed.mjs'
-import { PROFILES, mean, playCampaign } from './balance-lib.mjs'
+import { PROFILES, mean, playCampaign, quantile } from './balance-lib.mjs'
 
 export const STAIRCASE = {
   /*
@@ -39,7 +39,34 @@ export const STAIRCASE = {
   statFloor: 1,
   /** Un boss a au moins ce multiple des points de vie du monstre de base le plus coriace de sa carte. */
   bossOverBasic: 1.25,
+  /**
+   * Les coups des boss de fin de parcours. Retour de l'utilisateur du 2026-12-11 : « à partir du niveau 9
+   * ou 10 […] ça commence à être abusé en terme de dégâts que l'on reçoit ». Leurs fiches sont celles de
+   * monstres de niveau 23 à 30, quand le héros y arrive vers le niveau 9 à 14 : un tour du boss lui
+   * enlevait 21 à 25 % de sa vie, contre 15 % en moyenne pour les boss des cartes 2 à 8. À partir de la
+   * carte `from` (rang dans le parcours : 8 = la carte 9), l'attaque du boss baisse jusqu'à ce qu'un de ses
+   * tours n'enlève pas plus de `share` de la vie du héros ordinaire du simulateur (coups et maux compris,
+   * en moyenne sur ses combats) ; elle ne monte jamais au-dessus de ce que donne calibrateBosses. Ses
+   * points de vie ne bougent pas. [Proposé par Claude : 15 %, le niveau des premiers boss.]
+   */
+  bossBlows: { from: 8, share: 0.15, passes: 8 },
+  /**
+   * La durée des boss de fin de parcours. Même retour, puis le 2026-12-11 : « oui baisse leur vie pour
+   * tous ». Même ramenés à 15 % par tour, ces boss duraient trop : le héros ordinaire du simulateur ne
+   * battait que 4 à 25 % d'entre eux à partir de la carte 9, contre 64 % en moyenne pour les boss des
+   * cartes 2 à 8. À partir de la carte `from`, les points de vie du boss baissent jusqu'à ce que le héros
+   * ordinaire en gagne `wins` (toutes classes, difficulté normale), sans jamais remonter au-dessus de ce
+   * que donne calibrateBosses. Plancher : il reste le plus long à abattre de sa carte, armure comprise
+   * (points de vie × armure, voir effectiveHp), avec `overBasic` de marge sur le monstre de base le plus
+   * coriace. Leur armure, bien plus épaisse que celle de leurs monstres, fait qu'un boss peut alors
+   * afficher moins de points de vie que certains d'entre eux. [Proposé par Claude : 60 % de victoires,
+   * à peu près les premiers boss ; marge 1,1.]
+   */
+  bossLength: { from: 8, wins: 0.6, overBasic: 1.1, passes: 6 },
 }
+
+/** Ce qu'il faut infliger à un monstre pour l'abattre, armure comprise : ses points de vie divisés par la part des coups qui passe. */
+export const effectiveHp = (stats) => (stats.maxHp * (100 + stats.defense * 5)) / 100
 
 /** Ce que doit donner chaque carte, à partir de la première, mesurée : { turns: [..], hpLost: [..] }. */
 export function staircaseTargets(difficulty, first, mapCount) {
@@ -213,6 +240,136 @@ export function calibrateBosses({ engine, data }) {
     engine.ENEMY_TUNING.boss = saved
   }
   engine.ENEMY_TUNING.boss = { hp, attack }
+  return engine.ENEMY_TUNING.boss
+}
+
+/**
+ * Les combats de boss du joueur « normal » (toutes classes, difficulté normale), carte par carte :
+ * { blows: part de la vie du héros qu'enlève un tour du boss, en moyenne ; wins: part des combats gagnés }.
+ */
+export function measureBossBlows({ engine, data, runs, seeds = 3000 }) {
+  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
+  const fights = []
+  classes.forEach((classId, classIndex) => {
+    for (let r = 0; r < runs; r += 1) {
+      const result = playCampaign({ engine, data, classId, seed: seeds + classIndex * 97 + r * 7919, profile: PROFILES.normal, options: { difficulte: 'normal' } })
+      fights.push(...result.fights.filter((fight) => fight.boss && !fight.secret && fight.enemyTurns > 0))
+    }
+  })
+  const onMap = (index) => fights.filter((fight) => fight.mapIndex === index)
+  return {
+    blows: data.MAP_ORDER.map((_, index) => mean(onMap(index).map((fight) => fight.taken / fight.enemyTurns / fight.playerMaxHp))),
+    wins: data.MAP_ORDER.map((_, index) => mean(onMap(index).map((fight) => (fight.won ? 1 : 0)))),
+  }
+}
+
+/**
+ * Règle l'attaque des boss de fin de parcours (STAIRCASE.bossBlows), en modifiant sur place
+ * engine.ENEMY_TUNING.boss.attack : à chaque passe, l'attaque d'un boss qui frappe trop fort baisse en
+ * proportion de l'écart ; jamais au-dessus de ce que donne calibrateBosses.
+ */
+export function calibrateBossFights({ engine, data, runs = 10, log = () => {} }) {
+  const { from, share, passes } = STAIRCASE.bossBlows
+  const attack = engine.ENEMY_TUNING.boss.attack
+  const ceiling = [...attack]
+  const show = (list) => list.map((value, index) => (index < from ? '' : `${index + 1}:${Math.round(value * 1000) / 10}%`)).filter(Boolean).join(' ')
+  for (let pass = 1; pass <= passes; pass += 1) {
+    const { blows, wins } = measureBossBlows({ engine, data, runs })
+    log(`boss — passe ${pass} : un tour enlève ${show(blows)} ; victoires ${show(wins)}`)
+    let moving = 0
+    for (let index = from; index < attack.length; index += 1) {
+      if (Number.isNaN(blows[index])) continue
+      const next = Math.min(ceiling[index], attack[index] * (share / blows[index]) ** 0.9)
+      if (Math.abs(next - attack[index]) / attack[index] < 0.03) continue
+      attack[index] = next
+      moving += 1
+    }
+    if (!moving) break
+  }
+  engine.ENEMY_TUNING.boss.attack = attack.map((value) => round(value))
+  return engine.ENEMY_TUNING.boss
+}
+
+/**
+ * Plancher des points de vie des boss de fin de parcours (STAIRCASE.bossLength) : par carte, le plus petit
+ * multiplicateur qui laisse le boss plus long à abattre, armure comprise, que le monstre de base le plus
+ * coriace de sa carte (avec `overBasic` de marge). Les monstres de certaines cartes sont tirés au hasard :
+ * on garde le plus coriace de `samples` tirages fixés.
+ */
+export function bossHpFloors({ engine, data, samples = 12 }) {
+  const { from, overBasic } = STAIRCASE.bossLength
+  const saved = engine.ENEMY_TUNING.boss
+  engine.ENEMY_TUNING.boss = { hp: data.MAP_ORDER.map(() => 1), attack: [...saved.attack] }
+  try {
+    return data.MAP_ORDER.map((mapId, index) => {
+      if (index < from) return null
+      let toughest = 0
+      let boss = Infinity
+      for (let sample = 0; sample < samples; sample += 1) {
+        const restore = installDeterminism(7000 + sample * 31 + index)
+        try {
+          const run = engine.createRun({ name: 'Essai', classId: 'warrior', difficulty: 'normal' })
+          engine.navigateToMap(run, 'p1', mapId)
+          for (const enemy of run.world.maps[mapId].enemies.filter((entry) => !entry.elite)) {
+            engine.syncVitals(run, 'p1', true)
+            engine.startCombat(run, 'p1', enemy)
+            const stats = engine.combatOf(run, 'p1').enemyStats
+            run.combats.length = 0
+            if (enemy.isBoss) boss = Math.min(boss, effectiveHp(stats))
+            else toughest = Math.max(toughest, effectiveHp(stats))
+          }
+        } finally {
+          restore()
+        }
+      }
+      return Number.isFinite(boss) ? Math.ceil(((overBasic * toughest) / boss) * 100) / 100 : null
+    })
+  } finally {
+    engine.ENEMY_TUNING.boss = saved
+  }
+}
+
+/**
+ * Règle les points de vie des boss de fin de parcours (STAIRCASE.bossLength), en modifiant sur place
+ * engine.ENEMY_TUNING.boss.hp. À chaque passe, pour chaque carte : la part de la vie du boss que le héros
+ * ordinaire a entamée avant la fin de chacun de ses combats dit quelle vie lui aurait laissé gagner
+ * `wins` des combats (le quantile 1 − wins de ces parts) ; le boss qui gagne trop souvent la reçoit,
+ * entre le plancher (bossHpFloors) et le réglage de départ. S'il perd trop souvent, sa vie remonte
+ * en proportion de l'écart.
+ */
+export function calibrateBossLength({ engine, data, runs = 10, log = () => {} }) {
+  const { from, wins: target, passes } = STAIRCASE.bossLength
+  const hp = engine.ENEMY_TUNING.boss.hp
+  const ceiling = [...hp]
+  const floors = bossHpFloors({ engine, data })
+  const classes = data.CLASS_DEFINITIONS.map((entry) => entry.id)
+  const show = (list, unit = '') => list.map((value, index) => (index < from ? '' : `${index + 1}:${unit ? Math.round(value * 100) + unit : value}`)).filter(Boolean).join(' ')
+  log(`boss — plancher des points de vie : ${show(floors)}`)
+  for (let pass = 1; pass <= passes; pass += 1) {
+    const fights = []
+    classes.forEach((classId, classIndex) => {
+      for (let r = 0; r < runs; r += 1) {
+        const result = playCampaign({ engine, data, classId, seed: 3000 + classIndex * 97 + r * 7919, profile: PROFILES.normal, options: { difficulte: 'normal' } })
+        fights.push(...result.fights.filter((fight) => fight.boss && !fight.secret && fight.enemyTurns > 0))
+      }
+    })
+    const won = data.MAP_ORDER.map((_, index) => mean(fights.filter((fight) => fight.mapIndex === index).map((fight) => (fight.won ? 1 : 0))))
+    log(`boss — passe ${pass} : victoires ${show(won, ' %')} ; points de vie ${show(hp.map((value) => round(value)))}`)
+    let moving = 0
+    for (let index = from; index < hp.length; index += 1) {
+      const dealt = fights.filter((fight) => fight.mapIndex === index).map((fight) => 1 - fight.enemyLeft).sort((a, b) => a - b)
+      if (!dealt.length) continue
+      let next = hp[index]
+      if (won[index] < target - 0.05) next = hp[index] * quantile(dealt, 1 - target)
+      else if (won[index] > target + 0.1) next = hp[index] * (1 + (won[index] - target) / 2)
+      next = Math.min(ceiling[index], Math.max(floors[index] ?? 0, next))
+      if (Math.abs(next - hp[index]) / hp[index] < 0.03) continue
+      hp[index] = next
+      moving += 1
+    }
+    if (!moving) break
+  }
+  engine.ENEMY_TUNING.boss.hp = hp.map((value) => round(value))
   return engine.ENEMY_TUNING.boss
 }
 

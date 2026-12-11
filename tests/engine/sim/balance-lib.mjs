@@ -266,6 +266,15 @@ function createPlayer({ engine, data, run, profile, classId, options = {}, where
     const battle = engine.combatOf(run, PID)
     const stats = call('derivedStats')
     const context = { stats, battle }
+    // la Purification (guérisseur) : quand les maux à venir pèsent lourd, ou qu'une altération le paralyse
+    const cleanse = call('unlockedSkills').find(
+      (skill) => skill.effect === 'cleanse' && (battle.playerCooldowns[skill.id] ?? 0) <= 0 && battle.playerAp >= skill.apCost && me.mana >= manaCostOf(skill, stats),
+    )
+    if (cleanse) {
+      const pending = battle.playerEffects.filter((effect) => effect.type === 'dot').reduce((sum, effect) => sum + effect.value * Math.max(1, effect.turns ?? 1), 0)
+      const crippled = battle.playerEffects.some((effect) => effect.type === 'debuff' && ['stun', 'sleep', 'fear'].includes(effect.stat) && (effect.turns ?? 0) > 0)
+      if ((pending >= stats.maxHp * 0.15 || crippled) && call('playerUseSkill', cleanse.id).ok) return true
+    }
     if (me.hp / stats.maxHp < 0.35) {
       const heal = call('unlockedSkills').find(
         (skill) => skill.effect === 'heal' && (battle.playerCooldowns[skill.id] ?? 0) <= 0 && battle.playerAp >= skill.apCost && me.mana >= manaCostOf(skill, stats),
@@ -450,6 +459,10 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         playerAttack: stats.attack,
         turns: 0,
         enemyTurns: 0,
+        // points de vie que les tours des ennemis ont enlevés au héros, au total (soins non déduits)
+        taken: 0,
+        // part des points de vie du monstre qui lui reste à la fin (0 : vaincu)
+        enemyLeft: 1,
         won: false,
         hpLost: 0,
         manaSpent: 0,
@@ -468,12 +481,16 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
       for (let guard = 0; guard < 4000; guard += 1) {
         battle = engine.combatOf(run, PID)
         if (!battle) break
+        record.enemyLeft = battle.enemyHp / battle.enemyStats.maxHp
         record.phase = Math.max(record.phase, battle.patternPhase ?? 0)
         if (battle.actor === 'enemy') {
           turnOpen = false
           record.enemyTurns += 1
           if (answerReflexes()) record.reflexes = (record.reflexes ?? 0) + 1
+          const hpBefore = me.hp
           call('runEnemyTurn')
+          // ce que le tour des ennemis a coûté (ses coups, puis les maux au début du tour du héros)
+          record.taken += Math.max(0, hpBefore - me.hp)
           lowest = Math.min(lowest, me.hp)
           continue
         }
@@ -493,6 +510,7 @@ export function playCampaign({ engine, data, classId, seed, profile, options = {
         lowest = Math.min(lowest, me.hp)
       }
       record.won = !enemy.alive
+      if (record.won) record.enemyLeft = 0
       // (pour comprendre un combat : `journal: 'gabarit'` garde ce qu'en dit le journal du héros)
       if (options.journal === enemy.templateId) record.journal = me.eventLog.slice(0, 110).reverse()
       const died = me.deaths > deathsBefore

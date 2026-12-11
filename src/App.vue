@@ -5755,7 +5755,8 @@ function combatLogClasses(entry) {
       text.includes('renforcé') ||
       text.includes('renforcee') ||
       text.includes('prépare') ||
-      text.includes('prochain combat'),
+      text.includes('prochain combat') ||
+      text.includes('chaque combat'),
   }
 }
 

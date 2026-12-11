@@ -50,6 +50,7 @@ const CLASS_WEAPON = {
 const SKILL_EFFECT_ICONS = {
   dot: flame,
   buff: star,
+  cleanse: star,
   control: bolt,
   debuff: skull,
   execute: target,

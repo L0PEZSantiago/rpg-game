@@ -1,7 +1,7 @@
 /*
  * Les sorts de terrain : un par classe, qui se lance hors combat, sur la carte (voir useFieldSkill
  * dans le moteur). Une fois lancé, il se recharge après un combat, à l'arrivée au campement ou en
- * gagnant un niveau.
+ * gagnant un niveau — sauf la furtivité de l'assassin, qu'une fuite ne recharge pas.
  *
  *   kind : ce que fait le sort —
  *     'telekinesis' (mage)      saisit à distance un objet léger et le déplace (levier, coffre, tonneau, monstre…)
@@ -10,7 +10,7 @@
  *     'stealth'  (assassin)     furtif pendant quelques pas ; attaquer ainsi donne l'initiative et un coup critique
  *     'sleep'    (archer)       endort un ennemi à distance : il ne remarque plus personne, un temps
  *     'shield'   (guerrier)     un bouclier en plus de la vie pour le prochain combat, lui et ses alliés proches
- *     'anthem'   (barde)        rapidité et mana pour le prochain combat, lui et ses alliés proches
+ *     'anthem'   (barde)        rapidité et mana à chaque combat tant qu'on reste sur la carte, lui et ses alliés proches
  *
  *   summary : le sort en une phrase, pour choisir sa classe (écran-titre)
  *   text    : l'explication complète — ce qu'il fait, sur qui, combien de temps (fiche du sort, compétences)
@@ -25,7 +25,11 @@ export const FIELD_RULES = Object.freeze({
   /** Rempart : le bouclier vaut cette part de la vie du guerrier — pour lui, pour un allié. */
   shieldSelf: 0.35,
   shieldAlly: 0.2,
-  /** Hymne de marche : rapidité et mana par tour, tout le prochain combat. */
+  /**
+   * Hymne de marche : rapidité et mana par tour, à chaque combat, tant qu'on reste sur la carte où il a
+   * été chanté (l'utilisateur, le 2026-12-11 : « que le buff du barde reste pendant toute la durée où
+   * l'on est dans la map » ; avant, le prochain combat seulement). Le campement compte comme un départ.
+   */
   anthemSpeed: 4,
   anthemMana: 6,
   /** Furtivité : le nombre de pas (12 jusqu'au 2026-12-10 ; l'utilisateur : « le réduire à 6 pas »). */
@@ -106,7 +110,7 @@ export const FIELD_SKILLS = Object.freeze({
     name: 'Furtivité',
     icon: icon('assassin'),
     summary: `Furtif ${FIELD_RULES.stealthSteps} pas : attaque par surprise, premier coup critique.`,
-    text: `Tu deviens furtif pendant ${FIELD_RULES.stealthSteps} pas : les monstres ne te remarquent plus. Marche sur l’un d’eux pour l’attaquer par surprise : tu joues le premier et ton premier coup est critique.`,
+    text: `Tu deviens furtif pendant ${FIELD_RULES.stealthSteps} pas : les monstres ne te remarquent plus. Marche sur l’un d’eux pour l’attaquer par surprise : tu joues le premier et ton premier coup est critique. Fuir ce combat ne la recharge pas.`,
   }),
   archer: Object.freeze({
     id: 'field_sleep',
@@ -142,7 +146,7 @@ export const FIELD_SKILLS = Object.freeze({
     kind: 'anthem',
     name: 'Hymne de marche',
     icon: icon('bard'),
-    summary: 'Rapidité et mana pour le prochain combat, alliés proches compris.',
-    text: `Pendant tout le prochain combat : +${FIELD_RULES.anthemSpeed} de rapidité et +${FIELD_RULES.anthemMana} de mana par tour, pour toi et chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Ne se cumule pas.`,
+    summary: 'Rapidité et mana à chaque combat de la carte, alliés proches compris.',
+    text: `À chaque combat, tant que tu restes sur cette carte : +${FIELD_RULES.anthemSpeed} de rapidité et +${FIELD_RULES.anthemMana} de mana par tour, pour toi et chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Il s’éteint quand tu quittes la carte, campement compris. Ne se cumule pas.`,
   }),
 })

@@ -2,7 +2,8 @@
  * Les sorts de terrain : un par classe, lancé hors combat, sur la carte. Lancé, le sort attend un
  * combat, le campement ou un niveau. La télékinésie du mage, les invocations du nécromancien et du druide,
  * la résurrection du guérisseur, la furtivité de l'assassin, la flèche soporifique de l'archer, le
- * rempart du guerrier et l'hymne du barde (pour le prochain combat, alliés proches compris, jamais cumulés).
+ * rempart du guerrier (pour le prochain combat) et l'hymne du barde (pour chaque combat tant qu'on reste sur la
+ * carte), alliés proches compris, jamais cumulés.
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -216,7 +217,8 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
   assert.equal(second.me.fieldSpent, undefined, 'rechargé après la fuite')
 
   // … après une fuite, pour toutes les classes : le compagnon du druide et du nécromancien a fui avec
-  // son maître, et le sort est prêt quand même (« ils ne reset pas si l'on a fui », 2026-12-10)
+  // son maître, et le sort est prêt quand même (« ils ne reset pas si l'on a fui », 2026-12-10) — sauf
+  // la furtivité de l'assassin, qu'une fuite ne recharge pas (2026-12-11, voir son test)
   for (const classId of CLASSES) {
     const lab = field([classId])
     lab.me.fieldSpent = true
@@ -237,6 +239,10 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
     if (data.FIELD_SKILLS[classId].kind === 'summon') assert.ok(lab.me.summon, `${classId} : le compagnon a fui avec lui`)
     // (la télékinésie et la flèche attendent encore une cible à portée : seule compte la recharge)
     const after = engine.fieldSkillState(lab.run, 'p1')
+    if (classId === 'assassin') {
+      assert.equal(after.spent, true, 'assassin : la fuite ne recharge pas sa furtivité')
+      continue
+    }
     assert.equal(after.spent, false, `${classId} : rechargé après la fuite`)
     if (!['telekinesis', 'sleep'].includes(data.FIELD_SKILLS[classId].kind)) assert.equal(after.reason, null, `${classId} : le sort est prêt après la fuite (${after.reason})`)
   }
@@ -321,32 +327,71 @@ test('guerrier — Rempart : un bouclier en plus de la vie pour le prochain comb
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
 })
 
-test('barde — Hymne de marche : rapidité et mana pour le prochain combat, alliés proches compris', () => {
+test('barde — Hymne de marche : rapidité et mana à chaque combat tant qu’on reste sur la carte, alliés proches compris', () => {
   const { engine, data } = game
   const rules = data.FIELD_RULES
-  const { run, me, bo, lane, foe } = field(['bard', 'archer'])
+  const { run, me, bo, lane, foe, state, mapId } = field(['bard', 'archer'])
   place(bo, lane[2])
   const cast = engine.useFieldSkill(run, 'p1')
   assert.deepEqual([cast.kind, cast.allies], ['anthem', ['p2']])
-  const anthem = { speed: rules.anthemSpeed, mana: rules.anthemMana }
+  // (l'hymne retient la carte où il a été chanté)
+  const anthem = { speed: rules.anthemSpeed, mana: rules.anthemMana, mapId }
   assert.deepEqual([me.fieldBuffs.anthem, bo.fieldBuffs.anthem], [anthem, anthem])
+  assert.match(me.eventLog[0], /à chaque combat, tant que tu restes sur cette carte/)
   // relancé plus tard, il ne s'ajoute pas
   delete me.fieldSpent
   engine.useFieldSkill(run, 'p1')
   assert.deepEqual(bo.fieldBuffs.anthem, anthem)
 
+  // un second monstre ordinaire, pour un second combat sur la même carte
+  const twin = { ...foe, id: `${foe.id}_essai`, x: lane[8].x, y: lane[8].y + 1 }
+  state.tiles[twin.y] = state.tiles[twin.y].slice(0, twin.x) + '.' + state.tiles[twin.y].slice(twin.x + 1)
+  state.enemies.push(twin)
   place(me, lane[7])
   engine.startCombat(run, 'p1', foe)
   const battle = engine.combatOf(run, 'p1')
-  const stat = (name) => battle.playerEffects.filter((entry) => entry.type === 'buff' && entry.stat === name).map((entry) => entry.value)
-  assert.deepEqual([stat('speed'), stat('manaRegen')], [[rules.anthemSpeed], [rules.anthemMana]])
-  assert.deepEqual(me.fieldBuffs, {})
+  const stat = (fight, name) => fight.playerEffects.filter((entry) => entry.type === 'buff' && entry.stat === name).map((entry) => entry.value)
+  assert.deepEqual([stat(battle, 'speed'), stat(battle, 'manaRegen')], [[rules.anthemSpeed], [rules.anthemMana]])
+  assert.deepEqual(me.fieldBuffs, { anthem }, 'l’hymne tient au-delà de ce combat')
   // le mana remonte plus vite à la fin de son tour
   battle.actor = 'player'
   me.mana = 0
   const flat = engine.derivedStats(run, 'p1').manaRegenFlat
   withRandom(0.99, () => engine.endPlayerTurn(run, 'p1'))
   assert.equal(me.mana, 2 + flat + rules.anthemMana)
+
+  // le combat suivant, sur la même carte : l'hymne est encore là, sans relancer le sort
+  win(engine, run)
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.deepEqual(me.fieldBuffs, { anthem })
+  place(me, { x: twin.x - 1, y: twin.y })
+  engine.startCombat(run, 'p1', twin)
+  const next = engine.combatOf(run, 'p1')
+  assert.ok(next, 'un second combat')
+  assert.deepEqual([stat(next, 'speed'), stat(next, 'manaRegen')], [[rules.anthemSpeed], [rules.anthemMana]], 'l’hymne porte aussi ce combat')
+  win(engine, run)
+  // sur la carte, il se voit : les notes autour du héros (l'aura « anthem »)
+  assert.deepEqual(me.fieldBuffs, { anthem })
+
+  // quitter la carte l'éteint : le campement compte comme un départ
+  assert.equal(engine.enterHub(run, 'p1', mapId).ok, true)
+  assert.equal(me.fieldBuffs.anthem, undefined, 'au campement, plus d’hymne')
+  engine.startNextLevel(run, 'p1')
+  assert.equal(me.mapId, mapId, 'de retour sur la même carte…')
+  assert.equal(me.fieldBuffs.anthem, undefined, '… il faut le rechanter')
+  // l'archer resté sur la carte le garde, jusqu'à ce qu'il en parte à son tour
+  assert.deepEqual(bo.fieldBuffs.anthem, anthem)
+  const other = data.MAP_ORDER.find((id) => id !== mapId)
+  engine.navigateToMap(run, 'p2', other)
+  assert.equal(bo.mapId, other)
+  assert.equal(bo.fieldBuffs.anthem, undefined, 'parti sur une autre carte, plus d’hymne')
+  // un hymne d'une ancienne partie (sans carte) vaut encore pour un combat, comme avant
+  const old = field(['bard'])
+  old.me.fieldBuffs = { anthem: { speed: rules.anthemSpeed, mana: rules.anthemMana } }
+  place(old.me, old.lane[7])
+  engine.startCombat(old.run, 'p1', old.foe)
+  assert.deepEqual(stat(engine.combatOf(old.run, 'p1'), 'speed'), [rules.anthemSpeed])
+  assert.deepEqual(old.me.fieldBuffs, {})
 
   // la rapidité pèse sur l'initiative : avec un hymne très vif il commence toujours, très lent jamais
   for (const [speed, actor] of [[100, 'player'], [-100, 'enemy']]) {
@@ -431,6 +476,102 @@ test('assassin — Furtivité : quelques pas sans être vu ; attaquer ainsi donn
   const skill = engine.derivedStats(caster.run, 'p1') && game.data.CLASS_BY_ID.assassin.skills.find((entry) => entry.effect === 'damage')
   withRandom(0.99, () => assert.equal(engine.playerUseSkill(caster.run, 'p1', skill.id).ok, true))
   assert.ok(!duel.playerEffects.some((entry) => entry.stat === 'surprise'), 'consommée par la compétence')
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+})
+
+/** `pid` fuit son combat (tirage forcé : la fuite réussit), le monstre ne lui faisant rien entre deux essais. */
+function fleeFrom(engine, run, pid = 'p1') {
+  withRandom(0, () => {
+    for (let guard = 0; guard < 30 && engine.combatOf(run, pid); guard += 1) {
+      const battle = engine.combatOf(run, pid)
+      if (battle.actor === 'summon') engine.runSummonTurn(run, battle.participants[0])
+      else if (battle.actor === 'enemy') {
+        battle.enemyStats = { ...battle.enemyStats, attack: 1 }
+        engine.runEnemyTurn(run, battle.participants[0])
+      } else if (battle.participants.length > 1 && battle.turnOf !== pid) engine.endPlayerTurn(run, battle.turnOf)
+      else engine.fleeCombat(run, pid)
+    }
+  })
+  assert.equal(engine.combatOf(run, pid), null, 'la fuite a réussi')
+}
+
+test('assassin — fuir le combat qu’il a ouvert par surprise ne recharge pas sa furtivité ; le gagner, si', () => {
+  const { engine } = game
+  // il se rend furtif, marche sur l'ennemi (la furtivité sert à cette attaque), puis fuit
+  const { run, me, lane, foe } = field(['assassin'])
+  assert.equal(engine.useFieldSkill(run, 'p1').ok, true)
+  place(me, lane[7])
+  withRandom(0.99, () => moveTo(engine, run, 'p1', lane[8]))
+  assert.ok(engine.combatOf(run, 'p1'), 'le combat est engagé')
+  assert.equal(me.stealth, undefined)
+  fleeFrom(engine, run)
+  assert.equal(me.fieldSpent, true, 'pas rechargée par la fuite')
+  assert.match(engine.fieldSkillState(run, 'p1').reason, /recharge/)
+  assert.equal(engine.useFieldSkill(run, 'p1').ok, false, 'il ne peut pas se refaire furtif pour recommencer')
+  // le combat suivant, gagné, la recharge
+  place(me, { x: foe.x - 1, y: foe.y })
+  engine.startCombat(run, 'p1', foe)
+  win(engine, run)
+  assert.equal(me.fieldSpent, undefined, 'rechargée après une victoire')
+  assert.equal(engine.useFieldSkill(run, 'p1').ok, true)
+  // le campement la recharge aussi, fuite ou pas
+  const camp = field(['assassin'])
+  assert.equal(engine.useFieldSkill(camp.run, 'p1').ok, true)
+  place(camp.me, camp.lane[7])
+  moveTo(engine, camp.run, 'p1', camp.lane[8])
+  fleeFrom(engine, camp.run)
+  assert.equal(camp.me.fieldSpent, true)
+  engine.enterHub(camp.run, 'p1', camp.mapId)
+  assert.equal(camp.me.fieldSpent, undefined)
+
+  // sans l'avoir lancée, fuir ne change rien : elle reste prête
+  const fresh = field(['assassin'])
+  place(fresh.me, fresh.lane[7])
+  engine.startCombat(fresh.run, 'p1', fresh.foe)
+  fleeFrom(engine, fresh.run)
+  assert.equal(fresh.me.fieldSpent, undefined)
+  assert.equal(engine.fieldSkillState(fresh.run, 'p1').ready, true)
+
+  // à plusieurs : l'assassin fuit seul, les autres restent ; sa furtivité ne revient pas, le sort du
+  // guerrier qui gagne le combat, si
+  const party = field(['assassin', 'warrior'])
+  assert.equal(engine.useFieldSkill(party.run, 'p1').ok, true)
+  assert.equal(engine.useFieldSkill(party.run, 'p2').ok, true)
+  place(party.me, party.lane[7])
+  withRandom(0.99, () => moveTo(engine, party.run, 'p1', party.lane[8]))
+  place(party.bo, party.lane[6])
+  engine.attemptMove(party.run, 'p2', 1, 0)
+  const fight = engine.combatOf(party.run, 'p1')
+  assert.deepEqual([...fight.participants].sort(), ['p1', 'p2'], 'un combat de groupe')
+  fleeFrom(engine, party.run, 'p1')
+  assert.ok(engine.combatOf(party.run, 'p2'), 'le guerrier se bat encore')
+  assert.equal(party.me.fieldSpent, true, 'l’assassin enfui : pas de recharge')
+  win(engine, party.run, 'p2')
+  assert.equal(party.bo.fieldSpent, undefined, 'le guerrier, vainqueur : rechargé')
+  assert.equal(party.me.fieldSpent, true)
+
+  // l'assassin est à terre quand le dernier allié debout fuit : le combat se ferme, mais lui n'a pas fui,
+  // sa furtivité revient [Proposé par Claude] ; le sort du guerrier qui a fui revient aussi (règle des autres classes)
+  const fallen = field(['assassin', 'warrior'])
+  assert.equal(engine.useFieldSkill(fallen.run, 'p1').ok, true)
+  assert.equal(engine.useFieldSkill(fallen.run, 'p2').ok, true)
+  place(fallen.me, fallen.lane[7])
+  withRandom(0.99, () => moveTo(engine, fallen.run, 'p1', fallen.lane[8]))
+  place(fallen.bo, fallen.lane[6])
+  engine.attemptMove(fallen.run, 'p2', 1, 0)
+  const brawl = engine.combatOf(fallen.run, 'p1')
+  assert.deepEqual([...brawl.participants].sort(), ['p1', 'p2'], 'un combat de groupe')
+  fallen.me.hp = 0
+  fallen.me.dead = true
+  brawl.party.p1.down = true
+  // la main au guerrier
+  Object.assign(brawl, { actor: 'player', turnOf: 'p2' })
+  brawl.party.p2.ready = false
+  ;(brawl.participants[0] === 'p2' ? brawl : brawl.allies.p2).playerAp = 6
+  fleeFrom(engine, fallen.run, 'p2')
+  assert.equal(engine.combatOf(fallen.run, 'p1'), null, 'le combat est fermé')
+  assert.equal(fallen.me.fieldSpent, undefined, 'à terre, il n’a pas fui : rechargée')
+  assert.equal(fallen.bo.fieldSpent, undefined, 'le guerrier qui a fui : rechargé')
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
 })
 

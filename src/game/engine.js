@@ -603,13 +603,14 @@ function openCombat(run, pid, combat) {
   return combat
 }
 
-function closeCombat(run, pid) {
+/** Ferme le combat de `pid`. `fled` : il le quitte en fuyant (voir afterCombat). */
+function closeCombat(run, pid, { fled = false } = {}) {
   const index = run.combats.findIndex((combat) => combat.participants.includes(pid))
   if (index >= 0) {
     const [combat] = run.combats.splice(index, 1)
     delete clockOf(run).combats[combat.id]
     if (combat.siege) liftSiege(run, combat.mapId)
-    for (const member of combat.participants) afterCombat(run, member)
+    for (const member of combat.participants) afterCombat(run, member, { fled: fled && member === pid })
   }
 }
 
@@ -1011,7 +1012,7 @@ function addFoe(run, pid, combat, enemy) {
     enemyEffects: [],
     enemyCooldowns: {},
     enemyAp: 0,
-    enrageDelay: fightsAsBoss(enemy) ? tuning.hp : 1,
+    enrageDelay: fightsAsBoss(enemy) ? Math.max(1, tuning.hp) : 1,
     // un boss à paliers reprend à la phase où on l'a laissé
     patternPhase: enemy.phase ?? 0,
     foeSlot: Math.max(...slots) + 1,
@@ -1060,20 +1061,20 @@ function persistAllFoes(run, combat) {
   }
 }
 
-/** `pid` quitte un combat de groupe (fuite, départ) ; les autres continuent. */
-function leaveCombat(run, pid, combat) {
+/** `pid` quitte un combat de groupe (fuite, départ) ; les autres continuent. `fled` : il fuit (voir afterCombat). */
+function leaveCombat(run, pid, combat, { fled = false } = {}) {
   const party = partyOf(combat)
   const others = combat.participants.filter((other) => other !== pid)
   if (!others.some((other) => !party[other]?.down)) {
     persistAllFoes(run, combat)
-    closeCombat(run, pid)
+    closeCombat(run, pid, { fled })
     return
   }
   if (combat.participants[0] === pid) {
     bringMemberForward(combat, others.find((other) => !party[other]?.down) ?? others[0])
   }
   combat.participants = combat.participants.filter((other) => other !== pid)
-  afterCombat(run, pid)
+  afterCombat(run, pid, { fled })
   delete combat.allies?.[pid]
   delete party[pid]
   if (combat.order) combat.order = combat.order.filter((other) => other !== pid)
@@ -4625,6 +4626,7 @@ function bringToMapOf(run, me, leader) {
   }
   const mapState = ensureMapState(run, mapId)
   const hidden = Boolean(map.isSecret || map.isSecretRoom)
+  if (me.mapId !== mapId) leaveMapEffects(me)
   me.mapId = mapId
   me.mapIndex = leader.mapIndex ?? me.mapIndex ?? 0
   // dans une zone secrète, le portail de retour ramène là d'où vient le meneur
@@ -7758,11 +7760,22 @@ function endgameEnemyScale(level) {
  *   boss         boss, dans toutes les difficultés : toujours nettement plus coriaces que les monstres
  *                de leur carte, et leur attaque baissée d'autant : le combat est plus long, pas plus
  *                mortel. Leur colère arrive plus tard dans la même proportion que leurs points de vie.
+ *                À partir de la carte 9, leur attaque baisse encore : un tour du boss n'enlève pas plus
+ *                au héros, en part de sa vie, qu'un tour des premiers boss (retour de l'utilisateur du
+ *                2026-12-11, « à partir du niveau 9 ou 10 […] ça commence à être abusé en terme de dégâts
+ *                que l'on reçoit » ; voir STAIRCASE.bossBlows dans le simulateur). Leurs points de vie
+ *                baissent aussi (« oui baisse leur vie pour tous ») : le joueur ordinaire les bat à peu
+ *                près aussi souvent que les premiers boss, et chacun reste le plus long à abattre de sa
+ *                carte, armure comprise (STAIRCASE.bossLength). Leur colère n'arrive jamais plus tôt.
+ *   (à la main, 2026-12-11) hardcore, carte 17 (Puits de soie) : attaque 0,26 → 0,22. Le joueur automatique,
+ *                qui l'atteint plus souvent depuis que les boss de fin frappent moins fort, y perdait 39 % de
+ *                sa vie par combat contre 28 à 33 % sur les cartes voisines ; 32 % maintenant.
  *
  * Les valeurs viennent du simulateur, qui les calcule pour suivre un escalier : pour un joueur
  * ordinaire, chaque carte demande un peu plus de tours et coûte un peu plus de points de vie que la
  * précédente (tests/engine/sim/staircase.mjs). Pour changer la hauteur des marches, modifier STAIRCASE
- * dans ce fichier-là, puis lancer   npm run sim:balance -- --calibrer   et recopier ici ce qu'il affiche.
+ * dans ce fichier-là, puis lancer   npm run sim:balance -- --calibrer   et recopier ici ce qu'il affiche
+ * (--calibrer=boss : la vie et l'attaque des boss de fin de parcours seulement).
  */
 export const ENEMY_TUNING = {
   basic: {
@@ -7776,12 +7789,12 @@ export const ENEMY_TUNING = {
     },
     hardcore: {
       hp: [1, 1.19, 1.26, 1.69, 2.13, 2.33, 2.47, 2.08, 1.99, 1.89, 1.89, 2, 2.11, 1.22, 1.06, 1.09, 0.94, 0.87],
-      attack: [1, 0.81, 0.66, 0.66, 0.65, 0.72, 0.74, 0.65, 0.69, 0.62, 0.68, 0.74, 0.69, 0.34, 0.28, 0.24, 0.26, 0.2],
+      attack: [1, 0.81, 0.66, 0.66, 0.65, 0.72, 0.74, 0.65, 0.69, 0.62, 0.68, 0.74, 0.69, 0.34, 0.28, 0.24, 0.22, 0.2],
     },
   },
   boss: {
-    hp: [1, 1, 1, 1.01, 1.31, 1.4, 1.7, 1.46, 1.23, 1.02, 1, 1, 1, 1, 1, 1, 1, 1],
-    attack: [1, 1, 1, 1, 0.77, 0.73, 0.6, 0.7, 0.82, 0.98, 1, 1, 1, 1, 1, 1, 1, 1],
+    hp: [1, 1, 1, 1.01, 1.31, 1.4, 1.7, 1.46, 1.07, 0.82, 0.81, 0.6, 0.49, 0.41, 0.49, 0.41, 0.35, 0.4],
+    attack: [1, 1, 1, 1, 0.77, 0.73, 0.6, 0.7, 0.66, 0.88, 0.47, 0.32, 0.28, 0.27, 0.3, 0.25, 0.25, 0.3],
   },
 }
 
@@ -8230,6 +8243,7 @@ function transitionToMap(run, pid, targetMapId) {
     me.returnMapId = null
   }
 
+  if (me.mapId !== nextMapId) leaveMapEffects(me)
   me.mapId = nextMapId
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {
@@ -9589,6 +9603,31 @@ function ailmentLabel(kind) {
   return 'corruption'
 }
 
+/**
+ * Les maux (malédiction, brûlure, poison, saignement) passent l'armure. Sur un héros, tous ensemble, ils
+ * n'enlèvent pas plus que cette part de sa vie maximale à chaque tour. Retour de l'utilisateur du
+ * 2026-12-11 : dès la carte 9, « une corruption nous fait plus de 100 de dégâts par tour. Alors quand un
+ * boss nous brûle en plus de ça, impossible de survivre ». [Proposé par Claude : 15 %, juste au-dessus
+ * des maux des boss des sept premières cartes (7 à 14 % de la vie du héros), que rien ne change ; les
+ * monstres ordinaires restent en dessous, sauf le rôdeur des ombres quand saignement et poison se cumulent.]
+ */
+export const PLAYER_DOT_CAP = 0.15
+
+/** Ce que les maux `dots` enlèvent à un héros de `maxHp` points de vie, ce tour-ci (avant sa réduction des dégâts). */
+function playerDotDamage(dots, maxHp) {
+  const total = dots.reduce((sum, effect) => sum + effect.value, 0)
+  return Math.min(total, Math.max(1, Math.floor(maxHp * PLAYER_DOT_CAP)))
+}
+
+const WOUND_NAMES = { bleed: 'le saignement', burn: 'la brûlure', poison: 'le poison', curse: 'la malédiction', corruption: 'la corruption' }
+
+/** La ligne du journal quand les maux `dots` blessent le héros : « La malédiction et la brûlure te blessent (80). » */
+function dotWoundText(dots, damage) {
+  const names = [...new Set(dots.map((effect) => WOUND_NAMES[effect.kind] ?? WOUND_NAMES.corruption))]
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} et ${names.at(-1)}` : names[0]
+  return `${list.charAt(0).toUpperCase()}${list.slice(1)} ${names.length > 1 ? 'te blessent' : 'te blesse'} (${damage}).`
+}
+
 function statusLabel(kind) {
   if (kind === 'disorient') return 'désorientation'
   if (kind === 'topple') return 'renversement'
@@ -9783,14 +9822,13 @@ function startTurnNow(run, pid) {
       }
     }
 
-    const dotDamage = battle.playerEffects
-      .filter((effect) => effect.type === 'dot')
-      .reduce((sum, effect) => sum + effect.value, 0)
+    const dots = battle.playerEffects.filter((effect) => effect.type === 'dot')
+    const dotDamage = playerDotDamage(dots, stats.maxHp)
 
     if (dotDamage > 0) {
       const result = takeDamage(me.hp, battle.playerEffects, dotDamage, stats, { ignoreAvoidance: true })
       me.hp = result.hp
-      appendLog(run, pid, `La corruption te blesse (${result.damage}).`)
+      appendLog(run, pid, dotWoundText(dots, result.damage))
       if (me.hp <= 0) {
         resolvePlayerDeath(run, pid)
         return
@@ -10170,6 +10208,10 @@ function applySkillNow(run, pid, side, skill) {
       battle.enemyHp = clamp(battle.enemyHp + rawHeal, 0, maxHp)
       text += ` ${battle.enemyName} récupère ${rawHeal} PV.`
     }
+  } else if (skill.effect === 'cleanse') {
+    const effects = side === 'player' ? battle.playerEffects : battle.enemyEffects
+    const removed = purgeAilments(effects)
+    text += removed.length ? ` Elle efface : ${removed.join(', ')}.` : ' Rien à purifier.'
   } else if (skill.effect === 'heal_and_damage') {
     const effectivePower = skillPowerByAp(side, skill, attacker)
     const rolled = computeDamage(attacker, defender, effectivePower, bonusPercent, skill.armorPen ?? 0)
@@ -10263,7 +10305,7 @@ function applySkillNow(run, pid, side, skill) {
     const fleeChance = skill.fleeChance ?? 0.5
     if (chance(fleeChance)) {
       persistBattleEnemy(run, pid)
-      closeCombat(run, pid)
+      closeCombat(run, pid, { fled: side === 'player' })
       appendLog(run, pid, `${actorName} se téléporte hors du combat !`)
       return { ok: true, finished: false, fled: true }
     }
@@ -10903,8 +10945,8 @@ export function startCombat(run, pid, enemy) {
     playerAp: 0,
     enemyAp: 0,
     bonusTurnUsed: false,
-    // un boss aux points de vie relevés perd patience d'autant plus tard
-    enrageDelay: fightsAsBoss(enemy) ? tuning.hp : 1,
+    // un boss aux points de vie relevés perd patience d'autant plus tard ; à points de vie baissés, jamais plus tôt
+    enrageDelay: fightsAsBoss(enemy) ? Math.max(1, tuning.hp) : 1,
     // un boss à paliers reprend à la phase où on l'a laissé (`step` : à ce pas de sa rotation — outils de test)
     patternPhase: enemy.phase ?? 0,
     ...(enemy.step ? { patternStep: enemy.step } : {}),
@@ -10995,9 +11037,9 @@ export function playerUseSkill(run, pid, skillId) {
     return { ok: false, reason: 'PA, mana ou cooldown insuffisants.' }
   }
 
-  // un soin qui vise les alliés : en groupe, l'allié le plus blessé ou tout le monde ; seul, soi-même
+  // un soin (ou une purification) qui vise les alliés : en groupe, l'allié le plus blessé ou tout le monde ; seul, soi-même
   if (skill.allyTarget && isGroupCombat(battle) && battle.participants.length > 1) {
-    return observeCombatAction(run, pid, 'player', 'skill', skill.name, () => groupHeal(run, pid, skill))
+    return observeCombatAction(run, pid, 'player', 'skill', skill.name, () => (skill.effect === 'cleanse' ? groupCleanse(run, pid, skill) : groupHeal(run, pid, skill)))
   }
   return withThreat(run, pid, () => applySkill(run, pid, 'player', skill))
 }
@@ -11037,6 +11079,52 @@ function groupHeal(run, pid, skill) {
     writeLog(run, member, `${me.name} lance ${skill.name} : ${lines.join(', ')} PV.`)
   }
   return { ok: true, finished: false, healed: total }
+}
+
+const AILMENT_NAMES = { bleed: 'saignement', burn: 'brûlure', poison: 'poison', curse: 'malédiction', corruption: 'corruption' }
+const ALTERATION_NAMES = { stun: 'étourdissement', sleep: 'sommeil', fear: 'peur', enemyApPenalty: 'ralentissement', enemyMpPenalty: 'ralentissement', nextAttackMissChance: 'désorientation' }
+
+/**
+ * La Purification du guérisseur sur un héros : ses maux (malédiction, brûlure, poison, saignement) et ses
+ * altérations (étourdissement, sommeil, peur, ralentissement, affaiblissements…) s'effacent. `effects` est
+ * modifié sur place ; rend ce qui a été effacé, en mots, sans doublon.
+ */
+function purgeAilments(effects) {
+  const names = []
+  for (let index = effects.length - 1; index >= 0; index -= 1) {
+    const effect = effects[index]
+    if (effect.type !== 'dot' && effect.type !== 'debuff') continue
+    effects.splice(index, 1)
+    names.unshift(effect.type === 'dot' ? (AILMENT_NAMES[effect.kind] ?? AILMENT_NAMES.corruption) : (ALTERATION_NAMES[effect.stat] ?? 'affaiblissement'))
+  }
+  return [...new Set(names)]
+}
+
+/** Les effets que porte le membre `member` d'un combat de groupe (au premier plan ou en attente). */
+function memberEffectsOf(combat, member) {
+  return combat.participants[0] === member ? combat.playerEffects : (combat.allies?.[member]?.playerEffects ?? [])
+}
+
+/** La Purification en groupe : tous les alliés debout du combat. Mêmes coûts qu'un sort. */
+function groupCleanse(run, pid, skill) {
+  const combat = combatOf(run, pid)
+  const me = playerOf(run, pid)
+  const stats = derivedStats(run, pid)
+  combat.playerAp = Math.max(0, combat.playerAp - skill.apCost)
+  me.mana = clamp(me.mana - skillManaCostFor('player', skill, stats), 0, stats.maxMana)
+  combat.playerCooldowns[skill.id] = skillCooldownFor('player', skill, stats)
+  const party = partyOf(combat)
+  const lines = []
+  let total = 0
+  for (const member of combat.participants.filter((entry) => !party[entry]?.down)) {
+    const removed = purgeAilments(memberEffectsOf(combat, member))
+    total += removed.length
+    if (removed.length) lines.push(`${playerOf(run, member).name} (${removed.join(', ')})`)
+  }
+  for (const member of combat.participants) {
+    writeLog(run, member, `${me.name} lance ${skill.name} : ${lines.length ? `${lines.join(', ')} purifié${lines.length > 1 ? 's' : ''}` : 'rien à purifier'}.`)
+  }
+  return { ok: true, finished: false, cleansed: total }
 }
 
 export function playerNormalAttack(run, pid) {
@@ -11497,10 +11585,10 @@ export function fleeCombat(run, pid) {
   if (chance(fleeChance)) {
     if (isGroupCombat(battle)) {
       // en groupe, on fuit seul : les autres continuent, les monstres restent
-      leaveCombat(run, pid, battle)
+      leaveCombat(run, pid, battle, { fled: true })
     } else {
       persistBattleEnemy(run, pid)
-      closeCombat(run, pid)
+      closeCombat(run, pid, { fled: true })
     }
     appendLog(run, pid, `Fuite reussie (${Math.round(fleeChance * 100)}%).`)
     return { ok: true, success: true, fleeChance }
@@ -13055,8 +13143,9 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
  * attend : il se recharge après un combat, à l'arrivée au campement ou en gagnant un niveau.
  *
  *   player.fieldSpent    vrai : le sort est lancé, il se recharge
- *   player.fieldBuffs    { shield?: valeur, anthem?: { speed, mana }, ward?: true } — pour le prochain
- *                        combat ; une clé par effet : rien ne se cumule
+ *   player.fieldBuffs    { shield?: valeur, anthem?: { speed, mana, mapId }, ward?: true } — pour le prochain
+ *                        combat (l'hymne : pour chaque combat tant qu'on reste sur la carte `mapId`) ; une
+ *                        clé par effet : rien ne se cumule
  *   player.stealth       { steps } — furtif encore tant de pas (assassin)
  *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois (relancé, le sort
  *                        le remplace, plein de forces) ; en combat il joue son propre tour
@@ -13404,13 +13493,15 @@ export function useFieldSkill(run, pid, targetId = '') {
   } else if (skill.kind === 'shield' || skill.kind === 'anthem') {
     const allies = nearbyAllies(run, pid, FIELD_RULES.allyRange)
     const shield = skill.kind === 'shield'
-    giveFieldBuff(me, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldSelf) : { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana })
+    // (l'hymne tient tant qu'on reste sur cette carte : il retient laquelle)
+    const anthem = { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana, mapId: me.mapId }
+    giveFieldBuff(me, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldSelf) : anthem)
     for (const ally of allies) {
-      giveFieldBuff(ally, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldAlly) : { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana })
-      writeLog(run, ally.id, shield ? `${me.name} te couvre d’un rempart pour le prochain combat.` : `L’hymne de ${me.name} te porte pour le prochain combat.`)
+      giveFieldBuff(ally, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldAlly) : { ...anthem })
+      writeLog(run, ally.id, shield ? `${me.name} te couvre d’un rempart pour le prochain combat.` : `L’hymne de ${me.name} te porte à chaque combat, tant que tu restes sur cette carte.`)
     }
     result.allies = allies.map((ally) => ally.id)
-    appendLog(run, pid, shield ? 'Rempart : un bouclier te couvre pour le prochain combat.' : 'Hymne de marche : rapidité et mana pour le prochain combat.')
+    appendLog(run, pid, shield ? 'Rempart : un bouclier te couvre pour le prochain combat.' : 'Hymne de marche : rapidité et mana à chaque combat, tant que tu restes sur cette carte.')
   }
   me.fieldSpent = true
   return result
@@ -13424,12 +13515,15 @@ function takeFieldEffects(run, pid) {
   if (buffs.shield > 0) {
     effects.push({ id: uid('field'), type: 'shield', value: buffs.shield, turns: 99 })
   }
-  if (buffs.anthem) {
-    effects.push({ id: uid('field'), type: 'buff', stat: 'speed', value: buffs.anthem.speed, turns: 99 })
-    effects.push({ id: uid('field'), type: 'buff', stat: 'manaRegen', value: buffs.anthem.mana, turns: 99 })
+  // (un hymne d'une ancienne sauvegarde n'a pas de carte : il ne vaut que pour ce combat, comme avant)
+  const anthem = buffs.anthem && (!buffs.anthem.mapId || buffs.anthem.mapId === me.mapId) ? buffs.anthem : null
+  if (anthem) {
+    effects.push({ id: uid('field'), type: 'buff', stat: 'speed', value: anthem.speed, turns: 99 })
+    effects.push({ id: uid('field'), type: 'buff', stat: 'manaRegen', value: anthem.mana, turns: 99 })
   }
-  // (la seconde vie du guérisseur reste sur lui : elle joue s'il tombe pendant ce combat)
-  me.fieldBuffs = buffs.ward ? { ward: true } : {}
+  // la seconde vie du guérisseur reste sur lui (elle joue s'il tombe pendant ce combat) ; l'hymne du
+  // barde, tant qu'il ne quitte pas la carte
+  me.fieldBuffs = { ...(buffs.ward ? { ward: true } : {}), ...(anthem?.mapId ? { anthem } : {}) }
   if (me.stealth) {
     delete me.stealth
     effects.push({ id: uid('field'), type: 'buff', stat: 'surprise', value: 1, turns: 2 })
@@ -13445,12 +13539,21 @@ function takeSurprise(battle) {
   return true
 }
 
-/** Le combat de `pid` est fini pour lui : son sort de terrain se recharge, ce qui valait « pour le prochain combat » s'éteint. */
-function afterCombat(run, pid) {
+/**
+ * Le combat de `pid` est fini pour lui : son sort de terrain se recharge, ce qui valait « pour le prochain
+ * combat » s'éteint. `fled` : il a fui — la furtivité de l'assassin, si elle était lancée, ne se recharge
+ * pas (l'utilisateur, le 2026-12-11 : « s'il fuit d'un combat, son furtif (s'il est utilisé) ne reset pas »).
+ */
+function afterCombat(run, pid, { fled = false } = {}) {
   const me = run.players[pid]
   if (!me) return
-  delete me.fieldSpent
+  if (!(fled && FIELD_SKILLS[me.classId]?.kind === 'stealth')) delete me.fieldSpent
   if (me.fieldBuffs?.ward) delete me.fieldBuffs.ward
+}
+
+/** `pid` quitte sa carte (pour une autre, ou pour le campement) : l'hymne du barde s'éteint. */
+function leaveMapEffects(me) {
+  if (me?.fieldBuffs?.anthem) delete me.fieldBuffs.anthem
 }
 
 /** La seconde vie du guérisseur : tombé en combat, il se relève sur place. Vrai si elle a joué. */
@@ -13625,6 +13728,7 @@ export function enterHub(run, pid, returnToMapId = null) {
   delete me.hubReturnAt
   delete me.burning
   delete me.stealth
+  leaveMapEffects(me)
   // au campement, le sort de terrain se recharge — sauf le portail du mage, qui l'y a mené
   if (me.classId !== 'mage') delete me.fieldSpent
   const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'
@@ -13653,6 +13757,7 @@ export function startNextLevel(run, pid) {
       me.returnMapId = originMapId
     }
     const targetState = ensureMapState(run, targetMapId)
+    leaveMapEffects(me)
     me.mapId = targetMapId
     const landing = magePortalLanding(run, pid, targetState) ?? targetState.start
     me.position = { x: landing.x, y: landing.y }
@@ -13675,6 +13780,7 @@ export function startNextLevel(run, pid) {
   const nextMapId = MAP_ORDER[nextIndex]
   me.mapIndex = nextIndex
   const nextState = ensureMapState(run, nextMapId)
+  leaveMapEffects(me)
   me.mapId = nextMapId
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {

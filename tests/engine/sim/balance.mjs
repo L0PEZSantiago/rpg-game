@@ -41,7 +41,9 @@
  *   --calibrer          calcule le réglage des monstres (ENEMY_TUNING) qui suit l'escalier de
  *                       staircase.mjs, dans les trois difficultés, et l'affiche pour le recopier dans
  *                       le moteur (--runs : campagnes par classe à chaque passe, 10 par défaut ;
- *                       --seulement=hardcore : une seule difficulté, les autres gardent le réglage du moteur)
+ *                       --seulement=hardcore : une seule difficulté, les autres gardent le réglage du moteur ;
+ *                       --calibrer=boss : la vie et l'attaque des boss de fin de parcours seulement, le reste
+ *                       garde le réglage du moteur)
  *   --json              résultat brut en JSON
  *
  * La variable d'environnement ENGINE_PATH fait jouer une autre copie du moteur.
@@ -50,7 +52,7 @@ import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { loadGame } from '../lib/load.mjs'
 import { PROFILES, mean, playCampaign, summarize } from './balance-lib.mjs'
-import { applyStatFloors, calibrateBasic, calibrateBosses, measureMaps, tuningSource } from './staircase.mjs'
+import { applyStatFloors, calibrateBasic, calibrateBossFights, calibrateBossLength, calibrateBosses, measureMaps, tuningSource } from './staircase.mjs'
 
 /* ── Options ─────────────────────────────────────────────────────────────────────────────── */
 
@@ -142,7 +144,8 @@ const { engine, data, close } = await loadGame(enginePath ? { enginePath } : und
 if (options.calibrer) {
   const pctText = (value) => `${(value * 100).toFixed(0)} %`
   const runs = options.runs === 20 ? 10 : options.runs
-  for (const difficulty of options.seulement ? options.seulement.split(',') : ['normal', 'hard', 'hardcore']) {
+  const bossOnly = options.calibrer === 'boss'
+  for (const difficulty of bossOnly ? [] : options.seulement ? options.seulement.split(',') : ['normal', 'hard', 'hardcore']) {
     const { targets } = calibrateBasic({ engine, data, difficulty, runs, log: (line) => console.log(line) })
     const raised = applyStatFloors({ engine, data, difficulty })
     if (raised.length) console.log(`${difficulty} : statistiques relevées pour ne pas redescendre, cartes ${raised.map((index) => index + 1).join(', ')}`)
@@ -154,7 +157,11 @@ if (options.calibrer) {
       )
     })
   }
-  calibrateBosses({ engine, data })
+  // (--calibrer=boss : les boss des premières cartes restent ceux du moteur)
+  if (!bossOnly) calibrateBosses({ engine, data })
+  // la vie d'abord (elle ne change pas ce qu'enlève un tour du boss), puis l'attaque
+  calibrateBossLength({ engine, data, runs, log: (line) => console.log(line) })
+  calibrateBossFights({ engine, data, runs, log: (line) => console.log(line) })
   console.log('\nÀ recopier dans src/game/engine.js :\n')
   console.log(tuningSource(engine.ENEMY_TUNING))
   await close()

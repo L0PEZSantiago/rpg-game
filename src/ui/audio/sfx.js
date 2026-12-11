@@ -491,6 +491,12 @@ const RECIPES = {
     noise({ from: 3000, to: 6000, dur: 0.6, gain: 0.02, q: 3 })
     tone({ from: 1174.66, at: 0.5, dur: 0.4, gain: 0.07 })
   },
+  /** purification : un souffle sombre qui s'efface, puis un carillon clair */
+  'fx-purify': () => {
+    tone({ type: 'sawtooth', from: 220, to: 110, dur: 0.3, gain: 0.04 })
+    noise({ from: 900, to: 5200, at: 0.1, dur: 0.45, gain: 0.04, q: 2 })
+    ;[659.25, 880, 1318.5].forEach((freq, index) => tone({ type: 'sine', from: freq, at: 0.32 + index * 0.08, dur: 0.45, gain: 0.07 }))
+  },
   /** cercle de soins : un grand arpège qui s'ouvre */
   'fx-circle': () => {
     ;[392, 493.88, 587.33, 783.99, 987.77].forEach((freq, index) => tone({ type: index % 2 ? 'sine' : 'triangle', from: freq, at: index * 0.09, dur: 0.45, gain: 0.07 }))
