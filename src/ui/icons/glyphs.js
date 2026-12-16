@@ -24,13 +24,14 @@ import shield from '../theme/gen/gl-shield.png'
 import skull from '../theme/gen/gl-skull.png'
 import star from '../theme/gen/gl-star.png'
 import target from '../theme/gen/gl-target.png'
+import taunt from '../theme/gen/gl-taunt.png'
 import up from '../theme/gen/gl-up.png'
 
 const sword = '/assets/Icons/sword.png'
 const heart = '/assets/Icons/heart.png'
 
 export const GLYPHS = {
-  blood, bolt, boot, check, cross, dice, eye, flame, hammer, hourglass, scroll, leaf, lock, mana, moon, orb, plus, shield, skull, star, target, up, sword, heart,
+  blood, bolt, boot, check, cross, dice, eye, flame, hammer, hourglass, scroll, leaf, lock, mana, moon, orb, plus, shield, skull, star, target, taunt, up, sword, heart,
   ap: orb,
   cooldown: hourglass,
 }
@@ -60,6 +61,7 @@ const SKILL_EFFECT_ICONS = {
   heal_and_damage: leaf,
   lifesteal: blood,
   sleep_cast: moon,
+  taunt,
 }
 
 export function skillIcon(skill, classId = '') {

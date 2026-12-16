@@ -134,11 +134,12 @@ test('une campagne neuve n’a que la tente : forge, apothicaire, atelier et cof
     for (const id of ['recipe_torch', 'recipe_campfire']) assert.equal(engine.craftItem(run, 'p1', id).ok, true, id)
     // chaque recette s'apprend dans un bâtiment, à un niveau qu'il peut atteindre — sauf celle de la forge runique
     const learnt = data.RECIPES.filter((recipe) => recipe.category !== 'runic')
-    assert.deepEqual(data.RECIPES.filter((recipe) => recipe.category === 'runic').map((recipe) => recipe.id), ['recipe_boss_shard'])
+    assert.deepEqual(data.RECIPES.filter((recipe) => recipe.category === 'runic').map((recipe) => recipe.id), ['recipe_boss_shard', 'recipe_ore_to_obsidian'])
     assert.ok(learnt.every((recipe) => data.BUILDINGS[recipe.camp?.building] && recipe.camp.level >= 1 && recipe.camp.level <= data.BUILDINGS[recipe.camp.building].maxLevel), 'un bâtiment et un niveau par recette')
     const perBuilding = {}
     for (const recipe of learnt) perBuilding[recipe.camp.building] = (perBuilding[recipe.camp.building] ?? 0) + 1
-    assert.deepEqual(perBuilding, { tent: 2, apothecary: 3, workshop: 1, forge: 14 })
+    // (la forge : douze équipements, le burin, l'éclat de stabilité, et la loupe de sertisseur depuis le 2026-12-16)
+    assert.deepEqual(perBuilding, { tent: 2, apothecary: 3, workshop: 1, forge: 15 })
     // sans forge, rien ne s'y forge
     for (const recipe of engine.recipesFor(me.classId).filter((entry) => entry.camp?.building === 'forge')) {
       assert.deepEqual(engine.craftItem(run, 'p1', recipe.id), noForge, recipe.id)

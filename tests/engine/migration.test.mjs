@@ -45,7 +45,7 @@ function expected(value) {
 }
 
 /** Les matériaux apparus depuis : une ancienne partie les reçoit à zéro. */
-const NEW_MATERIALS = { saltpeter: 0, bomb: 0, mushroom: 0, gem: 0, mist_crystal: 0, ancient_bone: 0, queen_silk: 0 }
+const NEW_MATERIALS = { saltpeter: 0, bomb: 0, mushroom: 0, gem: 0, mist_crystal: 0, ancient_bone: 0, queen_silk: 0, jeweler_loupe: 0 }
 
 /** Ce que l'ancien format rangeait dans la campagne ou le monde, et où le personnage le porte désormais. */
 const MOVED = {
@@ -148,6 +148,13 @@ for (const [name, situation] of Object.entries(FIXTURES)) {
           if (old.metadata.difficulty !== 'hardcore') {
             for (const cell of before.discovered) assert.ok(after.discovered.includes(cell), `${mapId} : case ${cell} toujours découverte`)
           }
+          continue
+        }
+        if (key === 'backPortal') {
+          // (2026-12-16) les étages du parcours n'ont plus de portail vers l'étage précédent : une ancienne
+          // partie le perd ; la sortie d'une zone secrète ou d'une salle au trésor, dessinée sur sa fiche, reste
+          const own = game.engine.mapOf(run, mapId)?.backPortal
+          assert.deepEqual(after.backPortal, own ? before.backPortal : null, `carte ${mapId} : backPortal`)
           continue
         }
         assert.deepEqual(after[key], forHero(key, expected(before[key])), `carte ${mapId} : ${key}`)

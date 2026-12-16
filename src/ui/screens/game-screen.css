@@ -1946,6 +1946,26 @@
   outline-offset: 2px;
 }
 
+/* le matériau choisi : sa pastille cerclée d'or, puis la ligne où l'on dit combien en donner */
+.gs-trade__mat.is-picked {
+  box-shadow: 0 0 0 2px var(--gold-hi);
+  color: var(--gold-hi);
+}
+
+.gs-trade__give {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gs-trade__what {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
 /* ── Outils de test (menu réservé) ── */
 .admin-login,
 .admin-tools {

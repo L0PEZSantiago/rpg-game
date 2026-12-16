@@ -11,13 +11,14 @@ import {
   MATERIAL_PRICES,
   QUESTS,
   RARITIES,
+  RATIONS,
   RECIPES,
   RESOURCE_TABLE,
 } from './game/data'
 import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, OBSTACLE_TILE, OBSTACLES, WORK_TABLE } from './game/data'
 import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
-import { GameHud, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
+import { GameHud, QuantityStepper, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
 import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
 import gearIcon from './ui/theme/gen/ic-gear.png'
@@ -92,6 +93,9 @@ import {
   rarityUpgradeCostInfo,
   socketInfoForItem,
   identifyXpCostForStone,
+  healTargetOf,
+  rationBlock,
+  rationState,
   progressSummary,
   questProgress,
   recipeMaterialRequirements,
@@ -1755,6 +1759,9 @@ function consumableDescription(effect, item = null) {
   if (effect === 'cleanse_and_guard') {
     return 'Retire les debuffs et donne un bouclier.'
   }
+  if (effect === 'ration') {
+    return `Rend ${Math.round(RATIONS.hp * 100)}% des PV et ${Math.round(RATIONS.mana * 100)}% du mana. Ne se garde pas : elle disparaît en quittant cet étage.`
+  }
   return 'Objet utilitaire.'
 }
 
@@ -1786,7 +1793,7 @@ function itemDescription(item) {
   }
   if (item.kind === 'spirit_stone') {
     if (!item.identified) {
-      return 'Non identifiée — faites-la identifier par un PNJ avant de pouvoir la sertir.'
+      return 'Non identifiée — à faire lire par un esprit identificateur, ou avec une Loupe de sertisseur, avant de la sertir.'
     }
     return (item.affixes ?? []).join(', ') || 'À sertir dans un emplacement d\'équipement.'
   }
@@ -1844,10 +1851,11 @@ function consumableDisableReason(item) {
   if (item.effect === 'mana_60' && hero.value.mana >= maxMana) {
     return 'Mana déjà au maximum.'
   }
-  if (item.effect === 'heal_45_mana_35' && hero.value.hp >= maxHp && hero.value.mana >= maxMana) {
+  if ((item.effect === 'heal_45_mana_35' || item.effect === 'ration') && hero.value.hp >= maxHp && hero.value.mana >= maxMana) {
     return 'PV et mana déjà au maximum.'
   }
-  return ''
+  // une ration ne se mange que sur l'étage où elle a été préparée
+  return rationBlock(run.value, heroId.value, item)
 }
 
 function canUseConsumable(item) {
@@ -2269,6 +2277,7 @@ const MATERIAL_ICONS = {
   mist_crystal:       { path: '/assets/Icons/materials/mist_crystal.svg' },
   ancient_bone:       { path: '/assets/Icons/materials/ancient_bone.svg' },
   queen_silk:         { path: '/assets/Icons/materials/queen_silk.svg' },
+  jeweler_loupe:      { path: '/assets/Icons/materials/jeweler_loupe.svg' },
   bomb:               { path: '/assets/Icons/tools/bomb.svg' },
 }
 
@@ -2826,6 +2835,9 @@ const combatGroupView = computed(() => {
   }
   const STATE_LABELS = { down: 'à terre', done: 'a fini', play: 'joue', wait: 'attend', late: 'arrive', idle: '' }
   const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
+  // druide, barde : ils choisissent l'allié que leurs soins visent, en le touchant dans la scène
+  const healPick = !party[me]?.down && (CLASS_DEFINITIONS.find((cls) => cls.id === hero.value?.classId)?.skills ?? []).some((skill) => skill.allyChoice)
+  const healTarget = healPick ? healTargetOf(run.value, me) : null
   // qui les ennemis viseront ne se lit nulle part à l'avance : on le découvre quand ils frappent
   const ordered = [...view.participants].sort((a, b) => (party[a]?.joined ?? 0) - (party[b]?.joined ?? 0))
   // tous les joueurs du combat, dessinés dans la scène : le héros de cet écran d'abord
@@ -2848,6 +2860,9 @@ const combatGroupView = computed(() => {
       // ses états, dessinés autour de lui (les effets de chacun se lisent dans sa propre vue du combat)
       auras: auraKindsOf(pid === me ? view.playerEffects : combatViewOf(run.value, pid)?.playerEffects),
       summon: summonViewOf(player, petOf === pid),
+      healTarget: healTarget === pid,
+      // le guerrier qui provoque : tous les ennemis le visent, cela se lit sur sa plaque
+      taunting: view.taunt?.pid === pid && view.taunt.phases > 0 && state !== 'down',
       ...markView(`member:${pid}`),
     }
   })
@@ -2918,6 +2933,7 @@ const combatGroupView = computed(() => {
     fighters,
     foes,
     canRevive,
+    healPick,
     banner: combatBanner.value,
   }
 })
@@ -2956,6 +2972,24 @@ const tradeView = computed(() => {
       .filter(([, quantity]) => quantity > 0)
       .map(([material, quantity]) => ({ key: material, label: MATERIAL_LABELS[material] ?? material, quantity, style: materialIconStyle(material) })),
   }
+})
+
+/*
+ * Donner une partie d'une pile : le matériau choisi (on touche sa pastille), et la quantité voulue pour
+ * chaque pile — 1 au départ, jamais plus que ce qu'on a. (L'utilisateur, le 2026-12-16 : « échanger des
+ * ressources et potions mais en quantité sélectionnée ».)
+ */
+const tradeMaterial = ref(null)
+const tradeQty = reactive({})
+const tradeQtyOf = (key, max) => Math.min(Math.max(1, Math.floor(tradeQty[key] ?? 1) || 1), Math.max(1, max ?? 1))
+const tradeMaterialView = computed(() => {
+  const entry = tradeView.value?.materials.find((item) => item.key === tradeMaterial.value)
+  return entry ? { ...entry, give: tradeQtyOf(`mat:${entry.key}`, entry.quantity) } : null
+})
+// (la fenêtre se referme, ou s'ouvre pour un autre allié : on repart de 1 partout)
+watch(() => tradeView.value?.pid ?? null, () => {
+  tradeMaterial.value = null
+  for (const key of Object.keys(tradeQty)) delete tradeQty[key]
 })
 
 async function giveAction(gift) {
@@ -3230,6 +3264,13 @@ watch(
 
 async function selectCombatTargetAction(enemyRefId) {
   await act('selectCombatTarget', enemyRefId)
+}
+
+/** Druide, barde : l'allié touché dans la scène devient celui que leurs soins visent. */
+async function selectHealTargetAction(allyPid) {
+  const result = await act('selectHealTarget', allyPid)
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  else if (result?.ok) playSfx('click')
 }
 
 async function reviveInCombat(pid) {
@@ -8920,7 +8961,58 @@ function itemSheetView(item) {
     sellPrice: itemSellPrice(item),
     canUse: item.kind === 'consumable' && canUseConsumable(item),
     useReason: item.kind === 'consumable' ? consumableDisableReason(item) : '',
+    // une pierre d'esprit non identifiée se lit aussi à la loupe, sans expérience (une loupe par pierre)
+    loupe: item.kind === 'spirit_stone' && !item.identified ? loupeView() : null,
   }
+}
+
+function loupeView() {
+  const count = hero.value?.materials?.jeweler_loupe ?? 0
+  const reason = heroCombat.value ? 'Pas en plein combat.' : count < 1 ? 'Il te faut une Loupe de sertisseur : elle se forge au campement.' : ''
+  return { count, ok: !reason, reason }
+}
+
+async function identifyWithLoupe(stoneId) {
+  const result = await act('identifySpiritStone', stoneId, 'loupe')
+  if (!result?.ok) {
+    setInfo(result?.reason ?? '')
+    playSfx('deny')
+    return
+  }
+  playUiSound(UI_SOUND_BANK.levelUp, 0.25)
+  persistRun()
+}
+
+/** La ration de route qu'on peut préparer là où l'on est (voir RATIONS) : null au campement. */
+const rationView = computed(() => {
+  if (!run.value || !hero.value || hero.value.phase === 'hub') return null
+  const state = rationState(run.value, heroId.value)
+  return {
+    ok: state.ok,
+    made: state.made,
+    max: state.max,
+    reason: state.reason,
+    icon: RATIONS.icon,
+    costs: Object.entries(state.materials).map(([material, need]) => ({
+      key: material,
+      label: MATERIAL_LABELS[material] ?? material,
+      need,
+      have: hero.value.materials?.[material] ?? 0,
+      style: materialIconStyle(material),
+    })),
+  }
+})
+
+async function cookRationAction() {
+  const result = await act('cookRation')
+  if (!result?.ok) {
+    setInfo(result?.reason ?? '')
+    playSfx('deny')
+    return
+  }
+  playUiSound(UI_SOUND_BANK.craft, 0.3)
+  if (result.item?.id) selectInventoryItem(result.item.id)
+  persistRun()
 }
 
 const inventoryDetailView = computed(() => (inventorySelectedItem.value ? itemSheetView(inventorySelectedItem.value) : null))
@@ -9554,6 +9646,7 @@ onBeforeUnmount(() => {
         @recycle="recycleAction"
         @sell="sellAction"
         @sell-all="sellAllFromActiveCategory"
+        @identify="identifyWithLoupe"
       />
 
       <ToolBench v-else-if="hubTab === 'tools'" :tools="toolBenchView" :flash="benchFlash" @upgrade="handleToolUpgrade" />
@@ -10021,16 +10114,46 @@ onBeforeUnmount(() => {
               :key="entry.key"
               type="button"
               class="rpg-gain gs-trade__mat"
-              v-tip="`Donner 1 ${entry.label}`"
-              :aria-label="`Donner 1 ${entry.label} (tu en as ${entry.quantity})`"
-              @click="giveAction({ material: entry.key, quantity: 1 })"
+              :class="{ 'is-picked': tradeMaterial === entry.key }"
+              v-tip="entry.label"
+              :aria-pressed="tradeMaterial === entry.key"
+              :aria-label="`${entry.label} (tu en as ${entry.quantity})`"
+              @click="tradeMaterial = tradeMaterial === entry.key ? null : entry.key"
             >
               <i class="material-icon" :style="entry.style"></i>×{{ entry.quantity }}
             </button>
           </div>
+          <!-- le matériau choisi : combien en donner -->
+          <div v-if="tradeMaterialView" class="gs-trade__give">
+            <span class="gs-trade__what"><i class="material-icon" :style="tradeMaterialView.style"></i>{{ tradeMaterialView.label }}</span>
+            <QuantityStepper
+              :model-value="tradeMaterialView.give"
+              :max="tradeMaterialView.quantity"
+              :label="`Combien de ${tradeMaterialView.label} donner`"
+              @update:model-value="tradeQty[`mat:${tradeMaterialView.key}`] = $event"
+            />
+            <RpgButton size="sm" variant="gold" icon="/assets/Icons/coop.svg" @click="giveAction({ material: tradeMaterialView.key, quantity: tradeMaterialView.give })">
+              Donner ×{{ tradeMaterialView.give }}
+            </RpgButton>
+          </div>
           <ItemPicker v-if="tradeView.items.length" :items="tradeView.items" layout="stack" label="Ton sac">
             <template #actions="{ item }">
-              <RpgButton size="sm" variant="gold" icon="/assets/Icons/coop.svg" @click="giveAction({ itemId: item.id })">Donner</RpgButton>
+              <!-- une pile (potions, rations…) : on choisit combien en donner -->
+              <QuantityStepper
+                v-if="item.quantity > 1"
+                :model-value="tradeQtyOf(`item:${item.id}`, item.quantity)"
+                :max="item.quantity"
+                :label="`Combien de ${item.name} donner`"
+                @update:model-value="tradeQty[`item:${item.id}`] = $event"
+              />
+              <RpgButton
+                size="sm"
+                variant="gold"
+                icon="/assets/Icons/coop.svg"
+                @click="giveAction(item.quantity > 1 ? { itemId: item.id, quantity: tradeQtyOf(`item:${item.id}`, item.quantity) } : { itemId: item.id })"
+              >
+                Donner{{ item.quantity > 1 ? ` ×${tradeQtyOf(`item:${item.id}`, item.quantity)}` : '' }}
+              </RpgButton>
             </template>
           </ItemPicker>
           <p v-else class="gs-bag__hint">Ton sac est vide.</p>
@@ -10274,6 +10397,7 @@ onBeforeUnmount(() => {
           @item-seen="markInventoryItemSeen"
           @skip-dialogue="skipCombatDialogue"
           @target="selectCombatTargetAction"
+          @heal-target="selectHealTargetAction"
           @revive="reviveInCombat"
         >
           <template #fx>
@@ -10334,6 +10458,9 @@ onBeforeUnmount(() => {
             @sell="sellAction"
             @sell-all="sellAllFromActiveCategory"
             @close="inventoryModalOpen = false"
+            :ration="rationView"
+            @cook="cookRationAction"
+            @identify="identifyWithLoupe"
           />
         </article>
       </div>

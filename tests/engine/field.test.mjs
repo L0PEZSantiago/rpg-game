@@ -136,7 +136,7 @@ test('un sort de terrain par classe, avec son icône ; les compagnons ont leur i
   assert.ok(data.SUMMONS.skeleton.attack > data.SUMMONS.treant.attack)
   assert.ok(data.SUMMONS.treant.hp > data.SUMMONS.skeleton.hp && data.SUMMONS.treant.guard > data.SUMMONS.skeleton.guard)
   const rules = data.FIELD_RULES
-  assert.deepEqual([rules.sleepRange, rules.sleepMs], [4, 15000], 'la flèche : quatre cases, quinze secondes')
+  assert.deepEqual([rules.sleepRange, rules.sleepMs, rules.ambushWound], [5, 15000, 0.3], 'le tir d’embuscade : cinq cases, quinze secondes, 30 % de la vie')
   // furtivité : « le réduire à 6 pas plutot que 12 » (2026-12-10)
   assert.equal(rules.stealthSteps, 6)
   assert.ok(rules.shieldSelf > rules.shieldAlly && rules.allyRange >= 2)
@@ -243,6 +243,11 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
       assert.equal(after.spent, true, 'assassin : la fuite ne recharge pas sa furtivité')
       continue
     }
+    if (classId === 'healer') {
+      // (une résurrection par étage, depuis le 2026-12-16 : voir son test)
+      assert.equal(after.spent, true, 'guérisseur : un combat ne lui rend pas sa résurrection')
+      continue
+    }
     assert.equal(after.spent, false, `${classId} : rechargé après la fuite`)
     if (!['telekinesis', 'sleep'].includes(data.FIELD_SKILLS[classId].kind)) assert.equal(after.reason, null, `${classId} : le sort est prêt après la fuite (${after.reason})`)
   }
@@ -270,37 +275,38 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
   for (const each of [run, second.run, third.run, fourth.run]) assert.deepEqual(campaignProblems(engine, each), [])
 })
 
-test('guerrier — Rempart : un bouclier en plus de la vie pour le prochain combat, pour lui et ses alliés proches, jamais cumulé', () => {
+test('guerrier — Rempart : un bouclier en plus de la vie à chaque combat tant qu’on reste sur la carte, pour lui et ses alliés proches, jamais cumulé', () => {
   const { engine, data } = game
   const rules = data.FIELD_RULES
-  const { run, me, bo, cy, lane, foe } = field(['warrior', 'mage', 'warrior'])
+  const { run, me, bo, cy, lane, foe, mapId } = field(['warrior', 'mage', 'warrior'])
   // Bo est proche (à la limite), Cy est trop loin
   place(bo, lane[rules.allyRange])
   place(cy, lane[rules.allyRange + 2])
   const maxHp = engine.derivedStats(run, 'p1').maxHp
   const cast = engine.useFieldSkill(run, 'p1')
   assert.deepEqual(cast.allies, ['p2'])
-  assert.equal(me.fieldBuffs.shield, Math.round(maxHp * rules.shieldSelf))
-  assert.equal(bo.fieldBuffs.shield, Math.round(maxHp * rules.shieldAlly))
+  // (le rempart retient sa carte : il vaut pour tous les combats qu'on y livre)
+  assert.deepEqual(me.fieldBuffs.shield, { value: Math.round(maxHp * rules.shieldSelf), mapId })
+  assert.deepEqual(bo.fieldBuffs.shield, { value: Math.round(maxHp * rules.shieldAlly), mapId })
   assert.equal(cy.fieldBuffs?.shield, undefined, 'trop loin : rien')
   // un second guerrier lance le sien à côté : rien ne s'additionne, le plus fort reste
   place(cy, lane[1])
-  const before = { me: me.fieldBuffs.shield, bo: bo.fieldBuffs.shield }
+  const before = { me: me.fieldBuffs.shield.value, bo: bo.fieldBuffs.shield.value }
   const other = engine.useFieldSkill(run, 'p3')
   assert.deepEqual([...other.allies].sort(), ['p1', 'p2'])
   const cyMax = engine.derivedStats(run, 'p3').maxHp
-  assert.equal(me.fieldBuffs.shield, Math.max(before.me, Math.round(cyMax * rules.shieldAlly)), 'pas de somme')
-  assert.equal(bo.fieldBuffs.shield, Math.max(before.bo, Math.round(cyMax * rules.shieldAlly)))
-  assert.equal(cy.fieldBuffs.shield, Math.round(cyMax * rules.shieldSelf))
+  assert.equal(me.fieldBuffs.shield.value, Math.max(before.me, Math.round(cyMax * rules.shieldAlly)), 'pas de somme')
+  assert.equal(bo.fieldBuffs.shield.value, Math.max(before.bo, Math.round(cyMax * rules.shieldAlly)))
+  assert.equal(cy.fieldBuffs.shield.value, Math.round(cyMax * rules.shieldSelf))
 
-  // le bouclier entre dans le prochain combat, et encaisse avant la vie
+  // le bouclier entre dans le combat, et encaisse avant la vie ; il reste posé pour les combats suivants
   place(me, lane[7])
-  const shield = me.fieldBuffs.shield
+  const shield = me.fieldBuffs.shield.value
   engine.startCombat(run, 'p1', foe)
   const battle = engine.combatOf(run, 'p1')
   const effect = battle.playerEffects.find((entry) => entry.type === 'shield')
   assert.equal(effect.value, shield)
-  assert.deepEqual(me.fieldBuffs, {}, 'consommé à l’entrée en combat')
+  assert.deepEqual(me.fieldBuffs, { shield: { value: shield, mapId } }, 'il n’est pas consommé à l’entrée en combat')
   const hp = me.hp
   battle.actor = 'enemy'
   battle.enemyAp = 2
@@ -316,15 +322,48 @@ test('guerrier — Rempart : un bouclier en plus de la vie pour le prochain comb
   }
   // l'allié qui rejoint le combat y entre avec le sien
   place(bo, { x: foe.x, y: foe.y })
-  const boShield = bo.fieldBuffs.shield
+  const boShield = bo.fieldBuffs.shield.value
   place(bo, lane[6])
   engine.attemptMove(run, 'p2', 1, 0)
   const joined = engine.combatOf(run, 'p2')
   assert.equal(joined, engine.combatOf(run, 'p1'), 'Bo a rejoint le combat')
   const boEffects = joined.participants[0] === 'p2' ? joined.playerEffects : joined.allies.p2.playerEffects
   assert.equal(boEffects.find((entry) => entry.type === 'shield').value, boShield)
-  assert.deepEqual(bo.fieldBuffs, {})
+  assert.equal(bo.fieldBuffs.shield.value, boShield)
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
+
+  // (l'utilisateur, le 2026-12-16 : « ne pas avoir à réactiver le bouclier après chaque combat ») : seul, un
+  // sort lancé une fois protège à chaque combat de la carte, entier à chaque fois, sans le relancer
+  const lone = field(['warrior'])
+  assert.equal(engine.useFieldSkill(lone.run, 'p1').ok, true)
+  const full = lone.me.fieldBuffs.shield.value
+  for (const round of [1, 2, 3]) {
+    const target = round === 1 ? lone.foe : { ...lone.foe, id: `essai_${round}`, alive: true, x: lone.lane[8].x, y: lone.lane[8].y }
+    if (round > 1) lone.state.enemies.push(target)
+    place(lone.me, lone.lane[7])
+    engine.startCombat(lone.run, 'p1', target)
+    const fight = engine.combatOf(lone.run, 'p1')
+    assert.equal(fight.playerEffects.find((entry) => entry.type === 'shield')?.value, full, `combat ${round} : le bouclier est là, entier`)
+    // (il encaisse un coup pendant ce combat : le suivant le retrouve entier quand même)
+    fight.playerEffects.find((entry) => entry.type === 'shield').value = 1
+    win(engine, lone.run)
+    assert.equal(lone.me.fieldBuffs.shield.value, full)
+  }
+  // la partie enregistrée le garde ; il s'éteint en quittant la carte — pour le campement comme pour une autre carte
+  assert.deepEqual(saved(lone.run).players.p1.fieldBuffs.shield, { value: full, mapId: lone.mapId })
+  engine.enterHub(lone.run, 'p1', lone.mapId)
+  assert.equal(lone.me.fieldBuffs.shield, undefined, 'éteint au campement')
+  engine.startNextLevel(lone.run, 'p1')
+  assert.equal(engine.useFieldSkill(lone.run, 'p1').ok, true)
+  engine.navigateToMap(lone.run, 'p1', data.MAP_ORDER[3])
+  assert.equal(lone.me.fieldBuffs.shield, undefined, 'éteint sur la carte suivante')
+  // une ancienne sauvegarde (le bouclier n'était qu'un nombre) : il vaut pour le prochain combat seulement, comme alors
+  const old = field(['warrior'])
+  old.me.fieldBuffs = { shield: 40 }
+  place(old.me, old.lane[7])
+  engine.startCombat(old.run, 'p1', old.foe)
+  assert.equal(engine.combatOf(old.run, 'p1').playerEffects.find((entry) => entry.type === 'shield').value, 40)
+  assert.deepEqual(old.me.fieldBuffs, {})
 })
 
 test('barde — Hymne de marche : rapidité et mana à chaque combat tant qu’on reste sur la carte, alliés proches compris', () => {
@@ -575,21 +614,29 @@ test('assassin — fuir le combat qu’il a ouvert par surprise ne recharge pas 
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
 })
 
-test('archer — Flèche soporifique : à quatre cases, l’ennemi dort quinze secondes et ne remarque personne', () => {
+test('archer — Tir d’embuscade : à cinq cases, l’ennemi perd 30 % de sa vie et reste cloué quinze secondes sans remarquer personne', () => {
   const { engine, data } = game
   const rules = data.FIELD_RULES
+  assert.equal(data.FIELD_SKILLS.archer.name, 'Tir d’embuscade')
   const { run, me, lane, foe, state, mapId } = field(['archer'])
-  // hors de portée (cinq cases) : rien ne part, le sort reste prêt
+  // hors de portée (six cases) : rien ne part, le sort reste prêt
   place(me, lane[8 - rules.sleepRange - 1])
   const far = engine.useFieldSkill(run, 'p1')
   assert.deepEqual([far.ok, me.fieldSpent], [false, undefined])
   assert.match(far.reason, /portée/)
-  // à quatre cases : il s'endort
+  // à cinq cases : la flèche le blesse et le cloue au sol
   place(me, lane[8 - rules.sleepRange])
+  const sheetHp = data.ENEMY_TEMPLATES[foe.templateId].maxHp
+  assert.equal(foe.currentHp, sheetHp)
   const shot = engine.useFieldSkill(run, 'p1')
   assert.deepEqual([shot.ok, shot.kind, shot.target], [true, 'sleep', foe.id])
   assert.deepEqual([shot.from, shot.to], [{ ...me.position }, { x: foe.x, y: foe.y }])
-  assert.deepEqual([foe.asleep, foe.lulled], [true, true])
+  assert.deepEqual([foe.asleep, foe.lulled, foe.pinnedBy], [true, true, 'p1'])
+  // (l'utilisateur, le 2026-12-16 : « une autre compétence de terrain qui serait plus forte, car actuellement il
+  // endort juste ») : 30 % de la vie de sa fiche en moins, d'un coup
+  assert.equal(foe.currentHp, Math.round(sheetHp - sheetHp * rules.ambushWound))
+  assert.equal(shot.wound, sheetHp - foe.currentHp)
+  assert.ok(shot.wound > 0)
   // on passe contre lui sans le réveiller
   place(me, lane[6])
   assert.equal(moveTo(engine, run, 'p1', lane[7]).combat, undefined)
@@ -603,7 +650,8 @@ test('archer — Flèche soporifique : à quatre cases, l’ennemi dort quinze s
   for (; elapsed < rules.sleepMs + 500; elapsed += 250) engine.tickWorld(run, 250)
   assert.deepEqual([foe.asleep, foe.lulled], [false, undefined], 'réveillé')
 
-  // marcher sur un ennemi endormi par la flèche : on le prend par surprise
+  // marcher sur un ennemi cloué par sa flèche : on le prend par surprise — l'initiative, un premier coup
+  // critique, et il entre en combat avec la vie que la flèche lui a laissée
   const hunt = field(['archer'])
   place(hunt.me, hunt.lane[5])
   engine.useFieldSkill(hunt.run, 'p1')
@@ -612,7 +660,40 @@ test('archer — Flèche soporifique : à quatre cases, l’ennemi dort quinze s
   const battle = engine.combatOf(hunt.run, 'p1')
   assert.equal(battle.actor, 'player')
   assert.ok(battle.enemyEffects.some((entry) => entry.stat === 'sleep'), 'il perd son premier tour')
-  assert.deepEqual([hunt.foe.asleep, hunt.foe.lulled], [false, undefined])
+  assert.deepEqual([hunt.foe.asleep, hunt.foe.lulled, hunt.foe.pinnedBy], [false, undefined, undefined])
+  assert.ok(battle.enemyHp <= Math.ceil(battle.enemyStats.maxHp * (1 - rules.ambushWound)), `il entre blessé (${battle.enemyHp} / ${battle.enemyStats.maxHp})`)
+  assert.ok(battle.enemyHp >= Math.floor(battle.enemyStats.maxHp * (1 - rules.ambushWound)) - 1)
+  assert.ok(battle.playerEffects.some((entry) => entry.stat === 'surprise'), 'son premier coup sera critique')
+  assert.ok(hunt.me.eventLog.some((line) => /cloué au sol/.test(line)))
+  battle.playerAp = 6
+  // (un tirage qui ne donnerait jamais de critique de lui-même : celui-ci vient de la surprise)
+  withRandom(0.99, () => engine.playerNormalAttack(hunt.run, 'p1'))
+  assert.ok(hunt.me.eventLog.some((line) => /critique/i.test(line)), 'le premier coup est critique')
+  assert.ok(!engine.combatOf(hunt.run, 'p1')?.playerEffects.some((entry) => entry.stat === 'surprise'), 'une seule fois')
+
+  // la flèche n'achève jamais : un ennemi presque mort garde un point de vie ; deux flèches ne tuent pas non plus
+  const weak = field(['archer'])
+  weak.foe.currentHp = 3
+  place(weak.me, weak.lane[5])
+  assert.equal(engine.useFieldSkill(weak.run, 'p1').ok, true)
+  assert.deepEqual([weak.foe.currentHp, weak.foe.alive], [1, true])
+  // un allié qui attaque l'ennemi cloué le trouve endormi et blessé, mais le coup critique n'est qu'à l'archer
+  const pair = field(['archer', 'warrior'])
+  place(pair.me, pair.lane[4])
+  engine.useFieldSkill(pair.run, 'p1')
+  place(pair.bo, pair.lane[7])
+  withRandom(0.99, () => moveTo(engine, pair.run, 'p2', pair.lane[8]))
+  const shared = engine.combatOf(pair.run, 'p2')
+  assert.ok(shared, 'Bo a engagé le combat')
+  assert.equal(shared.actor, 'player')
+  assert.ok(!shared.playerEffects.some((entry) => entry.stat === 'surprise'), 'pas de coup critique pour l’allié')
+  assert.ok(shared.enemyHp < shared.enemyStats.maxHp, 'mais l’ennemi est bien blessé')
+  // une ancienne partie : un ennemi endormi par l'ancienne flèche (sans `pinnedBy`) se réveille comme avant
+  const older = field(['archer'])
+  Object.assign(older.foe, { asleep: true, lulled: true })
+  place(older.me, older.lane[7])
+  withRandom(0.99, () => moveTo(engine, older.run, 'p1', older.lane[8]))
+  assert.ok(!engine.combatOf(older.run, 'p1').playerEffects.some((entry) => entry.stat === 'surprise'))
 
   // un boss ne s'endort pas ; le plus proche est visé ; une partie rechargée reprend le sommeil pour sa durée entière
   const boss = state.enemies.find((enemy) => enemy.isBoss)
@@ -1044,6 +1125,67 @@ test('guérisseur — Résurrection : relève un allié tombé ; personne à rel
   for (const each of [run, solo.run, spare.run]) assert.deepEqual(campaignProblems(engine, saved(each)), [])
 })
 
+test('guérisseur — une seule résurrection par étage : elle revient sur une autre carte, au campement ou à la mort d’un boss', () => {
+  const { engine, data } = game
+  // (l'utilisateur, le 2026-12-16 : « uniquement une résurrection (son sort de terrain) par étage, ou bien cela
+  // reset après un tour au camp, ou après avoir tué un boss »)
+  const { run, me, bo, lane, foe, state, mapId } = field(['healer', 'warrior'])
+  const fall = () => { Object.assign(bo, { dead: true, hp: 0 }); place(bo, lane[2]) }
+  fall()
+  assert.equal(engine.useFieldSkill(run, 'p1').target, 'p2')
+  assert.equal(me.fieldSpent, true)
+  // Bo retombe : plus de résurrection sur cet étage, et le bouton dit quand elle reviendra
+  fall()
+  const refused = engine.useFieldSkill(run, 'p1')
+  assert.deepEqual([refused.ok, refused.reason, bo.dead], [false, data.REVIVE_RECHARGE_TEXT, true])
+  assert.equal(engine.fieldSkillState(run, 'p1').reason, data.REVIVE_RECHARGE_TEXT)
+  assert.match(data.REVIVE_RECHARGE_TEXT, /Une par étage/)
+  assert.match(data.FIELD_SKILLS.healer.summary + data.FIELD_SKILLS.healer.text, /par étage/i)
+  Object.assign(bo, { dead: false, hp: 50 })
+
+  // ni un combat ordinaire gagné, ni un niveau gagné ne la rendent
+  place(me, lane[7])
+  place(bo, lane[0])
+  engine.startCombat(run, 'p1', foe)
+  win(engine, run)
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.equal(me.fieldSpent, true, 'un combat ordinaire ne la rend pas')
+  const level = me.level
+  engine.claimChallengeReward(run, 'p1', 0, me.nextXp - me.xp)
+  assert.equal(me.level, level + 1)
+  me.levelUpModal = null
+  assert.equal(me.fieldSpent, true, 'un niveau gagné non plus')
+
+  // un boss tombe dans son combat : elle revient
+  const boss = state.enemies.find((enemy) => enemy.isBoss && enemy.alive)
+  engine.startCombat(run, 'p1', boss)
+  assert.ok(engine.combatOf(run, 'p1'))
+  win(engine, run)
+  assert.equal(engine.combatOf(run, 'p1'), null)
+  assert.equal(boss.alive, false)
+  assert.equal(me.fieldSpent, undefined, 'la mort d’un boss la rend')
+
+  // un tour au campement la rend, même en revenant sur le même étage
+  me.fieldSpent = true
+  assert.equal(engine.enterHub(run, 'p1', mapId).ok, true)
+  assert.equal(me.fieldSpent, undefined, 'rendue au campement')
+  assert.equal(engine.startNextLevel(run, 'p1').mapId, mapId)
+  assert.equal(me.fieldSpent, undefined)
+  // l'étage suivant la rend
+  me.fieldSpent = true
+  engine.navigateToMap(run, 'p1', data.MAP_ORDER[3])
+  assert.equal(me.fieldSpent, undefined, 'rendue sur une nouvelle carte')
+  assert.deepEqual(campaignProblems(engine, saved(run)), [])
+
+  // les autres classes ne changent pas : leur sort revient toujours après un combat
+  const other = field(['bard'])
+  assert.equal(engine.useFieldSkill(other.run, 'p1').ok, true)
+  place(other.me, other.lane[7])
+  engine.startCombat(other.run, 'p1', other.foe)
+  win(engine, other.run)
+  assert.equal(other.me.fieldSpent, undefined)
+})
+
 /**
  * Le labo de la télékinésie : un mage au début du couloir, son allié rangé sur la seconde rangée, loin ;
  * le couloir connu, sans éboulis ni fissure autour (le test pose les siens), le monstre ordinaire écarté.
@@ -1301,22 +1443,60 @@ test('mage — Télékinésie : les étages lui offrent des situations — levie
   assert.ok(found.lever >= 1 && found.chest >= 3, JSON.stringify(found))
 })
 
-test('sans portail du mage, chaque carte garde un chemin vers le campement, et une ancienne partie au portail ouvert se joue encore', () => {
+test('plus de portail vers l’étage précédent : seul le portail du campement de la première carte ramène en arrière ; une ancienne partie au portail du mage ouvert se joue encore', () => {
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'mage', difficulty: 'normal' })
   const firstId = data.MAP_ORDER[0]
   const first = run.world.maps[run.players.p1.mapId]
-  if (run.players.p1.mapId === firstId) assert.ok(first.campPortal, 'la première carte a son portail du campement')
+  assert.equal(run.players.p1.mapId, firstId)
+  assert.ok(first.campPortal, 'la première carte a son portail du campement')
+  assert.equal(first.backPortal, null)
+  // (l'utilisateur, le 2026-12-16 : « supprimer les portails permettant de revenir dans la map précédente, sauf
+  // celui du début permettant d'aller au camp ») : aucun étage du parcours n'a de portail de retour ; on en sort
+  // par sa sortie, qui se rejoint toujours (voir l'anti-blocage, obstacles.test.mjs)
   for (const [index, mapId] of data.MAP_ORDER.entries()) {
     if (index === 0) continue
     engine.navigateToMap(run, 'p1', mapId)
     const state = run.world.maps[mapId]
-    // le portail de retour, près du départ, mène à la carte d'avant (dont la sortie propose le campement)
-    assert.ok(state.backPortal, `${mapId} : un portail de retour`)
-    assert.equal(state.backPortal.targetMapId, data.MAP_ORDER[index - 1])
+    assert.equal(state.backPortal, null, `${mapId} : pas de portail de retour`)
+    if (state.exit) {
+      assert.equal(state.campPortal, null, `${mapId} : pas de portail du campement non plus`)
+      continue
+    }
+    // le dernier étage n'a pas de sortie : pour ne pas en faire un cul-de-sac, un portail du campement s'y
+    // ouvre près du départ (proposé par Claude) — on va au campement, on revient au même étage
+    assert.equal(index, data.MAP_ORDER.length - 1, `${mapId} : seul le dernier étage est sans sortie`)
+    assert.ok(state.campPortal, `${mapId} : un portail du campement`)
     const steps = walkSteps(game, run, mapId, state.start, { keyOnly: true })
-    assert.ok(steps.has(`${state.backPortal.x},${state.backPortal.y}`), `${mapId} : le portail de retour se rejoint à pied depuis le départ`)
+    assert.ok(steps.has(`${state.campPortal.x},${state.campPortal.y}`), `${mapId} : il se rejoint à pied depuis le départ`)
+    run.players.p1.position = { x: state.campPortal.x, y: state.campPortal.y }
+    assert.equal(engine.usePortalAtPosition(run, 'p1').hub, true)
+    assert.deepEqual([run.players.p1.phase, run.players.p1.hubReturnMapId], ['hub', mapId])
+    assert.equal(engine.startNextLevel(run, 'p1').mapId, mapId, 'on revient au même étage')
   }
+  // les zones qu'on quitte par où l'on est entré gardent leur sortie : zones secrètes, salles au trésor, Salle des Enfers
+  const ways = Object.values(data.MAPS).filter((map) => map.backPortal)
+  assert.ok(ways.length >= 4, `${ways.length} cartes à portail de retour dessiné`)
+  for (const map of ways) {
+    assert.equal(map.backPortal.targetMapId, 'return', `${map.id} : ramène d’où l’on vient`)
+    assert.ok(!data.MAP_ORDER.includes(map.id), `${map.id} n’est pas un étage du parcours`)
+  }
+  // une ancienne partie : le portail de retour d'un étage, enregistré alors, disparaît au chargement
+  const kept = saved(run)
+  const olderId = data.MAP_ORDER[2]
+  kept.world.maps[olderId].backPortal = { x: kept.world.maps[olderId].start.x, y: kept.world.maps[olderId].start.y, targetMapId: data.MAP_ORDER[1] }
+  const lastId = data.MAP_ORDER.at(-1)
+  const lastStart = kept.world.maps[lastId].start
+  kept.world.maps[lastId].backPortal = { x: lastStart.x + 1, y: lastStart.y, targetMapId: data.MAP_ORDER.at(-2) }
+  kept.world.maps[lastId].campPortal = null
+  const loaded = engine.hydrateRun(kept)
+  engine.navigateToMap(loaded, 'p1', olderId)
+  assert.equal(loaded.world.maps[olderId].backPortal, null, 'ancienne partie : le portail de retour a disparu')
+  assert.equal(loaded.world.maps[olderId].campPortal, null)
+  // … et celui du dernier étage, sans sortie, y devient le portail du campement, au même endroit
+  engine.navigateToMap(loaded, 'p1', lastId)
+  assert.equal(loaded.world.maps[lastId].backPortal, null)
+  assert.deepEqual(loaded.world.maps[lastId].campPortal, { x: lastStart.x + 1, y: lastStart.y })
 
   // une partie enregistrée avec le portail d'un mage encore ouvert : on y passe, on en revient au même endroit
   const { run: old, me, bo, lane, state, mapId } = field(['mage', 'warrior'])

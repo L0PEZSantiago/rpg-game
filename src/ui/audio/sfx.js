@@ -378,13 +378,16 @@ const RECIPES = {
     tone({ from: 1568, at: 0.5, dur: 0.12, gain: 0.04 })
     tone({ from: 2093, at: 0.58, dur: 0.14, gain: 0.04 })
   },
-  /** cri de ralliement : la voix qui monte, puis le cor */
-  'fx-shout': () => {
-    tone({ type: 'sawtooth', from: 180, to: 330, dur: 0.35, gain: 0.09 })
-    tone({ type: 'sawtooth', from: 270, to: 495, dur: 0.35, gain: 0.05 })
-    noise({ from: 900, to: 1800, dur: 0.35, gain: 0.05, q: 1 })
-    tone({ from: 392, at: 0.4, dur: 0.3, gain: 0.07 })
-    tone({ from: 523.25, at: 0.4, dur: 0.3, gain: 0.06 })
+  /** provocation : deux coups sur le bouclier, puis le cri qui gronde */
+  'fx-taunt': () => {
+    for (const at of [0, 0.16]) {
+      tone({ type: 'sine', from: 140, to: 70, at, dur: 0.1, gain: 0.22 })
+      tone({ type: 'square', from: 560, at, dur: 0.12, gain: 0.04 })
+      noise({ from: 2600, at, dur: 0.04, gain: 0.07 })
+    }
+    tone({ type: 'sawtooth', from: 150, to: 110, at: 0.3, dur: 0.45, gain: 0.1 })
+    tone({ type: 'sawtooth', from: 226, to: 160, at: 0.3, dur: 0.45, gain: 0.06 })
+    noise({ from: 700, to: 1400, at: 0.3, dur: 0.45, gain: 0.06, q: 0.9 })
   },
   /** tir perçant : la corde, le sifflement, la flèche qui se plante */
   'fx-arrow': () => {

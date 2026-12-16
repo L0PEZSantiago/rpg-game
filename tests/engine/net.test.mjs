@@ -200,6 +200,79 @@ test('l’invité agit par l’hôte, pour son seul personnage, et voit le résu
   host.close()
 })
 
+test('l’invité prépare ses rations, lit une pierre à la loupe, donne une partie de ce qu’il a et choisit qui il soigne', async () => {
+  await modules()
+  const { engine, data } = game
+  // (ce que l'invité demande passe par l'hôte : chaque nouvelle action du 2026-12-16 doit y être admise, avec
+  // des arguments nettoyés)
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo', choose: { create: { name: 'Bo', classId: 'druid' } } })
+  await until(() => mirror.run, 'arrivée')
+  const bo = () => holder.run.players.p2
+  const ana = () => holder.run.players.p1
+  const state = holder.run.world.maps[bo().mapId]
+  state.modifiers = []
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { keep: { x: enemy.x, y: enemy.y }, x: -40, y: -40 })
+  bo().position = { ...ana().position }
+  Object.assign(bo().materials, { herb: 15, wood: 9, jeweler_loupe: 1 })
+  ana().materials.herb = 0
+  const stone = engine.buildSpiritStone(holder.run, 'p2', 'rare')
+  bo().inventory.push(stone)
+  bo().xp = 0
+  host.flush()
+
+  // une ration, quoi qu'il envoie avec sa demande
+  const cooked = await guest.act('cookRation', [{ free: true }, 99])
+  assert.equal(cooked.ok, true, JSON.stringify(cooked))
+  assert.deepEqual([bo().materials.herb, bo().materials.wood], [13, 8])
+  const ration = bo().inventory.find((item) => item.effect === 'ration')
+  assert.deepEqual([ration.quantity, ration.floorMapId], [1, bo().mapId])
+  for (let n = 0; n < 3; n += 1) assert.equal((await guest.act('cookRation', [])).ok, true)
+  assert.equal((await guest.act('cookRation', [])).ok, false, 'quatre par étage, pour l’invité aussi')
+  assert.equal(mirror.run.players.p2.inventory.find((item) => item.effect === 'ration').quantity, 4, 'sa copie est à jour')
+
+  // il en donne deux sur quatre à l'hôte, et trois des sept herbes qui lui restent
+  assert.equal(bo().materials.herb, 7)
+  assert.equal((await guest.act('giveToAlly', ['p1', { itemId: ration.id, quantity: 2 }])).ok, true)
+  assert.deepEqual([bo().inventory.find((item) => item.effect === 'ration').quantity, ana().inventory.find((item) => item.effect === 'ration').quantity], [2, 2])
+  assert.equal((await guest.act('giveToAlly', ['p1', { material: 'herb', quantity: 3 }])).ok, true)
+  assert.deepEqual([bo().materials.herb, ana().materials.herb], [4, 3])
+
+  // la loupe : « loupe », ou à défaut la voie de l'expérience (qu'il n'a pas) — jamais autre chose
+  const byXp = await guest.act('identifySpiritStone', [stone.id, { how: 'loupe' }])
+  assert.equal(byXp.ok, false, 'un argument tordu n’ouvre pas la voie de la loupe')
+  assert.deepEqual([bo().materials.jeweler_loupe, bo().inventory.find((item) => item.id === stone.id).identified], [1, false])
+  const read = await guest.act('identifySpiritStone', [stone.id, 'loupe', 'gratuit'])
+  assert.equal(read.ok, true, JSON.stringify(read))
+  assert.deepEqual([bo().materials.jeweler_loupe, bo().xp, bo().inventory.find((item) => item.id === stone.id).identified], [0, 0, true])
+  assert.equal(mirror.run.players.p2.inventory.find((item) => item.id === stone.id).identified, true)
+
+  // en combat à deux : il choisit de soigner l'hôte
+  const enemy = state.enemies.find((entry) => entry.alive && !entry.isBoss)
+  const map = engine.mapOf(holder.run, bo().mapId)
+  const free = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => ({ x: ana().position.x + dx, y: ana().position.y + dy }))
+    .find((cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles))
+  Object.assign(enemy, { x: free.x, y: free.y })
+  engine.startCombat(holder.run, 'p1', enemy)
+  engine.startCombat(holder.run, 'p2', enemy)
+  host.flush()
+  const combat = engine.combatOf(holder.run, 'p2')
+  assert.deepEqual(combat.participants, ['p1', 'p2'])
+  const chosen = await guest.act('selectHealTarget', ['p1', { also: 'p9' }])
+  assert.deepEqual(chosen, { ok: true, heal: 'p1' })
+  assert.equal(combat.party.p2.heal, 'p1')
+  assert.equal(engine.healTargetOf(holder.run, 'p2'), 'p1')
+  await until(() => mirror.run.combats[0]?.party.p2.heal === 'p1', 'le choix arrive chez l’invité')
+  // un identifiant qui n'en est pas un : refusé, le choix d'avant tient
+  assert.equal((await guest.act('selectHealTarget', [{ pid: 'p1' }])).ok, false)
+  assert.equal(combat.party.p2.heal, 'p1')
+  // … et il ne choisit pas pour un autre : l'hôte garde son propre choix
+  assert.equal(combat.party.p1.heal, undefined)
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
 test('une autre version du jeu est refusée poliment', async () => {
   await modules()
   const { engine } = game

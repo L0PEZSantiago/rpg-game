@@ -75,6 +75,8 @@ import {
   SALTPETER_RULES,
   REGIONAL_NODES,
   MATERIAL_PRICES,
+  RATIONS,
+  REVIVE_RECHARGE_TEXT,
   materialFoundAt,
   TOOLS,
   TOOL_IDS,
@@ -980,6 +982,66 @@ export function selectCombatTarget(run, pid, enemyRefId) {
   return { ok: true }
 }
 
+/*
+ * Le druide et le barde soignent l'allié de leur choix (l'utilisateur, le 2026-12-16 : « que le druide et le
+ * barde puissent soigner les alliés (au choix) en cliquant sur l'un d'entre eux ») : leurs soins marqués
+ * `allyChoice` vont à l'allié choisi (`party[pid].heal`), eux-mêmes sinon — ou si l'allié choisi est tombé.
+ */
+
+/** `pid` choisit l'allié que ses soins visent dans un combat à plusieurs (lui-même : son propre identifiant). */
+export function selectHealTarget(run, pid, allyPid) {
+  const combat = combatOf(run, pid)
+  if (!combat || combat.participants.length < 2) return { ok: false, reason: 'Personne d’autre à soigner ici.' }
+  const party = partyOf(combat)
+  if (allyPid !== pid && (!combat.participants.includes(allyPid) || party[allyPid]?.down || run.players[allyPid]?.dead)) {
+    return { ok: false, reason: 'Cet allié ne peut pas être soigné.' }
+  }
+  party[pid].heal = allyPid
+  return { ok: true, heal: allyPid }
+}
+
+/** Celui que soigne la compétence `skill` de `pid` : l'allié qu'il a choisi s'il est debout dans ce combat, lui-même sinon. */
+export function healTargetOf(run, pid, skill = null) {
+  const combat = combatOf(run, pid)
+  if ((skill && !skill.allyChoice) || !combat || combat.participants.length < 2) return pid
+  const party = partyOf(combat)
+  const chosen = party[pid]?.heal
+  if (!chosen || chosen === pid || !combat.participants.includes(chosen) || party[chosen]?.down || run.players[chosen]?.dead) return pid
+  return chosen
+}
+
+/**
+ * Un soin de `pid` sur l'allié `targetPid` (pas lui-même) : borné à ce qui lui manque, il vaut à `pid` de la
+ * menace (la moitié). Rend le texte du journal.
+ */
+function healChosenAlly(run, pid, targetPid, rawHeal) {
+  const target = playerOf(run, targetPid)
+  const targetStats = derivedStats(run, targetPid)
+  const healed = Math.max(0, Math.min(targetStats.maxHp - target.hp, Math.floor(rawHeal * (1 + targetStats.healingTakenPercent))))
+  target.hp = clamp(target.hp + healed, 0, targetStats.maxHp)
+  const entry = partyOf(combatOf(run, pid))[pid]
+  if (entry) entry.threat += healed * 0.5
+  return ` ${target.name} récupère ${healed} PV.`
+}
+
+/*
+ * La Provocation du guerrier (l'utilisateur, le 2026-12-16 : « remplacer sa compétence permettant
+ * d'augmenter son attaque par une qui permet de prendre l'agro sur les monstres ») : pendant `tauntTurns`
+ * phases des ennemis, chacun d'eux ne vise que lui (tant qu'il est debout) — aucun ne se détourne vers
+ * un allié. `combat.taunt` : { pid, phases } — les phases des ennemis qu'elle tient encore.
+ */
+
+/** Celui qui provoque les ennemis de ce combat, s'il est debout et que la provocation tient encore ; sinon null. */
+function tauntingMember(combat) {
+  const taunt = combat?.taunt
+  if (!taunt) return null
+  if (!(taunt.phases > 0) || !combat.participants.includes(taunt.pid) || partyOf(combat)[taunt.pid]?.down) {
+    delete combat.taunt
+    return null
+  }
+  return taunt.pid
+}
+
 /** Le monstre le plus proche de `from`, libre et vivant (pas un boss), à `maxSteps` pas au plus. */
 function nearestFreeEnemy(run, mapId, from, maxSteps) {
   const candidates = ensureMapState(run, mapId)
@@ -1096,11 +1158,13 @@ function startEnemyPhase(run, combat) {
   }
 }
 
-/** La victime d'un ennemi : le joueur le plus menaçant le plus souvent, parfois un autre. */
+/** La victime d'un ennemi : celui qui le provoque ; sinon le joueur le plus menaçant le plus souvent, parfois un autre. */
 function chooseVictim(combat) {
   const party = partyOf(combat)
   const standing = standingMembers(combat)
   if (standing.length <= 1) return standing[0] ?? null
+  const taunter = tauntingMember(combat)
+  if (taunter) return taunter
   const ranked = [...standing].sort((a, b) => party[b].threat - party[a].threat)
   return chance(0.7) ? ranked[0] : randomChoice(standing)
 }
@@ -1127,6 +1191,8 @@ function otherVictim(combat, pid) {
  * Une attaque en cours de charge reste pour le tour suivant : elle ne fait pas changer de cible.
  */
 function retargetEnemy(run, pid, combat) {
+  // (provoqué, il ne lâche pas le guerrier)
+  if (tauntingMember(combat)) return pid
   if (!isGroupCombat(combat) || combat.enemyCharge || !chance(ENEMY_RETARGET_CHANCE)) return pid
   const next = otherVictim(combat, pid)
   if (!next) return pid
@@ -1157,6 +1223,8 @@ function endEnemyPhase(run, combat) {
   for (const refId of foeRefs(combat)) {
     if (bringFoeForward(combat, refId)) combat.enemyEffects = reduceEffects(combat.enemyEffects)
   }
+  // la provocation du guerrier s'use d'une phase
+  if (combat.taunt && (combat.taunt.phases -= 1) <= 0) delete combat.taunt
   combat.actor = 'player'
   combat.turn += 1
   const party = partyOf(combat)
@@ -1907,16 +1975,30 @@ function placeBoulderTrap(map, tiles, blockedSet, startCell) {
   return { id: uid('trap_boulder'), type: 'boulder', x: spot.plate.x, y: spot.plate.y, from: spot.from, dir: spot.dir, triggered: false }
 }
 
+/**
+ * Le portail de retour d'une carte : celui que sa fiche dessine — la sortie d'une salle au trésor, d'une
+ * zone secrète ou de la Salle des Enfers, qui ramène d'où l'on vient. Les étages du parcours n'en ont plus
+ * (l'utilisateur, le 2026-12-16 : « supprimer les portails permettant de revenir dans la map précédente, sauf
+ * celui du début permettant d'aller au camp ») : on ne redescend pas d'un étage.
+ */
 function defaultBackPortalForMap(mapId, map) {
+  return map?.backPortal ?? null
+}
+
+/** Un étage du parcours sans sortie (le dernier) : sans portail de retour, seul un portail du campement permet d'en repartir. */
+function campOnlyWayOut(mapId, map) {
+  return MAP_ORDER.indexOf(mapId) > 0 && Boolean(map) && !map.exit && !map.backPortal
+}
+
+/**
+ * Là où se tenait le portail de retour d'un étage du parcours, près du départ : il n'y a plus de portail,
+ * mais la case reste dégagée à la création de l'étage — rien ne s'y pose, et les étages se tirent
+ * exactement comme avant. Null pour la première carte, le tutoriel et les cartes hors parcours.
+ */
+function formerBackPortalSpot(mapId, map) {
   const index = MAP_ORDER.indexOf(mapId)
-  if (index <= 0 || !map || mapId === TUTORIAL_MAP_ID) {
-    return map?.backPortal ?? null
-  }
-  return map.backPortal ?? {
-    x: map.start?.x ?? 1,
-    y: map.start?.y ?? 1,
-    targetMapId: MAP_ORDER[index - 1],
-  }
+  if (index <= 0 || !map || mapId === TUTORIAL_MAP_ID || map.backPortal) return null
+  return { x: map.start?.x ?? 1, y: map.start?.y ?? 1 }
 }
 
 function proceduralSpiderTemplateForMap(map) {
@@ -3032,6 +3114,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
 
   const baseBackPortal = defaultBackPortalForMap(mapId, map)
   let backPortal = null
+  let campPortal = null
   if (baseBackPortal) {
     const backPoint = map.backPortal ? transformedBack : transformPoint(baseBackPortal, layoutVariant, map.width, map.height)
     const backCell = findOpenPortalCell(map, backPoint.x, backPoint.y, blocked, tiles, start)
@@ -3041,6 +3124,17 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
       y: backCell.y,
     }
     blocked.add(toKey(backPortal.x, backPortal.y))
+  } else {
+    // (plus de portail vers l'étage précédent : sa case, près du départ, reste dégagée)
+    const spot = formerBackPortalSpot(mapId, map)
+    if (spot) {
+      const point = transformPoint(spot, layoutVariant, map.width, map.height)
+      const cell = findOpenPortalCell(map, point.x, point.y, blocked, tiles, start)
+      blocked.add(toKey(cell.x, cell.y))
+      // un étage sans sortie (le dernier du parcours) serait un cul-de-sac : un portail du campement s'y ouvre
+      // à la place, comme sur la première carte — on va se préparer, on revient au même étage
+      if (campOnlyWayOut(mapId, map)) campPortal = { x: cell.x, y: cell.y }
+    }
   }
 
   markNoSpawnZones(map, tiles, blocked, noSpawnZones)
@@ -3051,7 +3145,6 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   // permettre d'aller se préparer (forge/craft) avant d'affronter son boss sans
   // attendre de l'avoir vaincu. Pas sur les maps suivantes (elles ont déjà le portail
   // de retour au camp normal une fois leur propre boss vaincu), ni sur les secrètes/tutoriel.
-  let campPortal = null
   if (mapId === MAP_ORDER[0] && !map.isSecret && !map.isSecretRoom && mapId !== TUTORIAL_MAP_ID) {
     const campCell = takeCellFromPool(pool, blocked, start, 2)
     if (campCell) {
@@ -4628,6 +4721,7 @@ function bringToMapOf(run, me, leader) {
   const hidden = Boolean(map.isSecret || map.isSecretRoom)
   if (me.mapId !== mapId) leaveMapEffects(me)
   me.mapId = mapId
+  arriveOnFloor(run, me, mapId)
   me.mapIndex = leader.mapIndex ?? me.mapIndex ?? 0
   // dans une zone secrète, le portail de retour ramène là d'où vient le meneur
   me.returnMapId = hidden ? (leader.returnMapId ?? null) : null
@@ -4987,8 +5081,14 @@ export function hydrateRun(rawSnapshot) {
       state.exit = map.exit != null ? { ...map.exit } : null
     }
     state.secretPortal ??= map.secretPortal ? { ...map.secretPortal } : null
-    state.backPortal ??= defaultBackPortalForMap(mapId, map) ? { ...defaultBackPortalForMap(mapId, map) } : null
+    // (les étages du parcours n'ont plus de portail vers l'étage précédent : celui d'une ancienne partie
+    // disparaît — sur un étage sans sortie, il devient un portail du campement, au même endroit)
     state.campPortal ??= null
+    if (defaultBackPortalForMap(mapId, map)) state.backPortal ??= { ...defaultBackPortalForMap(mapId, map) }
+    else {
+      if (state.backPortal && campOnlyWayOut(mapId, map)) state.campPortal ??= { x: state.backPortal.x, y: state.backPortal.y }
+      state.backPortal = null
+    }
     state.traps ??= []
     if (state.exit && map.exit) {
       state.exit.targetMapId = map.exit.targetMapId
@@ -6349,7 +6449,8 @@ function addInventoryItem(run, pid, item) {
   const me = playerOf(run, pid)
   if (item.kind === 'consumable') {
     const existing = me.inventory.find(
-      (entry) => entry.kind === 'consumable' && entry.effect === item.effect && entry.rarity === item.rarity,
+      // (les rations ne s'empilent qu'entre rations du même étage)
+      (entry) => entry.kind === 'consumable' && entry.effect === item.effect && entry.rarity === item.rarity && entry.floorMapId === item.floorMapId,
     )
     if (existing) {
       existing.quantity += item.quantity
@@ -7399,9 +7500,12 @@ function rollEquipmentBonuses(run, pid, rarity) {
     const rarityScale = rarity === UNIQUE_RARITY ? UNIQUE_RULES.bonusScale : rarity === 'mythic' ? 1.15 : rarity === 'legendary' ? 1.08 : 1
     const levelScale = 1 + me.level * 0.02
     const rolled = picked.min + Math.random() * (picked.max - picked.min)
-    const value = picked.percent
-      ? Number.parseFloat((rolled * rarityScale).toFixed(3))
-      : Math.max(1, Math.round(rolled * rarityScale * levelScale))
+    // (un bonus `fixed` — le +1 PA — vaut toujours son minimum : ni la rareté ni le niveau ne le grossissent)
+    const value = picked.fixed
+      ? picked.min
+      : picked.percent
+        ? Number.parseFloat((rolled * rarityScale).toFixed(3))
+        : Math.max(1, Math.round(rolled * rarityScale * levelScale))
     bonusStats[picked.key] = (bonusStats[picked.key] ?? 0) + value
     affixes.push(picked.percent ? `+${Math.round(value * 100)}% ${picked.label}` : `+${value} ${picked.label}`)
   }
@@ -7709,7 +7813,8 @@ function grantXp(run, pid, xp) {
   while (me.xp >= me.nextXp) {
     me.xp -= me.nextXp
     me.level += 1
-    delete me.fieldSpent
+    // (la résurrection du guérisseur, elle, attend un nouvel étage, le campement ou la mort d'un boss)
+    if (FIELD_SKILLS[me.classId]?.kind !== 'revive') delete me.fieldSpent
     me.passivePoints += 1
     me.nextXp = xpForLevel(me.level)
     gained += 1
@@ -8245,6 +8350,7 @@ function transitionToMap(run, pid, targetMapId) {
 
   if (me.mapId !== nextMapId) leaveMapEffects(me)
   me.mapId = nextMapId
+  arriveOnFloor(run, me, nextMapId)
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {
     me.mapIndex = mapOrderIndex
@@ -10200,13 +10306,28 @@ function applySkillNow(run, pid, side, skill) {
       (attacker.attack * (skill.healRatio ?? 0.7) + attacker.maxHp * SKILL_HEAL_HP_SHARE[side]) *
       (1 + (side === 'player' ? playerStats.healingDonePercent : 0)),
     )
-    if (side === 'player') {
+    const healFor = side === 'player' ? healTargetOf(run, pid, skill) : pid
+    if (side === 'player' && healFor !== pid) {
+      text += healChosenAlly(run, pid, healFor, rawHeal)
+    } else if (side === 'player') {
       const healed = Math.floor(rawHeal * (1 + playerStats.healingTakenPercent))
       me.hp = clamp(me.hp + healed, 0, maxHp)
       text += ` ${me.name} récupère ${healed} PV.`
     } else {
       battle.enemyHp = clamp(battle.enemyHp + rawHeal, 0, maxHp)
       text += ` ${battle.enemyName} récupère ${rawHeal} PV.`
+    }
+  } else if (skill.effect === 'taunt') {
+    // (seul face à un ennemi, il n'y a personne à protéger : reste la défense)
+    if (side === 'player' && battle.participants.length > 1) {
+      // (`phases` : le nombre de phases des ennemis qu'elle tient encore — décompté dans endEnemyPhase)
+      battle.taunt = { pid, phases: skill.tauntTurns ?? 2 }
+      text += ` Les ennemis n’ont plus d’yeux que pour ${me.name} pendant ${skill.tauntTurns ?? 2} tours.`
+    }
+    const effects = side === 'player' ? battle.playerEffects : battle.enemyEffects
+    if (skill.buffType && skill.buffValue && skill.buffTurns) {
+      effects.push({ id: uid('buff'), type: 'buff', stat: skill.buffType, value: skill.buffValue, turns: skill.buffTurns })
+      text += ` +${Math.round(skill.buffValue * 100)}% de défense pendant ${skill.tauntTurns ?? skill.buffTurns} tours.`
     }
   } else if (skill.effect === 'cleanse') {
     const effects = side === 'player' ? battle.playerEffects : battle.enemyEffects
@@ -10240,7 +10361,10 @@ function applySkillNow(run, pid, side, skill) {
       (attacker.attack * (skill.healRatio ?? 0.5) + attacker.maxHp * SKILL_HEAL_HP_SHARE[side]) *
       (1 + (side === 'player' ? playerStats.healingDonePercent : 0)),
     )
-    if (side === 'player') {
+    const healFor = side === 'player' ? healTargetOf(run, pid, skill) : pid
+    if (side === 'player' && healFor !== pid) {
+      text += healChosenAlly(run, pid, healFor, rawHeal)
+    } else if (side === 'player') {
       const healed = Math.floor(rawHeal * (1 + playerStats.healingTakenPercent))
       me.hp = clamp(me.hp + healed, 0, maxHp)
       text += ` ${me.name} récupère ${healed} PV.`
@@ -10587,6 +10711,8 @@ function finishCombatVictory(run, pid) {
   const fallen = { id: battle.enemyRefId, templateId: battle.enemyTemplateId, isBoss: battle.enemyIsBoss }
   // l'ennemi du premier plan tombe ; le combat continue tant qu'il en reste — ou qu'un autel assiégé en appelle d'autres
   resolveEnemyDeath(run, pid, fallen, battle.participants)
+  // un boss tombé : la résurrection des guérisseurs du combat revient
+  if (fallen.isBoss) for (const member of battle.participants) rechargeRevive(run.players[member])
   callNextWave(run, pid, battle)
   const rest = battle.reinforcements ?? []
   if (!rest.length) {
@@ -10926,6 +11052,8 @@ export function startCombat(run, pid, enemy) {
   // furtif (assassin) : il frappe par surprise — l'initiative est à lui, son premier coup sera critique
   const sneak = Boolean(me.stealth)
   preparedBuffs.push(...takeFieldEffects(run, pid))
+  // le monstre qu'il a cloué d'une flèche (archer) : son premier coup sera critique, et l'initiative est à lui
+  if (enemy.lulled && enemy.pinnedBy === pid) preparedBuffs.push({ id: uid('field'), type: 'buff', stat: 'surprise', value: 1, turns: 2 })
 
   const ambush = !sneak && Boolean(enemy.stealth) && !enemy.asleep && !enemy.shaken && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
   openCombat(run, pid, {
@@ -10961,8 +11089,10 @@ export function startCombat(run, pid, enemy) {
   }
   if (enemy.asleep) {
     enemy.asleep = false
+    const pinned = enemy.lulled && enemy.pinnedBy
     delete enemy.lulled
-    appendLog(run, pid, `${template.name} dormait : tu le prends par surprise.`)
+    delete enemy.pinnedBy
+    appendLog(run, pid, pinned ? `${template.name} est cloué au sol : tu le prends par surprise.` : `${template.name} dormait : tu le prends par surprise.`)
   }
   if (enemy.shaken) {
     // encore sonné par une explosion : l'initiative est au joueur, une fois
@@ -10999,7 +11129,8 @@ function skillCooldownFor(side, skill, stats = null) {
     return skill.cooldown ?? 0
   }
   const reduction = clamp(stats?.cooldownReductionPercent ?? 0, 0, 0.45)
-  return Math.max(0, Math.floor((skill.cooldown ?? 0) * (1 - reduction)))
+  // (`minCooldown` : une recharge qu'aucune réduction n'abrège — le soin du guérisseur, un tour sur deux)
+  return Math.max(skill.minCooldown ?? 0, Math.floor((skill.cooldown ?? 0) * (1 - reduction)))
 }
 
 function skillCanBeUsed(side, skill, ap, mana, cooldowns, stats = null) {
@@ -11622,15 +11753,19 @@ function applyBuffConsumable(run, pid, effect, textInCombat, textPrepared) {
   }
 }
 
-function consumableUsageBlockReason(run, pid, effect) {
+function consumableUsageBlockReason(run, pid, effect, item = null) {
   const me = playerOf(run, pid)
   const stats = derivedStats(run, pid)
   if (combatOf(run, pid) && combatOf(run, pid).actor === 'player' && combatOf(run, pid).playerAp < 2) {
     return 'Il faut 2 PA pour utiliser un consommable.'
   }
+  if (effect === 'ration') {
+    const stale = rationBlock(run, pid, item)
+    if (stale) return stale
+  }
 
   // terre maudite : hors combat, aucun soin ne prend (au campement, si)
-  if (!combatOf(run, pid) && me.phase !== 'hub' && ['heal_50', 'heal_80', 'heal_45_mana_35', 'campfire'].includes(effect) && floorHas(currentMapState(run, pid), 'cursed')) {
+  if (!combatOf(run, pid) && me.phase !== 'hub' && ['heal_50', 'heal_80', 'heal_45_mana_35', 'campfire', 'ration'].includes(effect) && floorHas(currentMapState(run, pid), 'cursed')) {
     return 'Terre maudite : aucun soin ne prend ici hors combat.'
   }
   if ((effect === 'heal_50' || effect === 'heal_80') && me.hp >= stats.maxHp) {
@@ -11639,7 +11774,7 @@ function consumableUsageBlockReason(run, pid, effect) {
   if (effect === 'mana_60' && me.mana >= stats.maxMana) {
     return 'Mana déjà au maximum.'
   }
-  if (effect === 'heal_45_mana_35' && me.hp >= stats.maxHp && me.mana >= stats.maxMana) {
+  if ((effect === 'heal_45_mana_35' || effect === 'ration') && me.hp >= stats.maxHp && me.mana >= stats.maxMana) {
     return 'PV et mana déjà au maximum.'
   }
   if (effect === 'campfire') {
@@ -11673,6 +11808,14 @@ function applyConsumable(run, pid, effect, itemRarity = null) {
     me.hp = clamp(me.hp + 45, 0, stats.maxHp)
     me.mana = clamp(me.mana + 35, 0, stats.maxMana)
     appendLog(run, pid, 'Kit de recuperation: +45 PV, +35 mana.')
+    return true
+  }
+  if (effect === 'ration') {
+    const hp = Math.round(stats.maxHp * RATIONS.hp)
+    const mana = Math.round(stats.maxMana * RATIONS.mana)
+    me.hp = clamp(me.hp + hp, 0, stats.maxHp)
+    me.mana = clamp(me.mana + mana, 0, stats.maxMana)
+    appendLog(run, pid, `Ration de route : +${hp} PV, +${mana} mana.`)
     return true
   }
   if (effect === 'buff_resistance') {
@@ -11747,7 +11890,7 @@ export function useConsumable(run, pid, itemId) {
     return groupBlock
   }
 
-  const blockReason = consumableUsageBlockReason(run, pid, item.effect)
+  const blockReason = consumableUsageBlockReason(run, pid, item.effect, item)
   if (blockReason) {
     return { ok: false, reason: blockReason }
   }
@@ -11766,6 +11909,73 @@ export function useConsumable(run, pid, itemId) {
   }
 
   return { ok: true }
+}
+
+/*
+ * Les rations de route (voir RATIONS, data/economy.js). On les prépare sur la carte, hors combat ; chacune
+ * retient son étage (`floorMapId`) et ne se mange que là. `player.rationsMade` : { carte: nombre } — ce
+ * qu'il a déjà préparé sur chaque carte (RATIONS.perFloor au plus ; le compte ne repart pas si l'on y revient
+ * après une zone secrète). Elles se donnent comme tout objet du sac, et disparaissent à l'arrivée sur une
+ * autre carte (arriveOnFloor) ou au campement, l'étage fini (enterHub).
+ */
+
+/** Pourquoi `pid` ne peut pas manger la ration `item` là où il est — '' s'il le peut. */
+export function rationBlock(run, pid, item) {
+  const me = playerOf(run, pid)
+  if (!item || item.effect !== 'ration') return ''
+  if (me.phase === 'hub') return 'Une ration ne se mange que sur l’étage où elle a été préparée.'
+  if (item.floorMapId !== me.mapId) return 'Cette ration a été préparée sur un autre étage.'
+  return ''
+}
+
+/** Combien de rations `pid` a déjà préparées sur l'étage où il est. */
+function rationsMadeHere(me) {
+  return me.rationsMade?.[me.mapId] ?? 0
+}
+
+/** Ce que `pid` peut préparer là où il est : { ok, made, max, left, materials: { matériau: quantité }, reason }. */
+export function rationState(run, pid) {
+  const me = playerOf(run, pid)
+  const made = rationsMadeHere(me)
+  const state = { ok: false, made, max: RATIONS.perFloor, left: Math.max(0, RATIONS.perFloor - made), materials: { ...RATIONS.materials }, reason: '' }
+  if (run.gameOver) state.reason = 'Partie terminée.'
+  else if (me.dead) state.reason = 'Tu es à terre.'
+  else if (me.phase === 'hub') state.reason = 'Une ration se prépare sur un étage, pas au campement.'
+  else if (combatOf(run, pid)) state.reason = 'Pas en plein combat.'
+  else if (state.left <= 0) state.reason = `Tu as déjà préparé tes ${RATIONS.perFloor} rations sur cet étage.`
+  else {
+    const missing = Object.entries(RATIONS.materials).find(([material, quantity]) => (me.materials[material] ?? 0) < quantity)
+    if (missing) state.reason = `Il te manque : ${MATERIAL_LABELS[missing[0]] ?? missing[0]} (${missing[1]}).`
+  }
+  state.ok = !state.reason
+  return state
+}
+
+/** `pid` prépare une ration sur l'étage où il est. Rend { ok, item, made, left } — ou { ok: false, reason }. */
+export function cookRation(run, pid) {
+  const state = rationState(run, pid)
+  if (!state.ok) {
+    return { ok: false, reason: state.reason }
+  }
+  const me = playerOf(run, pid)
+  for (const [material, quantity] of Object.entries(RATIONS.materials)) {
+    me.materials[material] -= quantity
+  }
+  me.rationsMade = { ...(me.rationsMade ?? {}), [me.mapId]: state.made + 1 }
+  addInventoryItem(run, pid, {
+    id: uid('ration'),
+    kind: 'consumable',
+    name: RATIONS.name,
+    effect: 'ration',
+    rarity: 'common',
+    quantity: 1,
+    value: RATIONS.value,
+    icon: RATIONS.icon,
+    floorMapId: me.mapId,
+  })
+  const item = me.inventory.find((entry) => entry.effect === 'ration' && entry.floorMapId === me.mapId)
+  appendLog(run, pid, `Ration de route préparée (${state.made + 1}/${RATIONS.perFloor} sur cet étage).`)
+  return { ok: true, item, made: state.made + 1, left: state.left - 1 }
 }
 
 export function buyConsumable(run, pid, shopId) {
@@ -13408,7 +13618,7 @@ function fieldSkillBlock(run, pid) {
   if (me.phase === 'hub') return 'Pas au campement.'
   if (combatOf(run, pid)) return 'Pas en plein combat.'
   if (me.snared) return 'Tu es pris au piège.'
-  if (me.fieldSpent) return 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
+  if (me.fieldSpent) return skill.kind === 'revive' ? REVIVE_RECHARGE_TEXT : 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
   if (skill.kind === 'telekinesis' && !telekinesisTargets(run, pid).length) return `Rien de léger à saisir à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue.`
   if (skill.kind === 'stealth' && me.stealth) return 'Tu es déjà furtif.'
   if (skill.kind === 'sleep' && !sleepTargets(run, pid).length) return 'Aucun ennemi à portée de flèche.'
@@ -13428,10 +13638,14 @@ export function fieldSkillState(run, pid) {
   return state
 }
 
-/** Un effet de terrain posé sur `player` pour son prochain combat. Rien ne se cumule : le bouclier garde le plus fort, le reste se remplace. */
+/** La valeur d'un rempart : { value, mapId } aujourd'hui, un nombre dans une ancienne sauvegarde (le prochain combat seulement). */
+const shieldValue = (shield) => (typeof shield === 'number' ? shield : (shield?.value ?? 0))
+
+/** Un effet de terrain posé sur `player`. Rien ne se cumule : le rempart garde le plus fort, le reste se remplace. */
 function giveFieldBuff(player, key, value) {
   const buffs = player.fieldBuffs ?? {}
-  player.fieldBuffs = { ...buffs, [key]: key === 'shield' ? Math.max(buffs.shield ?? 0, value) : value }
+  const keep = key === 'shield' && buffs.shield && shieldValue(buffs.shield) > shieldValue(value) && buffs.shield.mapId === value.mapId
+  player.fieldBuffs = { ...buffs, [key]: keep ? buffs.shield : value }
 }
 
 /**
@@ -13482,26 +13696,33 @@ export function useFieldSkill(run, pid, targetId = '') {
     me.stealth = { steps: FIELD_RULES.stealthSteps }
     appendLog(run, pid, `Tu te fonds dans l’ombre pour ${FIELD_RULES.stealthSteps} pas.`)
   } else if (skill.kind === 'sleep') {
+    // Tir d'embuscade : la flèche blesse (sans achever) et cloue au sol ; l'attaquer ainsi, c'est le prendre par surprise
     const { enemy } = sleepTargets(run, pid)[0]
+    const sheetHp = enemyById(enemy.templateId)?.maxHp ?? 1
+    const before = enemy.currentHp ?? sheetHp
+    enemy.currentHp = Math.max(1, Math.round(before - sheetHp * FIELD_RULES.ambushWound))
     enemy.asleep = true
     enemy.lulled = true
+    enemy.pinnedBy = pid
     const mapClock = mapClockOf(run, me.mapId)
     mapClock.lulled ??= {}
     mapClock.lulled[enemy.id] = clockOf(run).t + FIELD_RULES.sleepMs
-    Object.assign(result, { target: enemy.id, from: { ...me.position }, to: { x: enemy.x, y: enemy.y } })
-    appendLog(run, pid, `Ta flèche endort ${enemyById(enemy.templateId)?.name ?? 'l’ennemi'}.`)
+    Object.assign(result, { target: enemy.id, from: { ...me.position }, to: { x: enemy.x, y: enemy.y }, wound: before - enemy.currentHp })
+    appendLog(run, pid, `Ta flèche blesse ${enemyById(enemy.templateId)?.name ?? 'l’ennemi'} et le cloue au sol.`)
   } else if (skill.kind === 'shield' || skill.kind === 'anthem') {
     const allies = nearbyAllies(run, pid, FIELD_RULES.allyRange)
     const shield = skill.kind === 'shield'
     // (l'hymne tient tant qu'on reste sur cette carte : il retient laquelle)
     const anthem = { speed: FIELD_RULES.anthemSpeed, mana: FIELD_RULES.anthemMana, mapId: me.mapId }
-    giveFieldBuff(me, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldSelf) : anthem)
+    // (le rempart comme l'hymne tiennent tant qu'on reste sur cette carte : ils retiennent laquelle)
+    const wall = (ratio) => ({ value: Math.round(stats.maxHp * ratio), mapId: me.mapId })
+    giveFieldBuff(me, skill.kind, shield ? wall(FIELD_RULES.shieldSelf) : anthem)
     for (const ally of allies) {
-      giveFieldBuff(ally, skill.kind, shield ? Math.round(stats.maxHp * FIELD_RULES.shieldAlly) : { ...anthem })
-      writeLog(run, ally.id, shield ? `${me.name} te couvre d’un rempart pour le prochain combat.` : `L’hymne de ${me.name} te porte à chaque combat, tant que tu restes sur cette carte.`)
+      giveFieldBuff(ally, skill.kind, shield ? wall(FIELD_RULES.shieldAlly) : { ...anthem })
+      writeLog(run, ally.id, shield ? `${me.name} te couvre d’un rempart à chaque combat, tant que tu restes sur cette carte.` : `L’hymne de ${me.name} te porte à chaque combat, tant que tu restes sur cette carte.`)
     }
     result.allies = allies.map((ally) => ally.id)
-    appendLog(run, pid, shield ? 'Rempart : un bouclier te couvre pour le prochain combat.' : 'Hymne de marche : rapidité et mana à chaque combat, tant que tu restes sur cette carte.')
+    appendLog(run, pid, shield ? 'Rempart : un bouclier te couvre à chaque combat, tant que tu restes sur cette carte.' : 'Hymne de marche : rapidité et mana à chaque combat, tant que tu restes sur cette carte.')
   }
   me.fieldSpent = true
   return result
@@ -13512,8 +13733,10 @@ function takeFieldEffects(run, pid) {
   const me = playerOf(run, pid)
   const buffs = me.fieldBuffs ?? {}
   const effects = []
-  if (buffs.shield > 0) {
-    effects.push({ id: uid('field'), type: 'shield', value: buffs.shield, turns: 99 })
+  // (un rempart d'une ancienne sauvegarde — un nombre — ne vaut que pour ce combat, comme avant)
+  const shield = shieldValue(buffs.shield) > 0 && (typeof buffs.shield === 'number' || buffs.shield.mapId === me.mapId) ? buffs.shield : null
+  if (shield) {
+    effects.push({ id: uid('field'), type: 'shield', value: shieldValue(shield), turns: 99 })
   }
   // (un hymne d'une ancienne sauvegarde n'a pas de carte : il ne vaut que pour ce combat, comme avant)
   const anthem = buffs.anthem && (!buffs.anthem.mapId || buffs.anthem.mapId === me.mapId) ? buffs.anthem : null
@@ -13522,8 +13745,8 @@ function takeFieldEffects(run, pid) {
     effects.push({ id: uid('field'), type: 'buff', stat: 'manaRegen', value: anthem.mana, turns: 99 })
   }
   // la seconde vie du guérisseur reste sur lui (elle joue s'il tombe pendant ce combat) ; l'hymne du
-  // barde, tant qu'il ne quitte pas la carte
-  me.fieldBuffs = { ...(buffs.ward ? { ward: true } : {}), ...(anthem?.mapId ? { anthem } : {}) }
+  // barde et le rempart du guerrier, tant qu'il ne quitte pas la carte
+  me.fieldBuffs = { ...(buffs.ward ? { ward: true } : {}), ...(anthem?.mapId ? { anthem } : {}), ...(shield?.mapId ? { shield } : {}) }
   if (me.stealth) {
     delete me.stealth
     effects.push({ id: uid('field'), type: 'buff', stat: 'surprise', value: 1, turns: 2 })
@@ -13547,13 +13770,46 @@ function takeSurprise(battle) {
 function afterCombat(run, pid, { fled = false } = {}) {
   const me = run.players[pid]
   if (!me) return
-  if (!(fled && FIELD_SKILLS[me.classId]?.kind === 'stealth')) delete me.fieldSpent
+  const kind = FIELD_SKILLS[me.classId]?.kind
+  // (la résurrection du guérisseur ne revient pas après un combat : voir rechargeRevive)
+  if (!(fled && kind === 'stealth') && kind !== 'revive') delete me.fieldSpent
   if (me.fieldBuffs?.ward) delete me.fieldBuffs.ward
 }
 
-/** `pid` quitte sa carte (pour une autre, ou pour le campement) : l'hymne du barde s'éteint. */
+/**
+ * La résurrection du guérisseur revient : à son arrivée sur une autre carte, au campement, à la mort d'un
+ * boss (voir REVIVE_RECHARGE_TEXT). Sans effet pour les autres classes.
+ */
+function rechargeRevive(me) {
+  if (me && FIELD_SKILLS[me.classId]?.kind === 'revive') delete me.fieldSpent
+}
+
+/** `pid` quitte sa carte (pour une autre, ou pour le campement) : l'hymne du barde et le rempart du guerrier s'éteignent. */
 function leaveMapEffects(me) {
   if (me?.fieldBuffs?.anthem) delete me.fieldBuffs.anthem
+  if (me?.fieldBuffs?.shield) delete me.fieldBuffs.shield
+}
+
+/*
+ * `me` arrive sur la carte `mapId`, venant d'une autre : un nouvel étage. Les rations préparées ailleurs
+ * disparaissent de son sac (elles ne valent que sur l'étage où on les a faites), et la résurrection du
+ * guérisseur revient. Rien ne change s'il revient sur la carte d'où il était parti (le campement, entre les deux).
+ */
+function arriveOnFloor(run, me, mapId) {
+  if (!me) return
+  spoilRations(run, me, mapId)
+  if (me.floorMapId !== mapId) rechargeRevive(me)
+  me.floorMapId = mapId
+}
+
+/** Les rations de `me` qui ne sont pas de l'étage `keepMapId` (null : aucune) disparaissent de son sac. */
+function spoilRations(run, me, keepMapId) {
+  const stale = (me.inventory ?? []).filter((item) => item.effect === 'ration' && item.floorMapId !== keepMapId)
+  if (!stale.length) return
+  me.inventory = me.inventory.filter((item) => !stale.includes(item))
+  const count = stale.reduce((sum, item) => sum + (item.quantity ?? 1), 0)
+  const text = count > 1 ? `Tes ${count} rations de l’étage passé se sont gâtées.` : 'Ta ration de l’étage passé s’est gâtée.'
+  if (run.players?.[me.id] === me) appendLog(run, me.id, text)
 }
 
 /** La seconde vie du guérisseur : tombé en combat, il se relève sur place. Vrai si elle a joué. */
@@ -13587,6 +13843,7 @@ function wakeLulled(run, mapId, mapState, mapClock, now) {
     if (now < mapClock.lulled[enemy.id] || enemyInCombat(run, mapId, enemy.id)) continue
     delete mapClock.lulled[enemy.id]
     delete enemy.lulled
+    delete enemy.pinnedBy
     enemy.asleep = false
   }
 }
@@ -13726,10 +13983,13 @@ export function enterHub(run, pid, returnToMapId = null) {
   me.phase = 'hub'
   me.hubReturnMapId = returnToMapId ?? null
   delete me.hubReturnAt
+  // l'étage est fini (on n'y reviendra pas) : ses rations se gâtent
+  if (!returnToMapId) spoilRations(run, me, null)
   delete me.burning
   delete me.stealth
   leaveMapEffects(me)
-  // au campement, le sort de terrain se recharge — sauf le portail du mage, qui l'y a mené
+  // au campement, le sort de terrain se recharge (résurrection du guérisseur comprise) — sauf le portail
+  // d'un mage d'une ancienne partie, qui l'y a mené
   if (me.classId !== 'mage') delete me.fieldSpent
   const mapName = currentMap(run, pid)?.name ?? 'zone inconnue'
   if (returnToMapId) {
@@ -13759,6 +14019,7 @@ export function startNextLevel(run, pid) {
     const targetState = ensureMapState(run, targetMapId)
     leaveMapEffects(me)
     me.mapId = targetMapId
+    arriveOnFloor(run, me, targetMapId)
     const landing = magePortalLanding(run, pid, targetState) ?? targetState.start
     me.position = { x: landing.x, y: landing.y }
     noteArrival(run, targetMapId)
@@ -13782,6 +14043,7 @@ export function startNextLevel(run, pid) {
   const nextState = ensureMapState(run, nextMapId)
   leaveMapEffects(me)
   me.mapId = nextMapId
+  arriveOnFloor(run, me, nextMapId)
   const mapOrderIndex = MAP_ORDER.indexOf(nextMapId)
   if (mapOrderIndex >= 0) {
     me.mapIndex = mapOrderIndex
@@ -14054,7 +14316,8 @@ function rollSpiritStoneBonuses(run, pid, rarity) {
   const scale = 1 + rarityIndex * 0.15 + (me.level ?? 1) * 0.01
   const bonusStats = {}
   const affixes = []
-  const pool = EQUIPMENT_BONUS_POOL.map((entry) => ({ ...entry }))
+  // (le +1 PA ne vient que des pièces d'équipement, jamais d'une pierre)
+  const pool = EQUIPMENT_BONUS_POOL.filter((entry) => !entry.gearOnly).map((entry) => ({ ...entry }))
   for (let i = 0; i < count; i += 1) {
     if (!pool.length) break
     const pickedId = weightedChoice(pool.map((entry) => ({ value: entry.id, weight: entry.weight ?? 1 })))
@@ -14094,7 +14357,9 @@ export function identifyXpCostForStone(stone) {
 // Révèle les bonus réels d'une pierre non identifiée contre de l'XP. Garde-fou :
 // ne fait jamais redescendre le joueur de niveau (on ne ponctionne que l'XP
 // courante du palier, jamais en dessous de 0), et refuse si l'XP est insuffisante.
-export function identifySpiritStone(run, pid, stoneItemId) {
+// `how` : 'loupe' — avec une Loupe de sertisseur (fabriquée à la forge du campement), n'importe où et sans
+// dépenser d'expérience ; une loupe par pierre. Sinon, chez l'esprit identificateur, contre de l'XP.
+export function identifySpiritStone(run, pid, stoneItemId, how = 'xp') {
   const me = playerOf(run, pid)
   const stone = me.inventory.find((i) => i.id === stoneItemId && i.kind === 'spirit_stone')
   if (!stone) {
@@ -14102,6 +14367,18 @@ export function identifySpiritStone(run, pid, stoneItemId) {
   }
   if (stone.identified) {
     return { ok: false, reason: 'Cette pierre est déjà identifiée.' }
+  }
+  if (how === 'loupe') {
+    if (combatOf(run, pid)) {
+      return { ok: false, reason: 'Pas en plein combat.' }
+    }
+    if ((me.materials.jeweler_loupe ?? 0) < 1) {
+      return { ok: false, reason: 'Il te faut une Loupe de sertisseur.' }
+    }
+    me.materials.jeweler_loupe -= 1
+    stone.identified = true
+    appendLog(run, pid, `${stone.name} identifiée à la loupe.`)
+    return { ok: true, stone, cost: 0, loupe: true }
   }
   const cost = identifyXpCostForStone(stone)
   if (me.xp < cost) {

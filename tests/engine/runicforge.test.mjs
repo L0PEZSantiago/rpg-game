@@ -5,6 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { campaignProblems, saved, seeded, useGame, walkSteps } from './lib/harness.mjs'
 
 const game = useGame()
@@ -233,6 +234,44 @@ test('à la forge runique on fabrique un éclat de boss ; ailleurs, non', () => 
   run.world.camp.buildings.forge.level = 3
   assert.equal(engine.craftItem(run, 'p1', stability.id).ok, true)
   assert.deepEqual([me.materials.boss_shard, me.materials.stability_shard], [0, 1])
+  assert.deepEqual(campaignProblems(engine, run), [])
+})
+
+test('à la forge runique, dix minerais fondent en un fragment d’obsidienne ; ailleurs, non', () => {
+  const { engine, data } = game
+  // (l'utilisateur, le 2026-12-16 : « ajouter dans la forge runique une conversion, convertir du minerai de fer en
+  // fragment d'obsidienne, 10 minerais pour 1 fragment » ; le minerai de fer est le Minerai brut)
+  const recipe = data.RECIPES.find((entry) => entry.id === 'recipe_ore_to_obsidian')
+  assert.deepEqual([recipe.category, recipe.materials, recipe.result.kind, recipe.result.material, recipe.result.quantity], ['runic', { ore: 10 }, 'material', 'obsidian_fragment', 1])
+  assert.equal(recipe.camp, undefined, 'aucun bâtiment du campement ne la fait')
+  assert.deepEqual(engine.recipeMaterialRequirements(recipe.id), { ore: 10 }, 'à son coût de base')
+  assert.ok(existsSync(new URL(`../..${recipe.result.icon}`, import.meta.url)), 'son image existe')
+  const { run, forge } = atAForge()
+  const me = run.players.p1
+  // loin de la forge : refusé, rien n'est dépensé
+  Object.assign(me.materials, { ore: 25, obsidian_fragment: 0 })
+  standAway(run, 'p1', forge)
+  const refused = engine.craftItem(run, 'p1', recipe.id)
+  assert.equal(refused.ok, false)
+  assert.match(refused.reason, /forge runique/)
+  assert.deepEqual([me.materials.ore, me.materials.obsidian_fragment], [25, 0])
+  // à la forge : dix minerais, un fragment — deux fois, puis il n'en reste que cinq
+  standBeside(run, 'p1', forge)
+  assert.equal(engine.craftItem(run, 'p1', recipe.id).ok, true)
+  assert.deepEqual([me.materials.ore, me.materials.obsidian_fragment], [15, 1])
+  assert.equal(engine.craftItem(run, 'p1', recipe.id).ok, true)
+  assert.deepEqual([me.materials.ore, me.materials.obsidian_fragment], [5, 2])
+  const poor = engine.craftItem(run, 'p1', recipe.id)
+  assert.equal(poor.ok, false)
+  assert.deepEqual([me.materials.ore, me.materials.obsidian_fragment], [5, 2], 'neuf minerais ou moins : rien')
+  // la forge runique propose maintenant ses deux recettes propres
+  assert.deepEqual(data.RECIPES.filter((entry) => entry.category === 'runic').map((entry) => entry.id), ['recipe_boss_shard', 'recipe_ore_to_obsidian'])
+  // au campement, même la forge au plus haut ne fait pas la conversion
+  engine.enterHub(run, 'p1', null)
+  run.world.camp.buildings.forge.level = 3
+  me.materials.ore = 30
+  assert.equal(engine.craftItem(run, 'p1', recipe.id).ok, false)
+  assert.deepEqual([me.materials.ore, me.materials.obsidian_fragment], [30, 2])
   assert.deepEqual(campaignProblems(engine, run), [])
 })
 

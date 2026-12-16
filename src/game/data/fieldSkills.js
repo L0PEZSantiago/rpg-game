@@ -1,15 +1,16 @@
 /*
  * Les sorts de terrain : un par classe, qui se lance hors combat, sur la carte (voir useFieldSkill
  * dans le moteur). Une fois lancé, il se recharge après un combat, à l'arrivée au campement ou en
- * gagnant un niveau — sauf la furtivité de l'assassin, qu'une fuite ne recharge pas.
+ * gagnant un niveau — sauf la furtivité de l'assassin, qu'une fuite ne recharge pas, et la résurrection
+ * du guérisseur : une par étage (voir REVIVE_RECHARGE_TEXT).
  *
  *   kind : ce que fait le sort —
  *     'telekinesis' (mage)      saisit à distance un objet léger et le déplace (levier, coffre, tonneau, monstre…)
  *     'summon'   (nécromancien, druide) appelle un compagnon qui se bat à ses côtés (un seul à la fois)
  *     'revive'   (guérisseur)   relève un allié tombé ; personne à relever : une seconde vie pour le prochain combat
  *     'stealth'  (assassin)     furtif pendant quelques pas ; attaquer ainsi donne l'initiative et un coup critique
- *     'sleep'    (archer)       endort un ennemi à distance : il ne remarque plus personne, un temps
- *     'shield'   (guerrier)     un bouclier en plus de la vie pour le prochain combat, lui et ses alliés proches
+ *     'sleep'    (archer)       blesse et cloue au sol un ennemi à distance : il ne remarque plus personne, un temps
+ *     'shield'   (guerrier)     un bouclier en plus de la vie à chaque combat tant qu'on reste sur la carte, lui et ses alliés proches
  *     'anthem'   (barde)        rapidité et mana à chaque combat tant qu'on reste sur la carte, lui et ses alliés proches
  *
  *   summary : le sort en une phrase, pour choisir sa classe (écran-titre)
@@ -22,7 +23,11 @@ const pct = (ratio) => `${Math.round(ratio * 100)} %`
 export const FIELD_RULES = Object.freeze({
   /** « Alliés proches » (guerrier, barde) : à tant de cases au plus. */
   allyRange: 3,
-  /** Rempart : le bouclier vaut cette part de la vie du guerrier — pour lui, pour un allié. */
+  /**
+   * Rempart : le bouclier vaut cette part de la vie du guerrier — pour lui, pour un allié. Il revient à
+   * chaque combat tant qu'on reste sur la carte où il a été levé (l'utilisateur, le 2026-12-16 : « trouver un
+   * moyen pour ne pas avoir à réactiver le bouclier après chaque combat » ; avant, le prochain combat seulement).
+   */
   shieldSelf: 0.35,
   shieldAlly: 0.2,
   /**
@@ -34,9 +39,15 @@ export const FIELD_RULES = Object.freeze({
   anthemMana: 6,
   /** Furtivité : le nombre de pas (12 jusqu'au 2026-12-10 ; l'utilisateur : « le réduire à 6 pas »). */
   stealthSteps: 6,
-  /** Flèche soporifique : la portée (en cases) et la durée du sommeil (ms). */
-  sleepRange: 4,
+  /**
+   * Tir d'embuscade (archer) : la portée (en cases), la durée où le monstre reste cloué au sol (ms) et la
+   * part de sa vie que la flèche lui enlève — sans jamais l'achever. (Jusqu'au 2026-12-16, la Flèche
+   * soporifique : 4 cases, sommeil seulement ; l'utilisateur : « trouver une autre compétence de terrain qui
+   * serait plus forte ». Portée et blessure proposées par Claude.)
+   */
+  sleepRange: 5,
   sleepMs: 15000,
+  ambushWound: 0.3,
   /** Seconde vie du guérisseur : la part de vie avec laquelle il se relève. */
   wardHp: 0.5,
   /**
@@ -69,6 +80,12 @@ export const SUMMONS = Object.freeze({
 /** Quand un sort de terrain lancé redevient prêt : la même règle pour tous. */
 export const FIELD_RECHARGE_TEXT = 'Il se recharge après un combat, en arrivant au campement ou en gagnant un niveau.'
 
+/**
+ * La résurrection du guérisseur, une par étage (l'utilisateur, le 2026-12-16 : « uniquement une résurrection
+ * par étage, ou bien cela reset après être un tour au camp, ou après avoir tué un boss »).
+ */
+export const REVIVE_RECHARGE_TEXT = 'Une par étage : elle revient sur une nouvelle carte, au campement ou à la mort d’un boss.'
+
 /** L'explication d'un compagnon : ce qu'il vaut par rapport à son maître. */
 const summonText = (kind, lead) =>
   `${lead} Il a ${pct(kind.hp)} de ta vie, frappe à ${pct(kind.attack)} de ton attaque juste après ton tour, et a ${pct(kind.guard)} de chances de prendre à ta place le coup qui te vise. Il te suit de combat en combat tant qu’il tient debout. Un seul compagnon à la fois : relancé, le sort le remet à neuf.`
@@ -100,8 +117,8 @@ export const FIELD_SKILLS = Object.freeze({
     kind: 'revive',
     name: 'Résurrection',
     icon: icon('healer'),
-    summary: 'Relève un allié tombé. Seul, te donne une seconde vie.',
-    text: `Relève un allié tombé sur ta carte, avec toute sa vie et son mana. S’il n’y a personne à relever, tu reçois une seconde vie : si tu tombes au prochain combat, tu te relèves avec ${pct(FIELD_RULES.wardHp)} de ta vie.`,
+    summary: 'Relève un allié tombé. Seul, te donne une seconde vie. Une par étage.',
+    text: `Relève un allié tombé sur ta carte, avec toute sa vie et son mana. S’il n’y a personne à relever, tu reçois une seconde vie : si tu tombes au prochain combat, tu te relèves avec ${pct(FIELD_RULES.wardHp)} de ta vie. ${REVIVE_RECHARGE_TEXT}`,
   }),
   assassin: Object.freeze({
     id: 'field_stealth',
@@ -116,10 +133,10 @@ export const FIELD_SKILLS = Object.freeze({
     id: 'field_sleep',
     classId: 'archer',
     kind: 'sleep',
-    name: 'Flèche soporifique',
+    name: 'Tir d’embuscade',
     icon: icon('archer'),
-    summary: `Endort un monstre à distance pendant ${FIELD_RULES.sleepMs / 1000} secondes.`,
-    text: `Endort le monstre le plus proche, jusqu’à ${FIELD_RULES.sleepRange} cases, pendant ${FIELD_RULES.sleepMs / 1000} secondes : il ne bouge plus et ne remarque personne. L’attaquer dans son sommeil le prend par surprise. Sans effet sur un boss.`,
+    summary: `Blesse un monstre à distance et le cloue au sol ${FIELD_RULES.sleepMs / 1000} secondes.`,
+    text: `Tire sur le monstre le plus proche, jusqu’à ${FIELD_RULES.sleepRange} cases : il perd ${pct(FIELD_RULES.ambushWound)} de sa vie (sans en mourir) et reste cloué au sol ${FIELD_RULES.sleepMs / 1000} secondes — il ne bouge plus et ne remarque personne. L’attaquer pendant ce temps le prend par surprise : tu joues le premier et ton premier coup est critique. Sans effet sur un boss.`,
   }),
   warrior: Object.freeze({
     id: 'field_shield',
@@ -127,8 +144,8 @@ export const FIELD_SKILLS = Object.freeze({
     kind: 'shield',
     name: 'Rempart',
     icon: icon('warrior'),
-    summary: 'Un bouclier pour le prochain combat, alliés proches compris.',
-    text: `Un bouclier en plus de ta vie pour le prochain combat : ${pct(FIELD_RULES.shieldSelf)} de ta vie pour toi, ${pct(FIELD_RULES.shieldAlly)} pour chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Il tient jusqu’à ce qu’il soit brisé, et ne se cumule pas.`,
+    summary: 'Un bouclier à chaque combat de la carte, alliés proches compris.',
+    text: `Un bouclier en plus de ta vie à chaque combat, tant que tu restes sur cette carte : ${pct(FIELD_RULES.shieldSelf)} de ta vie pour toi, ${pct(FIELD_RULES.shieldAlly)} pour chaque allié à ${FIELD_RULES.allyRange} cases ou moins. Dans un combat, il tient jusqu’à ce qu’il soit brisé, et ne se cumule pas. Il tombe quand tu quittes la carte.`,
   }),
   druid: Object.freeze({
     id: 'field_treant',

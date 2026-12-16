@@ -13,7 +13,10 @@ import { trimmedIcon } from '../icons/trimIcon'
  *
  *   groups   : [{ id, label, icon, hasNew, items: [Case] }]
  *   equipped : [{ id, label, icon, item: Case | null }]   (arme, armure, anneau)
- *   detail   : fiche de l'objet sélectionné (voir ItemSheet) ou null
+ *   detail   : fiche de l'objet sélectionné (voir ItemSheet) ou null ; pour une pierre d'esprit non
+ *              identifiée, `loupe` : { count, ok, reason } — la lire avec une Loupe de sertisseur
+ *   ration   : sur un étage, la ration de route qu'on peut y préparer —
+ *              { ok, made, max, reason, icon, costs: [{ key, label, need, have, style }] } ; null ailleurs
  */
 const props = defineProps({
   groups: { type: Array, required: true },
@@ -24,9 +27,10 @@ const props = defineProps({
   total: { type: Number, default: 0 },
   /** Sans bandeau (titre, fermeture) : pour l'afficher dans une page. */
   embedded: { type: Boolean, default: false },
+  ration: { type: Object, default: null },
 })
 
-const emit = defineEmits(['tab', 'select', 'seen', 'equip', 'unequip', 'use', 'recycle', 'sell', 'sell-all', 'close'])
+const emit = defineEmits(['tab', 'select', 'seen', 'equip', 'unequip', 'use', 'recycle', 'sell', 'sell-all', 'close', 'cook', 'identify'])
 
 /** Les noms en infobulle ne servent qu'à la souris : au toucher, la fiche suffit. */
 const canHover = typeof matchMedia === 'function' && matchMedia('(hover: hover)').matches
@@ -199,6 +203,18 @@ function primaryAction(item) {
                 Utiliser
               </RpgButton>
             </span>
+            <!-- une pierre d'esprit non identifiée : la lire avec une Loupe de sertisseur -->
+            <span v-if="detail.loupe" class="inv__action-wrap" v-tip="detail.loupe.reason">
+              <RpgButton
+                variant="gold"
+                size="sm"
+                icon="/assets/Icons/materials/jeweler_loupe.svg"
+                :disabled="!detail.loupe.ok"
+                @click="emit('identify', detail.id)"
+              >
+                Identifier <span class="inv__own">×{{ detail.loupe.count }}</span>
+              </RpgButton>
+            </span>
             <RpgButton
               v-if="detail.kind === 'equipment' && !detail.equipped"
               variant="slate"
@@ -221,6 +237,24 @@ function primaryAction(item) {
     </div>
 
     <footer class="inv__foot">
+      <!-- sur un étage : préparer une ration de route (quatre par étage), avec ce qu'elle coûte -->
+      <span v-if="ration" class="inv__ration" v-tip="ration.reason">
+        <RpgButton variant="green" size="sm" :icon="ration.icon" :disabled="!ration.ok" @click="emit('cook')">
+          Ration {{ ration.made }}/{{ ration.max }}
+        </RpgButton>
+        <span class="inv__ration-costs" aria-label="Coût d’une ration">
+          <span
+            v-for="cost in ration.costs"
+            :key="cost.key"
+            class="rpg-cost"
+            :class="{ 'is-short': cost.have < cost.need }"
+            v-tip="`${cost.label} : ${cost.have} / ${cost.need}`"
+          >
+            <i class="rpg-mat" :style="cost.style"></i>
+            <b>{{ cost.have }}</b>/{{ cost.need }}
+          </span>
+        </span>
+      </span>
       <RpgButton
         v-if="activeGroup"
         variant="red"
@@ -417,7 +451,31 @@ function primaryAction(item) {
 .inv__foot {
   grid-area: foot;
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 8px;
+}
+
+/* la ration de route : son bouton à gauche du pied, ce qu'elle coûte juste à côté */
+.inv__ration {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.inv__ration-costs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* (combien de loupes il reste, à côté du mot : même encre que le bouton, pour rester lisible sur l'or) */
+.inv__own {
+  color: inherit;
+  opacity: 0.8;
 }
 
 /* Écran peu haut : une rangée de moins */

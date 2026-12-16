@@ -101,6 +101,8 @@ export const GUEST_ACTIONS = new Set([
   'markNpcHintGiven',
   'getWanderingMerchantStock',
   'selectCombatTarget',
+  'selectHealTarget',
+  'cookRation',
   'resurrectAlly',
   'giveUpAfterDeath',
   'takeFromLootBag',
@@ -133,6 +135,18 @@ function resolveArgs(engine, run, pid, name, args) {
   }
   if (name === 'appendLog') {
     args[0] = String(args[0] ?? '').slice(0, 300)
+  }
+  if (name === 'selectHealTarget') {
+    // l'identifiant d'un allié, rien d'autre
+    args[0] = String(args[0] ?? '').slice(0, 80)
+    args.length = 1
+  }
+  if (name === 'cookRation') args.length = 0
+  if (name === 'identifySpiritStone') {
+    // la pierre, et la façon de la lire : contre de l'expérience (chez le PNJ) ou avec une loupe
+    args[0] = String(args[0] ?? '').slice(0, 80)
+    args[1] = args[1] === 'loupe' ? 'loupe' : 'xp'
+    args.length = 2
   }
   if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'storeItem' || name === 'takeStoredItem') {
     // un identifiant, rien d'autre

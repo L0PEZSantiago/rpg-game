@@ -2,7 +2,8 @@
  * Les images de l'exploration, dessinées case par case puis écrites en SVG pixel-art :
  * les outils de la ceinture (un par rang), la bombe, le salpêtre, et ce qu'on pose sur la carte
  * (paroi de salpêtre, tonneau de poudre, bombe dont la mèche crépite), puis les ressources de
- * région : champignons, gemmes, cristal de brume, os anciens, soie royale ; enfin les obstacles
+ * région : champignons, gemmes, cristal de brume, os anciens, soie royale ; la ration de route et la
+ * loupe de sertisseur ; enfin les obstacles
  * (éboulis, ronces, toile, grille, gué, tertre, ponts, galerie obscure, brasero, porte runique,
  * herse de pierre, dalle, rocher lourd) et la bourse.
  *
@@ -357,6 +358,71 @@ writeSheet(
   ])],
   SHROOM,
 )
+/* ───────── La ration de route et la loupe de sertisseur ───────── */
+
+// Ration de route : une miche entamée et un morceau de fromage, sur un linge noué
+const RATION = { b: '#e8b96a', c: '#c98f3f', d: '#8f5a22', m: '#f6e3b0', y: '#f7d44c', o: '#d9a520', l: '#e9e4d4', s: '#b9b19c', r: '#b8463a' }
+writeSheet(
+  'assets/Icons/materials/ration.svg',
+  [sized('ration', [
+    '................',
+    '....bbbbbb......',
+    '...bbcbbcbb.....',
+    '..bbcbbcbbcb....',
+    '..bccccccccd.yy.',
+    '..cmmmmmmccdyyyo',
+    '..cmmmmmmcdyyoyo',
+    '..dccccccddyyyoo',
+    '.lldddddddooooo.',
+    '.lsllllrllllsll.',
+    '..sslllrrlllss..',
+    '................',
+  ])],
+  RATION,
+)
+
+// Loupe de sertisseur : un cercle de fer, un verre bleuté, un manche de fer forgé
+const LOUPE = { i: '#aab4c8', j: '#6f7a92', k: '#454d61', g: '#bfe6f5', h: '#ffffff', e: '#8fc7e0', w: '#8a5a2c', x: '#5e3a18' }
+writeSheet(
+  'assets/Icons/materials/jeweler_loupe.svg',
+  [sized('jeweler_loupe', [
+    '....iiiii.......',
+    '..iijjjjjii.....',
+    '.ijjgggggjji....',
+    '.ijghhgggejj....',
+    '.ijghgggeejj....',
+    '.ijgggggeejj....',
+    '.ijggggeeejk....',
+    '.ijjgeeeejjk....',
+    '..kjjjjjjjkk....',
+    '....kkkkkkjjw...',
+    '..........kwwx..',
+    '...........wwxx.',
+  ])],
+  LOUPE,
+)
+
+// Fragment d'obsidienne (l'image de la recette qui en fond dans les runes) : un éclat violet et ses débris
+const OBSIDIAN = { a: '#e2c4ff', b: '#b06cf0', c: '#7a3fc4', d: '#4b2486', w: '#ffffff' }
+writeSheet(
+  'assets/Icons/materials/obsidian_fragment.svg',
+  [sized('obsidian_fragment', [
+    '..........aa....',
+    '.........abbc...',
+    '........awbbc...',
+    '.......abwbcc...',
+    '......abbbbcd...',
+    '.....abbbbccd...',
+    '....abbbbbccd...',
+    '.a..abbbbccdd.b.',
+    'abc.bbbbcccd.bcd',
+    'bcd.bbccccdd.ccd',
+    '.cddbcccdddddcd.',
+    '..dddddddddddd..',
+  ])],
+  OBSIDIAN,
+)
+
 const SHROOM_PATCH = sized('mushroom (carte)', [
   '................',
   '................',

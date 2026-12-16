@@ -1,5 +1,6 @@
 export { default as CampaignCard } from './CampaignCard.vue'
 export { default as GameHud } from './GameHud.vue'
+export { default as QuantityStepper } from './QuantityStepper.vue'
 export { default as RpgBar } from './RpgBar.vue'
 export { default as RpgButton } from './RpgButton.vue'
 export { default as RpgCheckbox } from './RpgCheckbox.vue'

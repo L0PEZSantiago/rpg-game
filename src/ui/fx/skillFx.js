@@ -102,6 +102,7 @@ const FLAME = ['..o..', '.oO..', '.oOo.', 'oOYOo', 'oOYOo', '.oOo.']
 const DROP = ['.r.', 'rRr', 'rRr', '.r.']
 const SHIELD = ['sssssss', 'sSSgSSs', 'sSSgSSs', 'sgggggs', 'sSSgSSs', '.sSgSs.', '..sgs..', '...s...']
 const CHEVRON = ['..c..', '.ccc.', 'cc.cc', 'c...c']
+const EXCLAIM = ['wrrw', 'wrrw', 'wrrw', '.rr.', '....', '.rr.', '.rr.']
 
 /* ───────── briques d'animation ───────── */
 /** Un projectile de `from` à `to` entre `a` et `b` ; `draw(x, y, t)` dessine sa tête, `trail` sa traîne. */
@@ -679,17 +680,26 @@ const FX = {
       }
     },
   },
-  /** Cri de ralliement : des ondes rouges partent de la bouche, des chevrons montent. */
-  rally: {
-    ms: 950,
-    draw(ctx, k, g, s) {
+  /** Provocation : deux coups sur le bouclier, le cri part vers les ennemis, un cercle rouge au sol et un « ! » sur la tête. */
+  taunt: {
+    ms: 900,
+    draw(ctx, k, g) {
       for (const box of g.to) {
         const mouth = head(box)
-        for (const side of [-1, 1]) {
-          waves(ctx, g, k, 0, 0.8, mouth, { x: mouth.x + side * box.w * 0.7, y: mouth.y - box.h * 0.05 }, { n: 3, color: side === g.dir ? '#ff8a4a' : '#d9482a', size: 1, tall: 0.16 })
-        }
-        rise(ctx, g, s, k, 0.15, 1, box, { n: 7, height: 0.8, draw: (i, x, y, alpha) => sprite(ctx, g, CHEVRON, { c: i % 2 ? '#ff8a4a' : '#ffd75a' }, x, y, { alpha }) })
-        glow(ctx, mouth.x, chest(box).y, g.L * 0.6, [255, 110, 60], 0.35 * bell(k))
+        const feet = at(box, 0.5, 0.96)
+        // les deux coups sur le bouclier
+        flash(ctx, g, k, 0.02, 0.2, chest(box), [255, 240, 200], 0.3)
+        flash(ctx, g, k, 0.2, 0.38, chest(box), [255, 240, 200], 0.3)
+        // le cri, tourné vers les ennemis
+        waves(ctx, g, k, 0.22, 1, mouth, { x: mouth.x + g.dir * box.w * 1.1, y: mouth.y }, { n: 4, color: '#d9482a', size: 1, tall: 0.2, jag: 0.5 })
+        waves(ctx, g, k, 0.3, 1, mouth, { x: mouth.x + g.dir * box.w * 0.9, y: mouth.y + box.h * 0.12 }, { n: 3, color: '#ff8a4a', size: 1, tall: 0.12 })
+        // le cercle au sol : c'est lui qu'on vise
+        ring(ctx, g, k, 0.15, 0.95, feet, { rx: box.w * 0.75, ry: box.h * 0.13, color: '#d9482a', size: 1, n: 26 })
+        ring(ctx, g, k, 0.3, 1, feet, { rx: box.w * 0.55, ry: box.h * 0.09, color: '#ff8a4a', size: 1, n: 20 })
+        // le « ! » qui jaillit au-dessus de sa tête
+        const pop = span(k, 0.25, 0.95)
+        if (pop > 0 && pop < 1) sprite(ctx, g, EXCLAIM, { r: '#ff5a3c', w: '#fff0e0' }, mouth.x, mouth.y - box.h * (0.22 + 0.1 * easeOut(pop)), { alpha: pop < 0.75 ? 1 : (1 - pop) * 4, scale: 1 })
+        glow(ctx, mouth.x, chest(box).y, g.L * 0.55, [255, 90, 50], 0.3 * bell(k))
       }
     },
   },
@@ -1284,7 +1294,8 @@ export const SKILL_FX = Object.freeze({
   mage_entropy_mark: spec('sleepSpell', 'fx-sleep'),
 
   druid_thorn: spec('thornShot', 'fx-thorn'),
-  druid_regrowth: spec('regrowth', 'fx-grow', 'self'),
+  // (à plusieurs, le soin va à l'allié choisi : l'animation se joue sur celui qui est soigné)
+  druid_regrowth: spec('regrowth', 'fx-grow', 'ally'),
   druid_barkskin: spec('barkskin', 'fx-bark', 'self'),
   druid_rot: spec('rot', 'fx-rot'),
 
@@ -1296,7 +1307,7 @@ export const SKILL_FX = Object.freeze({
   warrior_slash: spec('heavySlash', 'fx-slash', 'foe', 'attack'),
   warrior_bulwark: spec('bulwark', 'fx-clang', 'self'),
   warrior_charge: spec('charge', 'fx-charge', 'foe', 'attack'),
-  warrior_rally: spec('rally', 'fx-shout', 'self'),
+  warrior_taunt: spec('taunt', 'fx-taunt', 'self'),
 
   archer_precise_shot: spec('piercingShot', 'fx-arrow'),
   archer_venom_arrow: spec('venomArrow', 'fx-venom'),

@@ -67,6 +67,9 @@ const props = defineProps({
    *   banner    : { id, tone: 'self' | 'ally' | 'enemy' | 'tick', actor, label, hitsMe,
    *                 targets: [{ name, amount, kind, note, mine }] } | null   l'action en cours
    *   canRevive : le héros peut relever un allié à terre
+   *   healPick  : le héros choisit l'allié que ses soins visent (druide, barde) en le touchant ;
+   *               fighters[].healTarget : celui qu'il a choisi (lui-même par défaut)
+   *               fighters[].taunting   : il provoque les ennemis (guerrier) — tous le visent
    * Rien n'y dit à l'avance qui les ennemis viseront.
    */
   group: { type: Object, default: null },
@@ -83,7 +86,12 @@ const props = defineProps({
   spriteFit: { type: Function, default: () => ({}) },
 })
 
-const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive'])
+const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive', 'heal-target'])
+
+/** Druide, barde : on touche un allié debout pour que les soins aillent à lui (voir group.healPick). */
+function pickHeal(fighter) {
+  if (props.group?.healPick && fighter.state !== 'down') emit('heal-target', fighter.pid)
+}
 
 /*
  * À plusieurs, chaque changement de main s'annonce en grand au milieu de la scène, un instant :
@@ -320,7 +328,13 @@ watch(itemCount, (count) => {
           <RpgBar kind="mana" :value="player.mana" :max="player.maxMana" show-value label="Mana" />
         </div>
         <div class="cb__status">
-          <div class="cb__aps" data-tuto="player-ap" :class="{ 'is-tuto': highlight === 'player-ap' }" v-tip="`Points d’action : ${player.ap} / ${player.maxAp}`">
+          <div
+            class="cb__aps"
+            data-tuto="player-ap"
+            :class="{ 'is-tuto': highlight === 'player-ap', 'is-many': player.maxAp > 7 }"
+            :style="{ '--ap-cols': Math.ceil(player.maxAp / 2) }"
+            v-tip="`Points d’action : ${player.ap} / ${player.maxAp}`"
+          >
             <i v-for="n in player.maxAp" :key="n" class="cb__ap" :class="{ 'is-on': n <= player.ap }"></i>
           </div>
           <div v-if="player.effects.length" class="cb__effects">
@@ -398,9 +412,18 @@ watch(itemCount, (count) => {
             class="ps__actor"
             :class="[
               `is-${fighter.state}`,
-              { 'is-me': fighter.me, 'is-turn': fighter.turn, 'is-acting': fighter.acting, 'is-hit': fighter.flash === 'hit', 'is-healed': fighter.flash === 'heal' },
+              { 'is-me': fighter.me, 'is-turn': fighter.turn, 'is-acting': fighter.acting, 'is-hit': fighter.flash === 'hit', 'is-healed': fighter.flash === 'heal', 'is-heal-target': fighter.healTarget, 'is-taunting': fighter.taunting, 'is-pickable': group.healPick && fighter.state !== 'down' },
             ]"
+            :role="group.healPick && fighter.state !== 'down' ? 'button' : undefined"
+            :tabindex="group.healPick && fighter.state !== 'down' ? 0 : undefined"
+            :aria-pressed="group.healPick && fighter.state !== 'down' ? Boolean(fighter.healTarget) : undefined"
+            :aria-label="group.healPick && fighter.state !== 'down' ? (fighter.healTarget ? `${fighter.name} : tes soins vont à ${fighter.me ? 'toi' : 'lui'}` : `Soigner ${fighter.me ? 'toi-même' : fighter.name}`) : undefined"
+            v-tip="group.healPick && fighter.state !== 'down' ? (fighter.healTarget ? 'Tes soins vont ici' : 'Soigner cet allié') : ''"
+            @click="pickHeal(fighter)"
+            @keydown.enter.self.prevent="pickHeal(fighter)"
+            @keydown.space.self.prevent="pickHeal(fighter)"
           >
+            <img v-if="fighter.healTarget" class="ps__heal-mark" :src="GLYPHS.plus" alt="" />
             <span v-if="fighter.turn" class="ps__mark" aria-hidden="true"></span>
             <em v-if="fighter.me" class="ps__you">toi</em>
             <span class="ps__pops" aria-hidden="true">
@@ -414,7 +437,7 @@ watch(itemCount, (count) => {
               <SummonBadge v-if="fighter.summon && fighter.state !== 'down'" class="ps__pet" :summon="fighter.summon" />
             </span>
             <span class="ps__plate">
-              <span class="ps__name"><b>{{ fighter.name }}</b></span>
+              <span class="ps__name"><img v-if="fighter.taunting" class="ps__taunt" :src="GLYPHS.taunt" alt="Provoque les ennemis" v-tip="'Provocation : les ennemis ne visent que lui'" /><b>{{ fighter.name }}</b></span>
               <span class="ps__hp" :aria-label="`${fighter.hp} points de vie sur ${fighter.maxHp}`">
                 <i :style="{ width: `${Math.max(0, Math.min(100, (fighter.hp / Math.max(1, fighter.maxHp)) * 100))}%` }"></i>
                 <b>{{ fighter.hp }}<span class="ps__hp-max"> / {{ fighter.maxHp }}</span></b>
@@ -427,7 +450,7 @@ watch(itemCount, (count) => {
               class="ps__revive"
               :disabled="!canAct"
               v-tip="'Utiliser une pierre de résurrection (3 PA)'"
-              @click="emit('revive', fighter.pid)"
+              @click.stop="emit('revive', fighter.pid)"
             >
               Relever
             </button>
@@ -1277,6 +1300,42 @@ watch(itemCount, (count) => {
 
 .ps__actor--foe.is-selected .ps__sprite-box::before {
   background: radial-gradient(ellipse at center, rgba(255, 205, 90, 0.5), transparent 70%);
+}
+
+/* druide, barde : l'allié que leurs soins visent — une croix verte, un liseré fin autour de sa plaque */
+.ps__actor.is-pickable {
+  cursor: pointer;
+}
+
+.ps__heal-mark {
+  position: absolute;
+  top: 2%;
+  right: 4%;
+  z-index: 2;
+  width: 22%;
+  max-width: 28px;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  filter: drop-shadow(0 0 3px #000);
+  animation: ps-mark 1s steps(4) infinite;
+}
+
+.ps__actor.is-heal-target .ps__plate {
+  box-shadow: inset 0 0 0 2px var(--turn-green);
+}
+
+/* le guerrier qui provoque : un bouclier rouge devant son nom, un liseré rouge autour de sa plaque */
+.ps__taunt {
+  width: 16px;
+  height: 16px;
+  margin-right: 3px;
+  vertical-align: -3px;
+  image-rendering: pixelated;
+}
+
+.ps__actor.is-taunting .ps__plate {
+  outline: 2px solid #e0492f;
+  outline-offset: -2px;
 }
 
 .ps__reticle {
@@ -2986,6 +3045,24 @@ watch(itemCount, (count) => {
   .cb__ap {
     width: clamp(9px, 2.9vw, 12px);
     height: clamp(9px, 2.9vw, 12px);
+  }
+
+  /*
+   * Plus de sept points d'action (des pièces « +1 PA ») : sur une seule rangée, ils ne laisseraient à mon nom
+   * que la place d'une lettre. Ils se rangent sur deux, dans la hauteur de la ligne du nom : la plaque ne
+   * grandit pas.
+   */
+  .cb__plate--player .cb__aps.is-many {
+    display: grid;
+    grid-template-columns: repeat(var(--ap-cols, 5), auto);
+    justify-content: end;
+    gap: 2px;
+  }
+
+  /* (deux rangées de 8 px et 2 px entre elles : 18 px, la hauteur de la ligne du nom dans sa plus petite taille) */
+  .cb__plate--player .cb__aps.is-many .cb__ap {
+    width: 8px;
+    height: 8px;
   }
 
   /* mon nom tient sur une ligne ; trop long, il est coupé plutôt que cassé au milieu d'un mot */

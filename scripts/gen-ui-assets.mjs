@@ -888,6 +888,27 @@ glyph(
   ].map((row) => row.slice(0, 14)),
   { w: '#ffffff', h: '#9cc4f0', m: '#e2a93f', s: '#3b6fb8' },
 )
+// la Provocation du guerrier : un bouclier rouge frappé d'un « ! »
+glyph(
+  'taunt',
+  [
+    '.mmmmmmmmmmmm.',
+    '.mrrrrrrrrrrm.',
+    '.mrrrrwwrrrrm.',
+    '.mrrrrwwrrrrm.',
+    '.mrrrrwwrrrm..',
+    '.mrrrrwwrrrm..',
+    '.mrrrrwwrrrm..',
+    '.msssswwsssm..',
+    '..mssssssssm..',
+    '..mssswwssm...',
+    '...msswwssm...',
+    '....mssssm....',
+    '.....msmm.....',
+    '......mm......',
+  ],
+  { w: '#fff3dc', r: '#e0492f', m: '#e2a93f', s: '#a32a1c' },
+)
 glyph(
   'skull',
   [

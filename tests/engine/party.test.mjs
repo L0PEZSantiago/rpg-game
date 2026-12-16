@@ -1770,3 +1770,305 @@ test('salon : entouré de monstres, l’hôte reçoit son allié sur une case li
     assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
+
+/*
+ * ── Soins et provocation (2026-12-16) ────────────────────────────────────────────────────────────────
+ * Le soin du guérisseur se recharge un tour ; le guerrier provoque les ennemis ; le druide et le barde
+ * soignent l'allié de leur choix.
+ */
+
+/** `classes[0]` (Ana) et, s'il y en a un, `classes[1]` (Bo) face au même ennemi de la première carte ; Ana a la main. */
+function duoFight(classes, { level = 1 } = {}) {
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: classes[0], difficulty: 'normal' })
+  if (classes[1]) engine.addPlayer(run, { name: 'Bo', classId: classes[1] })
+  const mapId = data.MAP_ORDER[0]
+  const state = run.world.maps[mapId]
+  const map = engine.mapOf(run, mapId)
+  const free = (enemy) => [[1, 0], [-1, 0], [0, 1], [0, -1]]
+    .map(([dx, dy]) => ({ x: enemy.x + dx, y: enemy.y + dy }))
+    .filter((cell) => data.mapIsWalkable(map, cell.x, cell.y, state.tiles) && !engine.enemyAtPosition(run, cell.x, cell.y, mapId))
+  const target = state.enemies.find((enemy) => enemy.alive && !enemy.isBoss && free(enemy).length >= 2)
+  assert.ok(target, 'un ennemi avec de la place autour de lui')
+  const cells = free(target)
+  for (const other of state.enemies) if (other !== target) Object.assign(other, { x: -50, y: -50 })
+  run.playerOrder.forEach((pid, index) => {
+    run.players[pid].level = level
+    run.players[pid].position = cells[index]
+    engine.syncVitals(run, pid, true)
+  })
+  for (const pid of run.playerOrder) engine.startCombat(run, pid, target)
+  const combat = engine.combatOf(run, 'p1')
+  if (classes[1]) giveHand(combat, 'p1')
+  else Object.assign(combat, { actor: 'player', playerAp: 6 })
+  return { run, combat, target, ana: run.players.p1, bo: run.players.p2 }
+}
+
+/** Les coups portés par les ennemis depuis le rang `seq` du fil du combat. */
+const enemyLinesSince = (combat, seq) => (combat.feed ?? []).filter((entry) => entry.seq > seq && entry.side === 'enemy')
+
+test('guérisseur — Main secourable : un tour de recharge, qu’aucune réduction n’abrège', () => {
+  const { engine, data } = game
+  // (l'utilisateur, le 2026-12-16 : « pour le heal du guérisseur mettre un tour de recharge »)
+  const mend = data.CLASS_DEFINITIONS.find((entry) => entry.id === 'healer').skills.find((skill) => skill.id === 'healer_mend')
+  assert.deepEqual([mend.cooldown, mend.minCooldown], [2, 2])
+  assert.match(mend.description, /un tour sur deux/)
+  seeded(41, () => {
+    const { run, combat, ana } = duoFight(['healer'])
+    const stats = engine.derivedStats(run, 'p1')
+    // un adversaire qui ne fait rien, pour compter les tours
+    const calm = () => { combat.enemyStats = { ...combat.enemyStats, attack: 0 }; combat.enemyHp = combat.enemyStats.maxHp; combat.bonusTurnUsed = true }
+    const cast = () => {
+      Object.assign(ana, { hp: 1, mana: stats.maxMana })
+      combat.playerAp = 6
+      return engine.playerUseSkill(run, 'p1', 'healer_mend')
+    }
+    const nextTurn = () => {
+      calm()
+      // (il ne tombe pas entre deux tours : même inoffensif, un coup enlève au moins un point de vie)
+      ana.hp = stats.maxHp
+      engine.endPlayerTurn(run, 'p1')
+      for (let guard = 0; guard < 6 && engine.combatOf(run, 'p1')?.actor === 'enemy'; guard += 1) { calm(); engine.runEnemyTurn(run, 'p1') }
+      assert.equal(engine.combatOf(run, 'p1')?.actor, 'player')
+    }
+    calm()
+    assert.equal(cast().ok, true)
+    assert.ok(ana.hp > 1, 'le soin a porté')
+    assert.equal(combat.playerCooldowns.healer_mend, 2)
+    // le même tour : pas un second soin
+    const twice = cast()
+    assert.deepEqual([twice.ok, ana.hp], [false, 1])
+    // le tour suivant : il se recharge encore
+    nextTurn()
+    assert.equal(cast().ok, false, 'le tour d’après, il se recharge')
+    assert.equal(ana.hp, 1)
+    // le tour d'après : il est revenu
+    nextTurn()
+    assert.equal(cast().ok, true, 'un tour sur deux')
+    assert.ok(ana.hp > 1)
+
+    // la réduction de recharge la plus forte (45 %) ne le rend pas utilisable à chaque tour
+    ana.equipment.weapon.bonusStats = { ...(ana.equipment.weapon.bonusStats ?? {}), cooldownReductionPercent: 0.45 }
+    assert.equal(engine.derivedStats(run, 'p1').cooldownReductionPercent, 0.45)
+    nextTurn()
+    nextTurn()
+    assert.equal(cast().ok, true)
+    assert.equal(combat.playerCooldowns.healer_mend, 2, 'toujours un tour de recharge')
+    nextTurn()
+    assert.equal(cast().ok, false)
+    // (une autre compétence, elle, profite bien de la réduction : la règle ne vaut que pour ce soin)
+    const other = data.CLASS_DEFINITIONS.find((entry) => entry.id === 'healer').skills.find((skill) => skill.cooldown >= 2 && !skill.minCooldown)
+    if (other) assert.ok(Math.floor(other.cooldown * 0.55) < other.cooldown)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+  // à plusieurs, le soin sur l'allié le plus blessé suit la même règle
+  seeded(42, () => {
+    const { run, combat, ana, bo } = duoFight(['warrior', 'healer'])
+    giveHand(combat, 'p2')
+    ana.hp = 5
+    assert.equal(engine.playerUseSkill(run, 'p2', 'healer_mend').ok, true)
+    assert.ok(ana.hp > 5)
+    ana.hp = 5
+    bo.mana = engine.derivedStats(run, 'p2').maxMana
+    giveHand(combat, 'p2')
+    assert.equal(engine.playerUseSkill(run, 'p2', 'healer_mend').ok, false, 'pas deux fois dans le même tour')
+    assert.equal(ana.hp, 5)
+  })
+})
+
+test('guerrier — Provocation : pendant deux phases, tous les ennemis ne visent que lui ; elle remplace le Cri de ralliement', () => {
+  const { engine, data } = game
+  // (l'utilisateur, le 2026-12-16 : « remplacer sa compétence permettant d'augmenter son attaque par une qui
+  // permet de prendre l'agro sur les monstres »)
+  const skills = data.CLASS_DEFINITIONS.find((entry) => entry.id === 'warrior').skills
+  assert.deepEqual(skills.map((skill) => skill.id), ['warrior_slash', 'warrior_bulwark', 'warrior_charge', 'warrior_taunt'])
+  const taunt = skills.at(-1)
+  assert.deepEqual([taunt.name, taunt.effect, taunt.unlockLevel, taunt.tauntTurns, taunt.apCost, taunt.manaCost, taunt.cooldown], ['Provocation', 'taunt', 7, 2, 3, 14, 3])
+  assert.ok(!skills.some((skill) => skill.buffType === 'attackPercent'), 'plus de bonus d’attaque')
+
+  let hitsOnBoAfter = 0
+  let phasesAfter = 0
+  for (let seed = 500; seed < 530; seed += 1) {
+    seeded(seed, () => {
+      const { run, combat, ana, bo } = duoFight(['warrior', 'mage'], { level: 7 })
+      // personne ne tombe ; Bo est de loin le plus menaçant : sans provocation, c'est lui qu'on viserait
+      const sturdy = () => { for (const player of [ana, bo]) player.hp = 9999 }
+      sturdy()
+      combat.party.p1.threat = 0
+      combat.party.p2.threat = 5000
+      const mana = ana.mana
+      const used = engine.playerUseSkill(run, 'p1', 'warrior_taunt')
+      assert.equal(used.ok, true, used.reason)
+      assert.deepEqual(combat.taunt, { pid: 'p1', phases: 2 })
+      assert.equal(ana.mana, mana - 14)
+      const anaEffects = () => (combat.participants[0] === 'p1' ? combat.playerEffects : combat.allies.p1.playerEffects)
+      assert.ok(anaEffects().some((effect) => effect.stat === 'defensePercent' && effect.value === 0.2), '+20 % de défense')
+      assert.ok(ana.eventLog.some((line) => /n’ont plus d’yeux que pour Ana pendant 2 tours/.test(line)))
+      // les deux phases suivantes des ennemis : chaque coup est pour Ana, et aucun ne se détourne
+      for (const left of [1, 0]) {
+        const seq = combat.feedSeq ?? 0
+        allEndTurn(run, combat)
+        assert.ok(anaEffects().some((effect) => effect.stat === 'defensePercent'), 'la défense tient pendant la phase des ennemis')
+        enemyPhase(run)
+        sturdy()
+        const lines = enemyLinesSince(combat, seq)
+        assert.ok(lines.length >= 1, 'les ennemis ont agi')
+        assert.ok(lines.every((entry) => entry.pid === 'p1'), `graine ${seed} : tous les coups sont pour Ana (${lines.map((entry) => entry.pid)})`)
+        assert.equal(combat.taunt?.phases ?? 0, left)
+      }
+      assert.equal(combat.taunt, undefined, 'elle s’éteint après deux phases')
+      assert.ok(![...ana.eventLog, ...bo.eventLog].some((line) => /se tourne vers/.test(line)), 'aucun ennemi ne s’est détourné')
+      // ensuite, les ennemis reviennent au plus menaçant
+      combat.party.p1.threat = 0
+      combat.party.p2.threat = 5000
+      const seq = combat.feedSeq ?? 0
+      allEndTurn(run, combat)
+      enemyPhase(run)
+      const later = enemyLinesSince(combat, seq)
+      if (later.length) phasesAfter += 1
+      if (later.some((entry) => entry.pid === 'p2')) hitsOnBoAfter += 1
+      assert.deepEqual(campaignProblems(engine, run), [])
+    })
+  }
+  assert.ok(phasesAfter >= 20 && hitsOnBoAfter > phasesAfter * 0.5, `la provocation finie, Bo (le plus menaçant) est visé de nouveau : ${hitsOnBoAfter} phases sur ${phasesAfter}`)
+
+  seeded(531, () => {
+    // le guerrier tombe : la provocation tombe avec lui
+    const { run, combat, ana, bo } = duoFight(['warrior', 'mage'], { level: 7 })
+    bo.hp = 9999
+    assert.equal(engine.playerUseSkill(run, 'p1', 'warrior_taunt').ok, true)
+    endTurnOf(run, combat, 'p1')
+    assert.equal(combat.turnOf, 'p2', 'la main est à Bo')
+    Object.assign(ana, { hp: 0, dead: true })
+    combat.party.p1.down = true
+    const seq = combat.feedSeq ?? 0
+    allEndTurn(run, combat)
+    enemyPhase(run)
+    const lines = enemyLinesSince(combat, seq)
+    assert.ok(lines.length >= 1 && lines.every((entry) => entry.pid === 'p2'), 'seul Bo, debout, est visé')
+    assert.equal(combat.taunt, undefined)
+    // une partie enregistrée en pleine provocation la garde
+    const again = duoFight(['warrior', 'mage'], { level: 7 })
+    engine.playerUseSkill(again.run, 'p1', 'warrior_taunt')
+    assert.deepEqual(engine.hydrateRun(saved(again.run)).combats[0].taunt, { pid: 'p1', phases: 2 })
+    // avant le niveau 7, elle n'est pas apprise
+    const young = duoFight(['warrior', 'mage'], { level: 6 })
+    assert.equal(engine.playerUseSkill(young.run, 'p1', 'warrior_taunt').ok, false)
+  })
+
+  seeded(532, () => {
+    // seul face à un ennemi, il n'y a personne à protéger : reste la défense
+    const { run, combat } = duoFight(['warrior'], { level: 7 })
+    assert.equal(engine.playerUseSkill(run, 'p1', 'warrior_taunt').ok, true)
+    assert.equal(combat.taunt, undefined)
+    assert.ok(combat.playerEffects.some((effect) => effect.stat === 'defensePercent' && effect.value === 0.2))
+    assert.equal(combat.playerCooldowns.warrior_taunt, 3)
+    assert.equal(combat.playerAp, 3)
+  })
+})
+
+test('druide et barde — leurs soins vont à l’allié qu’ils choisissent ; le guérisseur garde le plus blessé', async () => {
+  const { engine, data } = game
+  // (l'utilisateur, le 2026-12-16 : « que le druide et le barde puissent soigner les alliés (au choix) en cliquant
+  // sur l'un d'entre eux »)
+  const net = await game.load('/src/net/coop.js')
+  assert.ok(net.GUEST_ACTIONS.has('selectHealTarget'), 'un invité peut choisir qui il soigne')
+  const choosers = data.CLASS_DEFINITIONS.flatMap((cls) => cls.skills.filter((skill) => skill.allyChoice).map((skill) => `${cls.id}:${skill.id}`))
+  assert.deepEqual(choosers, ['druid:druid_regrowth', 'bard:bard_harmony'])
+
+  seeded(77, () => {
+    const { run, combat, ana, bo } = duoFight(['druid', 'warrior'], { level: 3 })
+    const max = { p1: engine.derivedStats(run, 'p1').maxHp, p2: engine.derivedStats(run, 'p2').maxHp }
+    const ready = () => {
+      giveHand(combat, 'p1')
+      combat.playerCooldowns = {}
+      ana.mana = engine.derivedStats(run, 'p1').maxMana
+      Object.assign(ana, { hp: Math.floor(max.p1 / 3) })
+      Object.assign(bo, { hp: Math.floor(max.p2 / 3) })
+    }
+    // sans rien choisir : le soin va au druide lui-même, comme avant
+    ready()
+    assert.equal(engine.healTargetOf(run, 'p1'), 'p1')
+    assert.equal(engine.playerUseSkill(run, 'p1', 'druid_regrowth').ok, true)
+    assert.ok(ana.hp > Math.floor(max.p1 / 3))
+    assert.equal(bo.hp, Math.floor(max.p2 / 3))
+
+    // elle choisit Bo : le soin va à lui, pas à elle
+    assert.deepEqual(engine.selectHealTarget(run, 'p1', 'p2'), { ok: true, heal: 'p2' })
+    assert.equal(engine.healTargetOf(run, 'p1'), 'p2')
+    assert.equal(engine.combatViewOf(run, 'p1').party.p1.heal, 'p2', 'l’écran sait qui est choisi')
+    ready()
+    const threat = combat.party.p1.threat
+    const seq = combat.feedSeq ?? 0
+    assert.equal(engine.playerUseSkill(run, 'p1', 'druid_regrowth').ok, true)
+    const healed = bo.hp - Math.floor(max.p2 / 3)
+    assert.ok(healed > 0, 'Bo est soigné')
+    assert.equal(ana.hp, Math.floor(max.p1 / 3), 'pas elle')
+    assert.equal(combat.party.p1.threat, threat + healed * 0.5, 'soigner un allié attire l’attention')
+    const line = (combat.feed ?? []).find((entry) => entry.seq > seq && entry.side === 'player' && entry.pid === 'p1')
+    assert.ok(line.effects.some((effect) => effect.on === 'member' && effect.id === 'p2' && effect.delta === healed), 'le fil du combat dit qui a été soigné')
+    assert.ok(bo.eventLog.some((line) => /Bo récupère/.test(line)))
+    // jamais plus que ce qui lui manque
+    ready()
+    bo.hp = max.p2 - 3
+    engine.playerUseSkill(run, 'p1', 'druid_regrowth')
+    assert.equal(bo.hp, max.p2)
+    // le choix tient d'un tour à l'autre, et se retrouve dans une partie enregistrée
+    assert.equal(engine.hydrateRun(saved(run)).combats[0].party.p1.heal, 'p2')
+
+    // Bo tombe : le soin revient au druide, et on ne peut plus le choisir
+    ready()
+    Object.assign(bo, { hp: 0, dead: true })
+    combat.party.p2.down = true
+    assert.equal(engine.healTargetOf(run, 'p1'), 'p1')
+    assert.equal(engine.playerUseSkill(run, 'p1', 'druid_regrowth').ok, true)
+    assert.ok(ana.hp > Math.floor(max.p1 / 3))
+    assert.equal(bo.hp, 0, 'un soin ne relève personne')
+    assert.deepEqual(engine.selectHealTarget(run, 'p1', 'p2'), { ok: false, reason: 'Cet allié ne peut pas être soigné.' })
+    // relevé, il est de nouveau celui qu'elle avait choisi
+    Object.assign(bo, { hp: 10, dead: false })
+    combat.party.p2.down = false
+    assert.equal(engine.healTargetOf(run, 'p1'), 'p2')
+    // se choisir soi-même ; quelqu'un qui n'est pas du combat
+    assert.equal(engine.selectHealTarget(run, 'p1', 'p1').ok, true)
+    assert.equal(engine.healTargetOf(run, 'p1'), 'p1')
+    assert.equal(engine.selectHealTarget(run, 'p1', 'p9').ok, false)
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+
+  seeded(78, () => {
+    // le barde : Vive harmonie blesse l'ennemi et soigne l'allié choisi
+    const { run, combat, ana, bo } = duoFight(['bard', 'warrior'])
+    const half = Math.floor(engine.derivedStats(run, 'p1').maxHp / 2)
+    ana.hp = half
+    bo.hp = 5
+    combat.enemyHp = combat.enemyStats.maxHp
+    assert.equal(engine.selectHealTarget(run, 'p1', 'p2').ok, true)
+    assert.equal(engine.playerUseSkill(run, 'p1', 'bard_harmony').ok, true)
+    assert.ok(bo.hp > 5, 'Bo est soigné')
+    assert.equal(ana.hp, half, 'pas le barde')
+  })
+
+  seeded(79, () => {
+    // le guérisseur ne choisit pas : sa Main secourable va toujours au plus blessé
+    const { run, combat, ana, bo } = duoFight(['healer', 'warrior'])
+    const full = engine.derivedStats(run, 'p2').maxHp
+    ana.hp = 3
+    bo.hp = full - 1
+    engine.selectHealTarget(run, 'p1', 'p2')
+    assert.equal(engine.healTargetOf(run, 'p1', data.CLASS_DEFINITIONS.find((entry) => entry.id === 'healer').skills[0]), 'p1')
+    assert.equal(engine.playerUseSkill(run, 'p1', 'healer_mend').ok, true)
+    assert.ok(ana.hp > 3, 'le plus blessé (lui-même) est soigné')
+    assert.equal(bo.hp, full - 1)
+    assert.ok(combat)
+  })
+
+  seeded(80, () => {
+    // seul : personne à choisir, le soin reste pour soi
+    const { run, ana } = duoFight(['druid'], { level: 3 })
+    assert.deepEqual(engine.selectHealTarget(run, 'p1', 'p1'), { ok: false, reason: 'Personne d’autre à soigner ici.' })
+    ana.hp = 4
+    assert.equal(engine.playerUseSkill(run, 'p1', 'druid_regrowth').ok, true)
+    assert.ok(ana.hp > 4)
+  })
+})

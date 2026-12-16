@@ -163,6 +163,7 @@ export const MATERIAL_LABELS = {
   spirit_chisel: 'Ciseau des esprits',
   revive_charm: 'Idole de renaissance',
   resurrection_stone: 'Pierre de résurrection',
+  jeweler_loupe: 'Loupe de sertisseur',
   // (rangée à la ceinture, pas avec les matériaux : voir BELT_MATERIALS)
   bomb: 'Bombe',
 }
@@ -610,6 +611,27 @@ export const RECIPES = [
       icon: '/assets/Icons/anneau.png',
     },
   },
+  /*
+   * La loupe qui identifie une pierre d'esprit sans passer par l'esprit identificateur (l'utilisateur, le
+   * 2026-12-16 : « un item que l'on peut craft aussi, avec des minerais de fer, permettant d'identifier les
+   * pierres à sertir » ; le minerai de fer est le Minerai brut. Coût et bâtiment proposés par Claude.)
+   */
+  {
+    id: 'recipe_jeweler_loupe',
+    name: 'Loupe de sertisseur',
+    rarity: 'uncommon',
+    description: 'Révèle les bonus d’une pierre d’esprit non identifiée, sans dépenser d’expérience. Une loupe par pierre.',
+    category: 'camp',
+    camp: FORGE(1),
+    materials: { ore: 6 },
+    result: {
+      kind: 'material',
+      material: 'jeweler_loupe',
+      name: 'Loupe de sertisseur',
+      icon: '/assets/Icons/materials/jeweler_loupe.svg',
+      quantity: 1,
+    },
+  },
   // ── Recettes de la forge runique (`category: 'runic'` : elles ne se forgent que là) ──────────
   {
     id: 'recipe_boss_shard',
@@ -625,7 +647,39 @@ export const RECIPES = [
       icon: '/assets/Icons/boss_shard.png',
     },
   },
+  // (l'utilisateur, le 2026-12-16 : « convertir du minerai de fer en fragment d'obsidienne, 10 minerais pour 1 fragment »)
+  {
+    id: 'recipe_ore_to_obsidian',
+    name: 'Fragment d’obsidienne',
+    rarity: 'rare',
+    category: 'runic',
+    description: 'Dix minerais fondus dans les runes donnent un fragment d’obsidienne.',
+    materials: { ore: 10 },
+    result: {
+      kind: 'material',
+      material: 'obsidian_fragment',
+      quantity: 1,
+      icon: '/assets/Icons/materials/obsidian_fragment.svg',
+    },
+  },
 ]
+
+/**
+ * Les rations de route (l'utilisateur, le 2026-12-16 : « fabriquer des rations qui régénèrent de la vie et
+ * de la mana (échangeables), uniquement utilisables dans l'étage dans lequel on les a créées. Une fois passé
+ * le portail pour la prochaine map ou une map secrète, les rations disparaissent de l'inventaire. Possible de
+ * fabriquer 4 rations »). On les prépare sur la carte, hors combat, `perFloor` au plus par joueur et par étage ;
+ * elles rendent une part de la vie et du mana (en combat : 2 PA, comme une potion). Coût et soins proposés par Claude.
+ */
+export const RATIONS = Object.freeze({
+  perFloor: 4,
+  materials: Object.freeze({ herb: 2, wood: 1 }),
+  hp: 0.3,
+  mana: 0.3,
+  name: 'Ration de route',
+  icon: '/assets/Icons/materials/ration.svg',
+  value: 4,
+})
 
 export const CONSUMABLES_SHOP = [
   {
@@ -728,6 +782,11 @@ export const EQUIPMENT_BONUS_POOL = [
   { id: 'bonus_resist', label: 'Résistance états', key: 'statusResistFlat', min: 0.03, max: 0.12, weight: 8, percent: true },
   { id: 'bonus_regen', label: 'Regen PV/tour', key: 'lifeRegenFlat', min: 1, max: 5, weight: 7 },
   { id: 'bonus_mana_regen', label: 'Regen mana/tour', key: 'manaRegenFlat', min: 2, max: 7, weight: 7 },
+  // +1 PA, jamais plus, sur n'importe quelle pièce (l'utilisateur, le 2026-12-16 : « ajouter le bonus +1 PA, possible
+  // de l'avoir dans chaque pièce »). Rare : un PA de plus, c'est une action de plus par tour. `fixed` : la valeur
+  // ne suit ni la rareté ni le niveau ; `gearOnly` : les pierres d'esprit ne le donnent pas (trois pièces, trois PA
+  // au plus). Poids proposé par Claude : environ une pièce épique sur 22, une légendaire sur 16, une mythique sur 7.
+  { id: 'bonus_ap', label: 'PA', key: 'apFlat', min: 1, max: 1, weight: 5, fixed: true, gearOnly: true },
 ]
 
 export const LOOT_BASES = {

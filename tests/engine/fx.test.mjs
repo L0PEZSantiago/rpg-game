@@ -46,8 +46,9 @@ test('l’animation d’une compétence correspond à ce qu’elle fait', async 
     for (const skill of cls.skills) {
       const { aim } = fx.SKILL_FX[skill.id]
       const label = `${skill.id} (${skill.effect})`
-      if (['buff', 'guard', 'flee', 'shield'].includes(skill.effect)) assert.equal(aim, 'self', `${label} : sur le lanceur`)
-      else if (skill.effect === 'heal') assert.ok(aim === (skill.allyTarget === 'all' ? 'allies' : skill.allyTarget ? 'ally' : 'self'), `${label} : sur ceux qu’elle soigne (${aim})`)
+      if (['buff', 'guard', 'flee', 'shield', 'taunt'].includes(skill.effect)) assert.equal(aim, 'self', `${label} : sur le lanceur`)
+      // (un soin qui va à l'allié choisi — druide — se joue sur celui qui est soigné, comme ceux du guérisseur)
+      else if (skill.effect === 'heal') assert.ok(aim === (skill.allyTarget === 'all' ? 'allies' : skill.allyTarget || skill.allyChoice ? 'ally' : 'self'), `${label} : sur ceux qu’elle soigne (${aim})`)
       else if (skill.effect === 'heal_and_damage') assert.equal(aim, 'both', `${label} : sur la cible et le lanceur`)
       else if (skill.effect === 'cleanse') assert.equal(aim, skill.allyTarget === 'all' ? 'allies' : 'self', `${label} : sur ceux qu’elle purifie`)
       else assert.equal(aim, 'foe', `${label} : sur l’ennemi`)
