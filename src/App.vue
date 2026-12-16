@@ -21,6 +21,8 @@ import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, QuantityStepper, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
 import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
+import MapChart from './ui/cave/MapChart.vue'
+import { partyBearing } from './ui/cave/atlas'
 import CaveCanvas from './ui/cave/CaveCanvas.vue'
 import InventoryPanel from './ui/screens/InventoryPanel.vue'
 import LootPanel from './ui/screens/LootPanel.vue'
@@ -586,6 +588,7 @@ const partyView = computed(() => {
       const state = player.away ? 'away' : player.dead ? 'dead' : combatOf(run.value, pid) ? 'combat' : player.phase === 'hub' ? 'camp' : 'explore'
       return {
         pid,
+        ...partyBearing(hero.value, player, run.value.playerOrder.indexOf(pid)),
         name: player.name,
         classId: player.classId,
         level: player.level,
@@ -706,6 +709,7 @@ const caveAllies = computed(() => {
     .map(({ pid, player }) => ({
       id: pid,
       name: player.name,
+      color: partyView.value.find(member => member.pid === pid)?.color,
       x: allyVisuals[pid]?.x ?? player.position.x,
       y: allyVisuals[pid]?.y ?? player.position.y,
       walking: Boolean(allyVisuals[pid]?.walking),
@@ -844,12 +848,6 @@ let worldHeartbeat = null
 let lastWorldBeatAt = 0
 const npcDialogueText = ref('')
 const npcDialogueTimer = ref(null)
-const combatDialogueCurrent = ref('')
-const combatDialogueHistory = ref([])
-const combatDialogueTyping = ref(false)
-const combatDialogueTimer = ref(null)
-const combatDialogueQueue = ref([])
-let combatDialogueFullText = ''
 
 const creation = reactive({
   name: 'Aelys',
@@ -869,14 +867,14 @@ const selectedClassSprite = computed(() => {
 
 const activeMap = computed(() => (run.value ? currentMap(run.value, heroId.value) : null))
 const activeMapState = computed(() => (run.value ? currentMapState(run.value, heroId.value) : null))
-/** Colonnes de carte montrées à la fois : une carte en deux parties n'en montre qu'une. */
-const mapViewCols = computed(() => activeMap.value?.viewWidth ?? activeMap.value?.width ?? 0)
-/** Pour une carte en plusieurs parties : { current, total }, sinon null. */
-const mapPartView = computed(() => {
-  const map = activeMap.value
-  if (!map?.viewWidth || !hero.value?.position) return null
-  return { current: Math.floor(hero.value.position.x / map.viewWidth) + 1, total: Math.ceil(map.width / map.viewWidth) }
-})
+const atlasOpen = ref(false)
+const mapViewport = ref(null)
+
+function memberLocation(member) {
+  if (member.distance == null) return [member.where, member.stateLabel].filter(Boolean).join(' · ')
+  return [member.distance + ' pas', member.stateLabel].filter(Boolean).join(' · ')
+}
+
 const stats = computed(() => (run.value ? derivedStats(run.value, heroId.value) : null))
 const unlockedPlayerSkills = computed(() => (run.value ? unlockedSkills(run.value, heroId.value) : []))
 const currentClass = computed(() => {
@@ -1211,6 +1209,11 @@ function useTestTool(tool) {
     return
   }
   const result = runTestTool({ engine: gameEngine, run: run.value, pid: heroId.value }, tool.id)
+  if (result.openAtlas) {
+    adminOpen.value = false
+    atlasOpen.value = true
+    return
+  }
   setInfo(result.message)
   if (!result.ok) return
   adminOpen.value = false
@@ -1332,8 +1335,6 @@ async function triggerInteraction(choice) {
     } else {
       setInfo(result.reason ?? 'Impossible d\'actionner le levier.')
     }
-  } else {
-    setInfo('Aucun objet interactif à proximité.')
   }
 }
 
@@ -2577,11 +2578,8 @@ const combatTurnLabel = computed(() => {
 })
 /*
  * Combat à plusieurs : le fil des actions (tenu par le moteur, voir observeCombatAction) est rejoué
- * une action après l'autre. Chaque action s'annonce dans un bandeau (« qui, quoi, sur qui, combien »),
- * fait briller celui qui agit et fait sauter les chiffres au-dessus de ceux qui encaissent ou
- * récupèrent — y compris quand tous les ennemis jouent dans le même instant.
+ * une action après l’autre. On anime le lanceur et on chiffre chaque impact sur sa cible.
  */
-const combatBanner = ref(null)
 /**
  * Vrai tant que les attaques des ennemis se rejouent à l'écran. Dans le moteur ils ont déjà tous
  * joué ; l'écran, lui, montre encore leur tour, et la main ne revient qu'à la fin.
@@ -2595,7 +2593,6 @@ let combatFeedCombatId = null
 let combatFeedBusyUntil = 0
 /** L'instant où la main revient après les attaques ennemies : ce que d'autres actions rejouent ensuite ne le repousse pas. */
 let combatFeedHoldUntil = 0
-let combatMarkSeed = 0
 
 function feedTimer(callback, delayMs) {
   const timer = window.setTimeout(() => {
@@ -2608,7 +2605,6 @@ function feedTimer(callback, delayMs) {
 function resetCombatFeed() {
   for (const timer of combatFeedTimers) window.clearTimeout(timer)
   combatFeedTimers.clear()
-  combatBanner.value = null
   combatFeedHold.value = false
   for (const key of Object.keys(combatMarks)) delete combatMarks[key]
   combatFeedBusyUntil = 0
@@ -2646,14 +2642,10 @@ function foeLabelsOf(view) {
   return Object.fromEntries((view?.foes ?? []).map((foe) => [foe.enemyRefId, ranks[foe.enemyRefId] ? `${foe.enemyName} ${ranks[foe.enemyRefId]}` : foe.enemyName]))
 }
 
-/** Joue une ligne du fil : bandeau (affiché `lifeMs`), acteur mis en avant, chiffres sur ceux qu'elle touche. */
-function showFeedEntry(entry, lifeMs = 1600) {
+function showFeedEntry(entry) {
   const view = heroCombat.value
   if (!view?.group || !run.value) return
   const me = heroId.value
-  const foeLabels = foeLabelsOf(view)
-  const foeName = (foe) => foeLabels[foe?.id] ?? foe?.name ?? 'Ennemi'
-  const nameOf = (pid) => (pid === me ? 'Toi' : (run.value.players[pid]?.name ?? '?'))
   const mine = entry.side === 'player' && entry.pid === me
   const visibleFoe = view.enemyRefId
 
@@ -2668,14 +2660,14 @@ function showFeedEntry(entry, lifeMs = 1600) {
   }
 
   // ce que chacun y gagne ou y perd
-  const targets = []
   for (const effect of entry.effects ?? []) {
     const kind = effect.delta > 0 ? 'heal' : 'damage'
     const amount = Math.abs(effect.delta)
     const key = `${effect.on}:${effect.id}`
     if (amount) {
       const mark = markOf(key)
-      const popup = { id: `m${(combatMarkSeed += 1)}`, label: `${kind === 'heal' ? '+' : '−'}${amount}`, kind }
+      const popup = combatNumber(amount, kind, entry.criticals?.includes(effect.id))
+      if (effect.gone) mark.gone = true
       mark.flash = kind === 'heal' ? 'heal' : 'hit'
       if (kind === 'damage' && effect.on === 'foe') {
         mark.hitPose = popup.id
@@ -2689,45 +2681,12 @@ function showFeedEntry(entry, lifeMs = 1600) {
       }, 1100)
       // les deux acteurs de la scène : le héros et sa cible
       if (effect.on === 'member' && effect.id === me) {
-        pushCombatPopup('player', amount, kind)
         if (kind === 'damage' && (hero.value?.hp ?? 0) > 0) triggerHit('player')
       } else if (effect.on === 'foe' && effect.id === visibleFoe && !effect.gone) {
-        pushCombatPopup('enemy', amount, kind)
         if (kind === 'damage') triggerHit('enemy')
       }
     }
-    targets.push({
-      name: effect.on === 'member' ? nameOf(effect.id) : foeName(effect),
-      amount: amount ? `${kind === 'heal' ? '+' : '−'}${amount}` : '',
-      kind,
-      note: effect.gone ? 'vaincu' : effect.on === 'member' && run.value.players[effect.id]?.dead ? 'à terre' : '',
-      mine: effect.on === 'member' && effect.id === me,
-    })
   }
-  if (!targets.length && entry.kind === 'attack') {
-    // un coup sans effet (esquive, parade, bouclier) : on dit quand même qui était visé
-    targets.push(
-      entry.side === 'enemy'
-        ? { name: nameOf(entry.pid), amount: '', kind: 'none', note: 'aucun dégât', mine: entry.pid === me }
-        : { name: foeName(entry.foe), amount: '', kind: 'none', note: 'aucun dégât', mine: false },
-    )
-  }
-  // les ennemis d'abord quand un joueur frappe, les joueurs d'abord quand un ennemi frappe
-  targets.sort((a, b) => Number(b.mine) - Number(a.mine))
-
-  const banner = {
-    id: entry.seq,
-    tone: entry.side === 'enemy' ? 'enemy' : entry.side === 'tick' ? 'tick' : mine || (entry.side === 'summon' && entry.pid === me) ? 'self' : 'ally',
-    // (un compagnon agit en son nom : « Tréant → Gobelin −12 »)
-    actor: entry.side === 'enemy' ? foeName(entry.foe) : entry.side === 'tick' ? '' : entry.side === 'summon' ? (entry.label ?? '') : nameOf(entry.pid),
-    label: entry.side === 'summon' ? '' : (entry.label ?? ''),
-    targets,
-    hitsMe: entry.side === 'enemy' && targets.some((target) => target.mine && target.kind === 'damage'),
-  }
-  combatBanner.value = banner
-  feedTimer(() => {
-    if (combatBanner.value?.id === banner.id) combatBanner.value = null
-  }, lifeMs)
 
   // une compétence : son animation sur ceux qu'elle touche, et son bruitage
   if (entry.kind === 'skill' && playFeedSkillFx(view, entry)) return
@@ -2763,8 +2722,7 @@ function enqueueFeed(entries) {
     }
     enemies ||= entry.side === 'enemy'
     const pace = entry.side === 'tick' ? Math.min(700, step) : step
-    // le bandeau reste un instant de plus que son tour : le dernier s'efface quand la main revient
-    feedTimer(() => showFeedEntry(entry, pace + 300), at - now)
+    feedTimer(() => showFeedEntry(entry), at - now)
     at += pace
   }
   combatFeedBusyUntil = at
@@ -2821,7 +2779,7 @@ function classIdleSprite(classId) {
   return spriteSetForSource(source).idle || source
 }
 
-/** Combat à plusieurs : la phase en cours, tous les combattants de la scène, l'action annoncée. */
+/** Combat à plusieurs : la phase en cours et les combattants de la scène. */
 const combatGroupView = computed(() => {
   const view = heroCombat.value
   if (!view?.group || !run.value) return null
@@ -2959,9 +2917,11 @@ const combatGroupView = computed(() => {
     order,
     fighters,
     foes,
+    // Si un renfort meurt, son montant reste à la dernière place connue de son sprite.
+    fallen: Object.entries(combatMarks).flatMap(([key, mark]) =>
+      mark.gone ? mark.popups.map(popup => ({ ...popup, target: key })) : []),
     canRevive,
     healPick,
-    banner: combatBanner.value,
   }
 })
 
@@ -3050,7 +3010,7 @@ watch(
     const notice = fresh.at(-1)
     if (!notice) return
     showLocationToast(fresh.length > 1 ? fresh.map((entry) => entry.text).join(' ') : notice.text, notice.kind === 'gift' ? 'Échange' : 'À savoir', true)
-    setInfo(notice.text)
+    if (isInHub.value) setInfo(notice.text)
     playUiSound(UI_SOUND_BANK.craft, 0.25)
   },
 )
@@ -3985,16 +3945,18 @@ function setActorState(side, state, holdMs = 300) {
   }
 }
 
-function pushCombatPopup(side, amount, kind = 'damage') {
-  if (!amount || amount <= 0) {
-    return
-  }
-  const popup = {
-    id: `${side}-${kind}-${combatPopupSeed}`,
-    label: `${kind === 'damage' ? '-' : '+'}${Math.max(1, Math.round(amount))}`,
+function combatNumber(amount, kind, critical) {
+  return {
+    id: ++combatPopupSeed,
+    label: `${kind === 'heal' ? '+' : ''}${Math.max(1, Math.round(amount))}`,
+    critical: kind === 'damage' && critical,
     kind,
   }
-  combatPopupSeed += 1
+}
+
+function pushCombatPopup(side, amount, kind = 'damage', critical = false) {
+  if (!(amount > 0)) return
+  const popup = combatNumber(amount, kind, critical)
   combatPopups[side].push(popup)
   queueCombatFx(() => {
     const index = combatPopups[side].findIndex((entry) => entry.id === popup.id)
@@ -4229,6 +4191,10 @@ function startCombatOutro(previousBattle, result) {
     ...snapshotCombatState(previousBattle),
     result,
   }
+  const last = hero.value?.lastCombatHit
+  if (last?.combatId === previousBattle.id && (result === 'victory') === (last.on === 'foe')) {
+    pushCombatPopup(last.on === 'foe' ? 'enemy' : 'player', last.amount, 'damage', last.critical)
+  }
   if (result === 'victory') {
     setActorState('enemy', 'death', 0)
     playCombatSound(COMBAT_SOUND_BANK.enemyDeath, 0.26)
@@ -4296,7 +4262,7 @@ watch(
 )
 
 watch(
-  () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp, heroCombat.value.enemyRefId] : null),
+  () => (heroCombat.value ? [hero.value.hp, heroCombat.value.enemyHp, heroCombat.value.enemyRefId, heroCombat.value.duelHit?.seq] : null),
   (current, previous) => {
     if (!current || !previous) {
       return
@@ -4308,10 +4274,11 @@ watch(
     const [playerHp, enemyHp, enemyId] = current
     const [previousPlayerHp, previousEnemyHp, previousEnemyId] = previous
     // à plusieurs, changer de cible (ou voir tomber la sienne) change l'ennemi affiché : ni coup ni soin
+    const hit = current[3] !== previous[3] ? heroCombat.value.duelHit : null
     const sameEnemy = enemyId === previousEnemyId
 
     if (sameEnemy && enemyHp < previousEnemyHp) {
-      pushCombatPopup('enemy', previousEnemyHp - enemyHp, 'damage')
+      pushCombatPopup('enemy', previousEnemyHp - enemyHp, 'damage', hit?.on === 'foe' && hit.critical)
       if (enemyHp > 0) {
         triggerHit('enemy')
       }
@@ -4320,7 +4287,7 @@ watch(
     }
 
     if (playerHp < previousPlayerHp) {
-      pushCombatPopup('player', previousPlayerHp - playerHp, 'damage')
+      pushCombatPopup('player', previousPlayerHp - playerHp, 'damage', hit?.on === 'member' && hit.critical)
       if (playerHp > 0) {
         triggerHit('player')
       }
@@ -4560,34 +4527,6 @@ watch(
 )
 
 watch(
-  () => [hero.value?.eventLog?.length ?? 0, hero.value?.eventLog?.[0] ?? ''],
-  ([newLen, newTop], [oldLen, oldTop]) => {
-    if (!heroCombat.value) return
-    if (newLen === oldLen && newTop === oldTop) return
-    // Quand le log est plafondé (newLen === oldLen), on ne sait pas combien d'entrées ont bougé :
-    // on pousse au moins la plus récente. Sinon on pousse toutes les nouvelles.
-    const added = newLen > (oldLen ?? 0) ? newLen - (oldLen ?? 0) : 1
-    for (let i = added - 1; i >= 0; i--) {
-      const entry = hero.value.eventLog[i]
-      if (entry) startCombatDialogueAnimation(entry)
-    }
-  },
-)
-
-watch(
-  () => Boolean(heroCombat.value),
-  (inCombat) => {
-    if (!inCombat) {
-      stopCombatDialogueAnimation()
-      combatDialogueCurrent.value = ''
-      combatDialogueHistory.value = []
-      combatDialogueQueue.value = []
-      combatDialogueFullText = ''
-    }
-  },
-)
-
-watch(
   () => (run.value ? hero.value.inventory.map((item) => `${item.id}:${item.quantity ?? 1}`).sort().join('|') : ''),
   () => {
     if (!run.value) {
@@ -4821,32 +4760,16 @@ watch(
 const floorCoopView = computed(() => (run.value && hero.value ? floorCoopOf(run.value, hero.value.mapId) : null))
 
 /*
- * Les règles de l'étage (modificateurs, événement, défi à plusieurs) ne couvrent pas la carte : le
- * bandeau d'arrivée les annonce, puis elles tiennent sous une pastille posée sur le cadre, qu'un appui
- * déplie un moment. Sur téléphone la pastille est au-dessus de la carte et la liste prend la place du
- * bandeau (vie, mana, or) : elle s'y déplie aussi d'elle-même un instant quand l'événement ou le défi avance.
+ * Les règles de l'étage se déplient depuis la pastille, dans le HUD de l'exploration.
  */
 const RULES_SHOWN_MS = { progress: 3500, asked: 10000 }
 const rulesOpen = ref(false)
-const rulesEl = ref(null)
 let rulesTimer = null
 const floorRulesCount = computed(() => floorModifiersView.value.length + (floorEventView.value ? 1 : 0) + (floorCoopView.value ? 1 : 0))
 const floorRulesHard = computed(() => floorModifiersView.value.some((modifier) => modifier.hard))
 
-async function showRules(ms) {
+function showRules(ms) {
   window.clearTimeout(rulesTimer)
-  // (la pastille vient peut-être d'apparaître : on la mesure une fois posée)
-  await nextTick()
-  // (téléphone : la liste se pose exactement sur le bandeau — où il se trouve par rapport à la pastille)
-  const hud = document.querySelector('.gs > .rpg-hud')?.getBoundingClientRect()
-  const box = rulesEl.value?.getBoundingClientRect()
-  if (hud?.width && box) {
-    const style = rulesEl.value.style
-    style.setProperty('--gs-rules-x', `${hud.left - box.left}px`)
-    style.setProperty('--gs-rules-y', `${hud.top - box.top}px`)
-    style.setProperty('--gs-hud-w', `${hud.width}px`)
-    style.setProperty('--gs-hud-h', `${hud.height}px`)
-  }
   rulesOpen.value = true
   rulesTimer = window.setTimeout(() => { rulesOpen.value = false }, ms)
 }
@@ -4871,9 +4794,9 @@ watch(
 watch(
   () => `${hero.value?.mapId}|${floorEventView.value?.status}|${floorEventView.value?.progress}|${floorCoopView.value?.status}|${floorCoopView.value?.progress}`,
   (now, before) => {
-    // (seulement là où la liste ne couvre pas la carte : sur téléphone, elle se pose sur le bandeau ;
+    // (sur téléphone, la liste se pose sur le bandeau ;
     // et seulement quand l'événement avance — pas en arrivant sur la carte, le bandeau d'arrivée l'a dit)
-    const below = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 900px)').matches
+    const below = window.matchMedia?.('(max-width: 900px), (max-width: 1100px) and (max-height: 520px)').matches
     const sameMap = before !== undefined && now.split('|')[0] === before.split('|')[0]
     if (sameMap && below && floorRulesCount.value && !heroCombat.value) showRules(RULES_SHOWN_MS.progress)
   },
@@ -5815,6 +5738,10 @@ function combatLogClasses(entry) {
 }
 
 function setInfo(message) {
+  if (!message || message === infoMessage.value) return
+  // Les actions contextuelles peuvent être périmées à l’arrivée de la réponse de l’hôte.
+  if (/^(?:Case bloqu|Aucune? (?:PNJ|objet interactif|ressource|coffre) à proximité|Rien à faire ici|Impossible de se déplacer en combat)/iu.test(message)) return
+  locationToast.value = ''
   infoMessage.value = message
   infoGains.value = []
   if (infoTimer.value) {
@@ -5830,6 +5757,7 @@ function showGains(gains) {
   const total = new Map()
   for (const gain of gains) total.set(gain.material, (total.get(gain.material) ?? 0) + gain.quantity)
   if (!total.size) return
+  locationToast.value = ''
   infoMessage.value = ''
   infoGains.value = [...total].map(([material, quantity]) => ({ key: material, quantity, label: MATERIAL_LABELS[material] ?? material, style: materialIconStyle(material) }))
   if (infoTimer.value) {
@@ -6055,6 +5983,10 @@ function announceMerchantOnMap(showArrival = true) {
 }
 
 function showLocationToast(mapName, label = 'Vous êtes en', notice = false) {
+  if (!isInHub.value) {
+    infoMessage.value = ''
+    infoGains.value = []
+  }
   if (locationToastTimer) clearTimeout(locationToastTimer)
   locationToastLabel.value = label
   // un avis est une phrase, pas un nom de lieu : il s'écrit plus petit et plus large
@@ -6115,7 +6047,6 @@ function startNewGame() {
   closeMetaModals()
   passivesModalOpen.value = true
   announceMerchantOnMap(false)
-  setInfo('Nouvelle campagne lancee.')
   persistRun()
   showLocationToast(activeMap.value?.name ?? '')
 }
@@ -6663,7 +6594,6 @@ function continueSavedGame(campaignId = null) {
   merchantDepartedModal.value = null
   closeMetaModals()
   announceMerchantOnMap(false)
-  setInfo('Sauvegarde chargee.')
 }
 
 /** Abandonne la campagne en cours : son emplacement est effacé, les autres ne bougent pas. */
@@ -6951,7 +6881,7 @@ async function stepHero(dx, dy) {
   if (!result.ok) {
     // il bute : il se tourne au moins vers ce qui l'arrête (le bouton d'action prend d'abord ce qu'il regarde)
     if (Math.abs(dx) + Math.abs(dy) === 1) mapPlayerVisual.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up'
-    if (result.reason) setInfo(result.reason)
+    if (result.obstacle && result.reason) setInfo(result.reason)
   } else {
     const to = {
       x: hero.value.position.x,
@@ -7061,91 +6991,12 @@ function startNpcDialogueAnimation(text) {
   }, 18)
 }
 
-function stopCombatDialogueAnimation() {
-  if (combatDialogueTimer.value) {
-    window.clearInterval(combatDialogueTimer.value)
-    window.clearTimeout(combatDialogueTimer.value)
-    combatDialogueTimer.value = null
-  }
-  combatDialogueTyping.value = false
-}
-
-function processCombatDialogueQueue() {
-  if (!combatDialogueQueue.value.length) return
-  const next = combatDialogueQueue.value.shift()
-  typeCombatDialogueEntry(next)
-}
-
-function typeCombatDialogueEntry(text) {
-  if (combatDialogueTimer.value) {
-    window.clearInterval(combatDialogueTimer.value)
-    window.clearTimeout(combatDialogueTimer.value)
-    combatDialogueTimer.value = null
-  }
-  const full = (text ?? '').toString()
-  combatDialogueFullText = full
-  if (combatDialogueCurrent.value) {
-    combatDialogueHistory.value.push(combatDialogueCurrent.value)
-    if (combatDialogueHistory.value.length > 2) combatDialogueHistory.value.shift()
-  }
-  combatDialogueCurrent.value = ''
-  if (!full.length) {
-    processCombatDialogueQueue()
-    return
-  }
-  combatDialogueTyping.value = true
-  let index = 0
-  combatDialogueTimer.value = window.setInterval(() => {
-    if (combatDialogueQueue.value.length > 3) {
-      combatDialogueCurrent.value = full
-      window.clearInterval(combatDialogueTimer.value)
-      combatDialogueTimer.value = null
-      combatDialogueTyping.value = false
-      processCombatDialogueQueue()
-      return
-    }
-    index += 1
-    combatDialogueCurrent.value = full.slice(0, index)
-    if (index >= full.length) {
-      window.clearInterval(combatDialogueTimer.value)
-      combatDialogueTyping.value = false
-      combatDialogueTimer.value = window.setTimeout(() => {
-        combatDialogueTimer.value = null
-        processCombatDialogueQueue()
-      }, 180)
-    }
-  }, 10)
-}
-
-function startCombatDialogueAnimation(text) {
-  combatDialogueQueue.value.push(text)
-  if (!combatDialogueTyping.value && !combatDialogueTimer.value) {
-    processCombatDialogueQueue()
-  }
-}
-
-function skipCombatDialogue() {
-  if (combatDialogueTyping.value) {
-    stopCombatDialogueAnimation()
-    combatDialogueCurrent.value = combatDialogueFullText
-    combatDialogueTimer.value = window.setTimeout(() => {
-      combatDialogueTimer.value = null
-      processCombatDialogueQueue()
-    }, 80)
-  } else if (combatDialogueQueue.value.length > 0) {
-    processCombatDialogueQueue()
-  }
-}
-
 async function openNpcPanel() {
   if (!run.value) {
     return
   }
   const npc = currentNpc.value
-  if (!npc) {
-    setInfo('Aucun PNJ à proximité.')
-    return
-  }
+  if (!npc) return
   if (npcStatus(npc) === 'done') {
     // plus rien à faire ici : un mot suffit, on ne rouvre pas une fenêtre vide
     const line = (NPC_DONE_LINES[npc.role] ?? ((name) => `${name} n’a plus rien à te proposer.`))(npc.name)
@@ -7268,7 +7119,7 @@ async function openChestAction() {
       window.clearTimeout(chestEventTimer)
       chestEvent.value = result.chestEvent
       const duration = result.chestEvent.teleport ? 5000 : 3500
-      chestEventTimer = window.setTimeout(dismissChestEvent, duration)
+      chestEventTimer = window.setTimeout(() => { chestEvent.value = null }, duration)
       if (result.chestEvent.teleport) {
         syncMapPlayerToRun()
       }
@@ -7277,12 +7128,21 @@ async function openChestAction() {
   persistRun()
 }
 
-/** Referme le message de piège / bonus d'un coffre sans attendre sa disparition. Renvoie true s'il y en avait un. */
-function dismissChestEvent() {
+function dismissVisibleNotice() {
+  return !activeCombatView.value && !isInHub.value && !topOverlay() && dismissNotice()
+}
+
+/** L'avis est facultatif. Échap ou une pression sur toute la cartouche suffit. */
+function dismissNotice() {
+  const visible = Boolean(chestEvent.value || locationToast.value || infoMessage.value || infoGains.value.length)
   window.clearTimeout(chestEventTimer)
-  if (!chestEvent.value) return false
+  window.clearTimeout(locationToastTimer)
+  window.clearTimeout(infoTimer.value)
   chestEvent.value = null
-  return true
+  locationToast.value = ''
+  infoMessage.value = ''
+  infoGains.value = []
+  return visible
 }
 
 async function closeChallengeModal() {
@@ -8857,16 +8717,6 @@ const combatItemGroupsView = computed(() =>
   })),
 )
 
-const combatDialogueView = computed(() => {
-  const previous = normalizeCombatLog(combatDialogueHistory.value[combatDialogueHistory.value.length - 1] ?? '')
-  const current = normalizeCombatLog(combatDialogueCurrent.value ?? '')
-  return {
-    previous: previous ? { text: previous, cls: combatLogClasses(previous) } : null,
-    current: current ? { text: current, cls: combatLogClasses(current) } : null,
-    typing: combatDialogueTyping.value,
-  }
-})
-
 const combatLogView = computed(() => combatLogEntries.value.map((text) => ({ text: normalizeCombatLog(text), cls: combatLogClasses(text) })))
 
 const combatWarning = computed(() => {
@@ -9115,6 +8965,7 @@ const KEY_HINTS = [
   { key: 'P', icon: MENU_ICONS.talents, label: 'Passifs' },
   { key: 'B', icon: MENU_ICONS.character, label: 'Caractéristiques' },
   { key: 'J', icon: MENU_ICONS.quests, label: 'Quêtes' },
+  { key: 'M', icon: GLYPHS.scroll, label: 'Carte' },
 ]
 
 const INTERACTION_ICONS = {
@@ -9189,11 +9040,6 @@ function chooseInteraction(option) {
   triggerInteraction(option.choice)
 }
 
-/** Les pastilles passent en haut de la carte quand le héros est dans sa moitié basse. */
-const interactionOptionsOnTop = computed(
-  () => Boolean(run.value && activeMap.value) && hero.value.position.y >= activeMap.value.height / 2,
-)
-
 function openSystemMenu() {
   abandonArmed.value = false
   systemMenuOpen.value = true
@@ -9216,6 +9062,7 @@ const dockActions = computed(() => [
   { id: 'skills', icon: MENU_ICONS.skills, label: 'Compétences (K)', badge: 0, run: () => { skillsModalOpen.value = true } },
   { id: 'passives', icon: MENU_ICONS.talents, label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
   { id: 'stats', icon: MENU_ICONS.character, label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
+  { id: 'gear', icon: MENU_ICONS.gear, label: 'Équipement et butin', badge: 0, active: sideSheetOpen.value, run: () => { sideSheetOpen.value = true } },
   { id: 'quests', icon: MENU_ICONS.quests, label: 'Quêtes (J)', badge: activeQuestsList.value.filter((quest) => quest.isComplete).length, active: questPanelOpen.value, run: () => { questPanelOpen.value = !questPanelOpen.value } },
   ...(run.value?.metadata?.isTutorial
     ? []
@@ -9227,26 +9074,16 @@ const dockActions = computed(() => [
  * Sur téléphone, la barre du bas tient en cinq médaillons, chacun avec son nom : Sac, Héros, Quêtes,
  * Groupe, Menu. « Héros » regroupe ce qui concerne le personnage (compétences, passifs,
  * caractéristiques, équipement et butin) : un appui ouvre un volet au-dessus de la barre. Tous les
- * écrans restent à un ou deux appuis ; la colonne latérale du bureau y devient « Équipement et butin ».
+ * écrans restent à un ou deux appuis.
  */
 const dockGroupOpen = ref('')
 const mobileDock = computed(() => {
   const by = Object.fromEntries(dockActions.value.map((entry) => [entry.id, entry]))
-  const gear = {
-    id: 'gear',
-    icon: MENU_ICONS.gear,
-    label: 'Équipement et butin',
-    short: 'Équipement et butin',
-    hint: partyView.value.length ? 'Groupe, objets portés, matériaux' : 'Objets portés et matériaux',
-    badge: 0,
-    active: sideSheetOpen.value,
-    run: () => { sideSheetOpen.value = true },
-  }
   const heroItems = [
     { ...by.skills, short: 'Compétences', hint: 'Tes attaques et tes sorts' },
     { ...by.passives, short: 'Passifs', hint: by.passives.badge ? `${by.passives.badge} point${by.passives.badge > 1 ? 's' : ''} à placer` : 'Tes talents' },
     { ...by.stats, short: 'Caractéristiques', hint: 'Vie, attaque, défense…' },
-    gear,
+    { ...by.gear, short: 'Équipement et butin', hint: partyView.value.length ? 'Groupe, objets portés, matériaux' : 'Objets portés et matériaux' },
   ]
   const heroBadge = heroItems.reduce((sum, entry) => sum + (Number(entry.badge) || 0), 0)
   return [
@@ -9304,6 +9141,8 @@ watch(
   ],
   () => {
     dockGroupOpen.value = ''
+    atlasOpen.value = false
+    sideSheetOpen.value = false
   },
 )
 
@@ -9314,10 +9153,11 @@ const gameInput = useGameInput({
     !heroCombat.value &&
     !run.value.gameOver &&
     !isInHub.value &&
+    !sideSheetOpen.value && !dockGroupOpen.value && !questPanelOpen.value &&
     !topOverlay(),
   actions: {
     interact: () => triggerPrimaryInteraction(),
-    dismiss: () => dismissChestEvent(),
+    dismiss: dismissVisibleNotice,
     cycleTarget: () => cycleInteractionFocus(),
     inventory: () => { inventoryModalOpen.value = true },
     skills: () => { skillsModalOpen.value = true },
@@ -9353,7 +9193,15 @@ function keyHandler(event) {
   }
 
   const key = event.key.toLowerCase()
-  if (key === 'escape' && !event.defaultPrevented && dismissChestEvent()) {
+  if (key === 'm' && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey &&
+      !isInHub.value && !heroCombat.value && !chatOpen.value &&
+      (atlasOpen.value || (!topOverlay() && !sideSheetOpen.value && !questPanelOpen.value && !dockGroupOpen.value))) {
+    event.preventDefault()
+    atlasOpen.value = !atlasOpen.value
+    return
+  }
+  if (atlasOpen.value) return
+  if (key === 'escape' && !event.defaultPrevented && dismissVisibleNotice()) {
     event.preventDefault()
     return
   }
@@ -9513,7 +9361,6 @@ onBeforeUnmount(() => {
     combatIntroTimer = null
   }
   clearCombatFxTimers()
-  stopCombatDialogueAnimation()
   stopAllSpriteTickers()
   stopMusicTrack(worldMusic, true)
   stopMusicTrack(battleMusic, true)
@@ -9521,10 +9368,7 @@ onBeforeUnmount(() => {
     clearInterval(tutorialWelcomeTimer)
     tutorialWelcomeTimer = null
   }
-  if (infoTimer.value) {
-    window.clearTimeout(infoTimer.value)
-    infoTimer.value = null
-  }
+  dismissNotice()
   stopMapPlayerMotion()
   stopWorldHeartbeat()
   if (mapAnimTimer.value) {
@@ -9751,38 +9595,66 @@ onBeforeUnmount(() => {
         />
       </GameHud>
 
-      <Transition name="location-toast">
-        <div v-if="locationToast && !activeCombatView" class="location-toast" :class="{ 'location-toast--notice': locationToastNotice }" aria-live="polite">
-          <span class="location-toast-label">{{ locationToastLabel }}</span>
-          <strong class="location-toast-name">{{ locationToast }}</strong>
-          <!-- en arrivant : les règles spéciales de l'étage -->
-          <span v-if="!locationToastNotice && (floorModifiersView.length || floorEventView?.status === 'active' || floorCoopView?.status === 'active')" class="location-toast-mods">
-            <b v-for="modifier in floorModifiersView" :key="modifier.id" :class="{ 'is-hard': modifier.hard }">{{ modifier.name }}</b>
-            <b v-if="floorEventView?.status === 'active'" class="is-event">{{ floorEventView.name }}</b>
-            <b v-if="floorCoopView?.status === 'active'" class="is-coop">{{ floorCoopView.name }}</b>
+      <Transition name="gs-note">
+        <button
+          v-if="!activeCombatView && (chestEvent || infoMessage || infoGains.length || locationToast)"
+          type="button" class="gs-note" :class="{ 'is-trap': chestEvent?.type === 'trap' }"
+          title="Fermer" @click="dismissNotice"
+        >
+          <span class="gs-note__body" role="status">
+            <template v-if="chestEvent">
+              <strong>{{ chestEvent.title }}</strong> {{ chestEvent.desc }}
+            </template>
+            <template v-else-if="infoMessage">{{ infoMessage }}</template>
+            <template v-else-if="infoGains.length">
+              <span v-for="gain in infoGains" :key="gain.key" class="gs-gain"><b>+{{ gain.quantity }}</b><i class="rpg-mat" :style="gain.style"></i>{{ gain.label }}</span>
+            </template>
+            <template v-else>
+              <strong v-if="locationToastNotice || locationToastLabel !== 'Vous êtes en'">{{ locationToastLabel }}</strong>
+              <span>{{ locationToast }}</span>
+              <template v-if="!locationToastNotice">
+                <b v-for="modifier in floorModifiersView" :key="modifier.id" :class="{ 'is-hard': modifier.hard }">{{ modifier.name }}</b>
+                <b v-if="floorEventView?.status === 'active'">{{ floorEventView.name }}</b>
+                <b v-if="floorCoopView?.status === 'active'">{{ floorCoopView.name }}</b>
+              </template>
+            </template>
           </span>
-        </div>
+          <span class="gs-note__close" aria-label="Fermer">×</span>
+        </button>
       </Transition>
 
       <div class="gs-body">
         <div class="gs-stage" :class="{ 'gs-stage--pad-right': controlPrefs.padSide === 'right' }">
-          <article class="gs-map rpg-panel rpg-panel--ornate" :style="{ '--grid-cols': mapViewCols, '--grid-rows': activeMap.height }">
-            <header class="rpg-panel__title">{{ activeMap.name }}</header>
-            <span v-tip="mapClearedView ? 'Niveaux recommandés — il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
-              Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
-            </span>
-            <!-- le bord gauche du cadre : parties de la carte, règles de l'étage (repliées), états du héros. Rien n'est posé sur la carte. -->
-            <div v-if="mapPartView || floorRulesCount || hero.snared || hero.burning || hero.stealth" class="gs-map__edge">
-              <span
-                v-if="mapPartView"
-                v-tip="'Cette carte a deux parties : passe par le bord, là où pointe la flèche'"
-                class="gs-map__part rpg-chip"
-                :aria-label="`Partie ${mapPartView.current} sur ${mapPartView.total}`"
-              >
-                <i v-for="n in mapPartView.total" :key="n" :class="{ 'is-here': n === mapPartView.current }"></i>
+          <article class="gs-map">
+            <button type="button" class="gs-atlas" :aria-label="`Agrandir la carte — ${activeMap.name}`" @click="atlasOpen = true">
+              <MapChart :cols="activeMap.width" :rows="activeMap.height" :cells="mapCells" :hero="hero.position" :party="partyView" />
+              <span class="gs-atlas__star" aria-hidden="true"></span>
+              <svg class="gs-atlas__expand" viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M4 9V4h5m2 0h5v5m0 2v5h-5m-2 0H4v-5" fill="none" stroke="currentColor" stroke-width="2" />
+              </svg>
+            </button>
+            <RpgModal :open="atlasOpen" :title="activeMap.name" width="900px" @close="atlasOpen = false">
+              <MapChart expanded :viewport="mapViewport" :cols="activeMap.width" :rows="activeMap.height" :cells="mapCells" :hero="hero.position" :party="partyView" />
+              <div class="gs-atlas-key">
+                <b class="is-hero" style="--ink-pin: #fff9cd">{{ hero.name }}</b>
+                <span v-for="member in partyView" :key="member.pid" :style="{ '--ink-pin': member.color }">
+                  {{ member.name }} · {{ memberLocation(member) }}
+                </span>
+              </div>
+              <div class="gs-atlas-key">
+                <span class="is-portal" style="--ink-pin: #81baff">Portail</span>
+                <span style="--ink-pin: #b9ff91">PNJ</span>
+                <span class="is-chest" style="--ink-pin: #ffcc5d">Butin</span>
+                <span class="is-enemy" style="--ink-pin: #ff6047">Ennemi</span>
+              </div>
+            </RpgModal>
+            <header class="gs-locale">{{ activeMap.name }}</header>
+            <div class="gs-map__edge">
+              <span v-tip="mapClearedView ? 'Il ne reste aucun monstre sur cette carte' : 'Niveaux recommandés'" class="gs-map__levels rpg-chip" :class="{ 'is-cleared': mapClearedView }">
+                Niv. {{ activeMap.levelRange }}<b v-if="mapClearedView" class="gs-map__cleared"><img :src="GLYPHS.check" alt="" />nettoyée</b>
               </span>
               <!-- les règles de l'étage (déjà annoncées par le bandeau d'arrivée) : une pastille qui se déplie à la demande -->
-              <div v-if="floorRulesCount" ref="rulesEl" class="gs-rules" :class="{ 'is-open': rulesOpen }">
+              <div v-if="floorRulesCount" class="gs-rules" :class="{ 'is-open': rulesOpen }">
                 <button
                   type="button"
                   class="gs-rules__toggle rpg-chip"
@@ -9844,32 +9716,32 @@ onBeforeUnmount(() => {
               <span v-if="hero.burning" class="gs-mod gs-mod--burning rpg-chip is-hard" role="status">Brûlure<span class="gs-mod__more"> :</span> {{ hero.burning.steps }}<span class="gs-mod__more"> pas</span></span>
               <span v-if="hero.stealth" class="gs-mod gs-mod--stealth rpg-chip" role="status">Furtif<span class="gs-mod__more"> :</span> {{ hero.stealth.steps }}<span class="gs-mod__more"> pas</span></span>
             </div>
-          <CaveCanvas
-            :map-id="activeMap.id"
-            :cols="activeMap.width"
-            :view-cols="mapViewCols"
-            :rows="activeMap.height"
-            :cells="mapCells"
-            :player="cavePlayer"
-            :enemies="caveEnemies"
-            :allies="caveAllies"
-            :hazards="caveHazards"
-            :blasts="caveBlasts"
-            :fx="caveFx"
-            :mist="caveMist"
-            :light-radius="caveLightRadius"
-            :night="caveSky.night"
-            :storm="caveSky.storm"
-            :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
-            :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
-            :speech="playerSpeechBubble"
-            :label="`Carte : ${activeMap.name}`"
-            @cell-click="clickCell"
-          />
+            <CaveCanvas
+              :map-id="activeMap.id"
+              :cols="activeMap.width"
+              follow
+              :rows="activeMap.height"
+              :cells="mapCells"
+              :player="cavePlayer"
+              :enemies="caveEnemies"
+              :allies="caveAllies"
+              :hazards="caveHazards"
+              :blasts="caveBlasts"
+              :fx="caveFx"
+              :mist="caveMist"
+              :light-radius="caveLightRadius"
+              :night="caveSky.night"
+              :storm="caveSky.storm"
+              :torch-lit="(hero.visionBoostSteps ?? 0) > 0"
+              :paused="Boolean(heroCombat) || Boolean(heroFallen && spectatorView)"
+              :speech="playerSpeechBubble"
+              :label="`Carte : ${activeMap.name}`"
+              @viewport="mapViewport = $event"
+              @cell-click="clickCell"
+            />
             <div
               v-if="interactionOptions.length"
               class="gs-targets"
-              :class="{ 'gs-targets--top': interactionOptionsOnTop }"
               role="group"
               aria-label="Choisir avec quoi interagir"
             >
@@ -9891,30 +9763,20 @@ onBeforeUnmount(() => {
                 <span>{{ option.name }}</span>
               </button>
             </div>
-            <p v-if="infoMessage || infoGains.length" class="gs-info" :class="{ 'gs-info--top': interactionOptionsOnTop }" role="status">
-              {{ infoMessage }}
-              <span v-for="gain in infoGains" :key="gain.key" class="gs-gain"><b>+{{ gain.quantity }}</b><i class="rpg-mat" :style="gain.style"></i>{{ gain.label }}</span>
-            </p>
           </article>
 
-          <!-- le groupe : une rangée sous la carte (la carte reste entièrement dégagée) -->
-          <aside v-if="partyView.length" class="gs-party" aria-label="Le groupe">
-            <span
-              v-for="member in partyView"
-              :key="member.pid"
-              class="gs-party__member"
-              :class="[`is-${member.state}`, { 'is-elsewhere': !member.here }]"
-              tabindex="0"
-              v-tip="`${member.name} — ${member.here ? member.stateLabel || 'sur ta carte' : member.where + (member.stateLabel ? ', ' + member.stateLabel : '')}`"
+          <aside v-if="partyView.length" class="gs-bearings" aria-label="Le groupe">
+            <button
+              v-for="member in partyView" :key="member.pid"
+              type="button" class="gs-bearing" :style="{ '--ink-pin': member.color }"
+              :aria-label="`${member.name} — ${memberLocation(member)}`"
+              v-tip="`${member.name} — ${memberLocation(member)}`" @click="atlasOpen = true"
             >
-              <img :src="member.icon" alt="" />
-              <span class="gs-party__name">{{ member.name }}</span>
-              <span class="gs-party__hp" :aria-label="`${member.hp} points de vie sur ${member.maxHp}`">
-                <i :style="{ width: `${Math.max(0, Math.min(100, (member.hp / Math.max(1, member.maxHp)) * 100))}%` }"></i>
-                <b>{{ member.hp }}</b>
-              </span>
-              <small v-if="member.stateLabel || !member.here" class="gs-party__where">{{ member.stateLabel || 'ailleurs' }}</small>
-            </span>
+              <i class="gs-bearing__arrow" :class="{ 'is-dot': member.angle == null }" :style="{ rotate: (member.angle ?? 0) + 'rad' }"></i>
+              <strong>{{ member.name }}</strong>
+              <span>{{ member.stateLabel || (member.here ? member.distance + ' pas' : member.where) }}</span>
+              <i class="gs-bearing__life"><i :style="{ width: Math.min(100, 100 * member.hp / Math.max(1, member.maxHp)) + '%' }"></i></i>
+            </button>
           </aside>
 
           <div v-if="!heroCombat" class="gs-controls">
@@ -10407,7 +10269,6 @@ onBeforeUnmount(() => {
           :flee="{ rate: fleeRate, apCost: 2 }"
           :emphasize-end="shouldEmphasizeEndTurn"
           :item-groups="combatItemGroupsView"
-          :dialogue="combatDialogueView"
           :log="combatLogView"
           :highlight="tutorialHighlight ?? ''"
           :scene-style="combatSceneStyle"
@@ -10422,7 +10283,6 @@ onBeforeUnmount(() => {
           @flee="attemptFleeAction"
           @use-item="consumeItem"
           @item-seen="markInventoryItemSeen"
-          @skip-dialogue="skipCombatDialogue"
           @target="selectCombatTargetAction"
           @heal-target="selectHealTargetAction"
           @revive="reviveInCombat"
@@ -10442,7 +10302,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="battle-popups">
-                <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
+                <span v-for="popup in combatPopups.player" :key="popup.id" class="battle-popup" :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</span>
               </div>
               <SummonBadge v-if="heroSummonView" class="battle-pet" :summon="heroSummonView" />
             </div>
@@ -10459,7 +10319,7 @@ onBeforeUnmount(() => {
                 </div>
               </div>
               <div class="battle-popups">
-                <span v-for="popup in combatPopups.enemy" :key="popup.id" class="battle-popup" :class="popup.kind">{{ popup.label }}</span>
+                <span v-for="popup in combatPopups.enemy" :key="popup.id" class="battle-popup" :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</span>
               </div>
             </div>
           </template>
@@ -10528,15 +10388,6 @@ onBeforeUnmount(() => {
         </article>
       </div>
 
-      <Transition name="chest-event-fade">
-        <button v-if="chestEvent" type="button" class="chest-event-overlay" :class="chestEvent.type" @click="dismissChestEvent">
-          <span class="chest-event-close" aria-hidden="true">✕</span>
-          <span class="chest-event-icon" aria-hidden="true">{{ chestEvent.type === 'trap' ? '⚠' : (chestEvent.teleport ? '✵' : '✦') }}</span>
-          <span class="chest-event-title">{{ chestEvent.title }}</span>
-          <span class="chest-event-desc">{{ chestEvent.desc }}</span>
-          <span class="chest-event-hint">{{ compactLayout ? 'Toucher pour fermer' : 'Clic ou Échap pour fermer' }}</span>
-        </button>
-      </Transition>
 
 
 
@@ -10881,6 +10732,8 @@ onBeforeUnmount(() => {
     <!-- La discussion du groupe : sur tous les écrans du jeu, combat compris -->
     <ChatWidget
       v-if="chatAvailable"
+      v-show="!atlasOpen"
+      :class="{ 'chat--explore': !isInHub && !activeCombatView }"
       v-model:open="chatOpen"
       :messages="chatMessages"
       :me="heroId ?? ''"
@@ -11740,7 +11593,8 @@ img[data-rarity="unique"] {
   animation: battler-hit 280ms ease-in-out 1;
 }
 
-.battle-actor[data-state='death'] {
+/* Le coup fatal reste lisible pendant que le combattant s'efface. */
+.battle-actor[data-state='death'] > :not(.battle-popups) {
   animation: battler-death 880ms ease forwards;
 }
 
@@ -11829,11 +11683,13 @@ img[data-rarity="unique"] {
 .battle-actor.player .battle-pet { bottom: 4%; left: -14%; width: 34%; }
 .battle-popups {
   position: absolute;
-  inset: 0;
+  top: 41%;
+  left: 79%;
+  z-index: 5;
   pointer-events: none;
   display: grid;
   justify-items: center;
-  align-content: start;
+  translate: -50% 0;
 }
 
 .battle-popup {
@@ -11844,8 +11700,13 @@ img[data-rarity="unique"] {
   animation: popup-float 900ms ease-out forwards;
 }
 
-.battle-popup.damage {
-  color: #ffd0c4;
+.battle-actor.enemy .battle-popups { left: 21%; }
+.battle-popup.is-critical {
+  color: #ff4436;
+  scale: 1.2;
+}
+.battle-popup.damage:not(.is-critical) {
+  color: #fff7dd;
 }
 
 .battle-popup.heal {
@@ -11954,19 +11815,22 @@ img[data-rarity="unique"] {
 @keyframes battler-death {
   0% {
     opacity: 1;
-    transform: translateY(0) rotate(0deg);
+    translate: 0 0;
+    rotate: 0deg;
     filter: saturate(1);
   }
 
   65% {
     opacity: 0.45;
-    transform: translateY(18px) rotate(4deg);
+    translate: 0 18px;
+    rotate: 4deg;
     filter: saturate(0.55);
   }
 
   100% {
     opacity: 0;
-    transform: translateY(38px) rotate(8deg);
+    translate: 0 38px;
+    rotate: 8deg;
     filter: saturate(0.35);
   }
 }
@@ -12026,7 +11890,7 @@ img[data-rarity="unique"] {
     opacity: 0;
   }
 
-  14% {
+  14%, 70% {
     opacity: 1;
   }
 
@@ -12355,67 +12219,6 @@ img[data-rarity="unique"] {
 /* ----- Modal Compétences (refonte: couleurs jeu, cartes lisibles) ----- */
 
 
-.location-toast {
-  position: fixed;
-  bottom: 72px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 800;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 2px;
-  background: rgba(19, 14, 10, 0.82);
-  border: 1px solid rgba(240, 198, 123, 0.35);
-  border-radius: 0;
-  padding: 8px 18px 9px;
-  pointer-events: none;
-  backdrop-filter: blur(4px);
-}
-.location-toast-label {
-  font-size: 0.82rem;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  color: rgba(240, 198, 123, 0.6);
-}
-.location-toast-name {
-  font-size: 1rem;
-  font-weight: 700;
-  color: #f0c67a;
-  letter-spacing: 0.02em;
-}
-.location-toast-mods {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px 12px;
-  margin-top: 4px;
-  font-size: 0.86rem;
-}
-.location-toast-mods b {
-  color: #a6e3a1;
-  font-weight: 700;
-}
-.location-toast-mods b.is-hard {
-  color: #ff9d8a;
-}
-.location-toast-mods b.is-coop {
-  color: #9fd6ff;
-}
-.location-toast-mods b.is-event {
-  color: #ffd75a;
-}
-.location-toast-enter-active {
-  transition: opacity 0.35s ease, transform 0.35s ease;
-}
-.location-toast-leave-active {
-  transition: opacity 0.6s ease, transform 0.6s ease;
-}
-.location-toast-enter-from,
-.location-toast-leave-to {
-  opacity: 0;
-  transform: translateX(-50%) translateY(10px);
-}
 
 
 .meta-modal li {
@@ -12491,92 +12294,6 @@ img[data-rarity="unique"] {
   }
 }
 
-.chest-event-overlay {
-  position: fixed;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  z-index: 9999;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  padding: 20px 28px;
-  border-radius: 0;
-  text-align: center;
-  width: min(320px, calc(100vw - 32px));
-  border: 2px solid;
-  backdrop-filter: blur(4px);
-  font: inherit;
-  cursor: pointer;
-  appearance: none;
-}
-
-.chest-event-close {
-  position: absolute;
-  top: 6px;
-  right: 10px;
-  font-size: 1rem;
-  line-height: 1;
-  opacity: 0.75;
-}
-
-.chest-event-overlay:hover .chest-event-close,
-.chest-event-overlay:focus-visible .chest-event-close {
-  opacity: 1;
-}
-
-.chest-event-hint {
-  font-size: 0.8rem;
-  opacity: 0.7;
-}
-
-.chest-event-overlay.trap {
-  background: rgba(60, 10, 10, 0.92);
-  border-color: #c0392b;
-  color: #f5c6c0;
-  box-shadow: 0 0 24px rgba(192, 57, 43, 0.5);
-}
-
-.chest-event-overlay.bonus {
-  background: rgba(10, 40, 20, 0.92);
-  border-color: #27ae60;
-  color: #b7f5c8;
-  box-shadow: 0 0 24px rgba(39, 174, 96, 0.5);
-}
-
-.chest-event-icon {
-  font-size: 2rem;
-  line-height: 1;
-}
-
-.chest-event-title {
-  font-size: 1.15rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-}
-
-.chest-event-desc {
-  font-size: 0.95rem;
-  opacity: 0.9;
-  line-height: 1.4;
-}
-
-.chest-event-fade-enter-active {
-  animation: chest-event-in 0.3s ease;
-}
-.chest-event-fade-leave-active {
-  animation: chest-event-out 0.4s ease forwards;
-}
-
-@keyframes chest-event-in {
-  from { opacity: 0; transform: translate(-50%, -46%) scale(0.88); }
-  to   { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-}
-@keyframes chest-event-out {
-  from { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-  to   { opacity: 0; transform: translate(-50%, -54%) scale(0.92); }
-}
 
 /* Challenge Modal */
 .challenge-result.won { color: #7fdd9a; }

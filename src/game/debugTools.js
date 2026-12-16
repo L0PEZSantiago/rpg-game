@@ -159,6 +159,7 @@ export function testTools(engine) {
     {
       title: 'Cartes et lieux',
       tools: [
+        { id: 'atlas', label: 'Caméra et mini-carte', hint: 'Ouvre le plan avec le champ de la caméra et les alliés, sans dévoiler l’étage.' },
         { id: 'assembled', label: 'Étage assemblé', hint: 'Un étage fait de quatre salles et de couloirs.' },
         { id: 'cache', label: 'Cache secrète', hint: 'Te pose à côté du levier qui fait sortir un coffre.' },
         { id: 'forge', label: 'Forge runique', hint: 'Un étage avec une forge runique, toi à côté.' },
@@ -215,6 +216,11 @@ export function runTestTool(ctx, id) {
   if (run.combats?.length) return fail('Pas pendant un combat.')
   const [family, name] = String(id).split(':')
   const many = engine.isGroupCampaign(run)
+
+  if (id === 'atlas') {
+    if (me.phase === 'hub') return fail('Rejoins un étage pour ouvrir la carte.')
+    return { ...ok('Plan de l’étage ouvert.'), openAtlas: true }
+  }
 
   if (family === 'zone') {
     const mapId = name === 'boss_bone_emperor' ? 'whispering_catacombs' : name === 'boss_crypt_warden' ? 'crypts_descendantes' : null

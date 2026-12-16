@@ -2072,3 +2072,69 @@ test('druide et barde — leurs soins vont à l’allié qu’ils choisissent ; 
     assert.ok(ana.hp > 4)
   })
 })
+
+test('un critique identifie la cible pour les deux écrans, sauf si le bouclier absorbe tout', () => {
+  const { engine } = game
+  seeded(31, () => {
+    for (const shield of [false, true]) {
+      const { run, combat, target } = sharedFight()
+      combat.playerEffects.push({ type: 'buff', stat: 'surprise', turns: 2, value: 1 })
+      combat.enemyStats.dodgeChance = combat.enemyStats.parryChance = 0
+      if (shield) combat.enemyEffects.push({ type: 'shield', value: 9999, turns: 2 })
+      assert.ok(engine.playerNormalAttack(run, 'p1').ok)
+      for (const pid of ['p1', 'p2']) {
+        const entry = engine.combatViewOf(run, pid).feed.at(-1)
+        assert.deepEqual(entry.criticals ?? [], shield ? [] : [target.id])
+      }
+    }
+  })
+})
+
+test('le montant critique suit le coup en duel, même quand le combat disparaît', () => {
+  const { engine, data } = game
+  seeded(32, () => {
+    for (const lethal of [false, true]) {
+      const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+      const enemy = run.world.maps[data.MAP_ORDER[0]].enemies.find(entry => entry.alive && !entry.isBoss)
+      engine.startCombat(run, 'p1', enemy)
+      const combat = engine.combatOf(run, 'p1')
+      combat.actor = 'player'
+      combat.playerAp = 6
+      combat.enemyStats.dodgeChance = combat.enemyStats.parryChance = 0
+      combat.playerEffects.push({ type: 'buff', stat: 'surprise', turns: 2, value: 1 })
+      const hp = combat.enemyHp = lethal ? 1 : 1000
+      assert.ok(engine.playerNormalAttack(run, 'p1').ok)
+      const hit = lethal ? run.players.p1.lastCombatHit : combat.duelHit
+      assert.equal(hit.critical, true)
+      assert.equal(hit.amount, lethal ? 1 : hp - combat.enemyHp)
+      assert.equal(hit.id, enemy.id)
+      if (lethal) assert.equal(hit.combatId, combat.id)
+    }
+  })
+})
+
+test('un critique de zone ne colore que les victimes réellement touchées', () => {
+  const { engine } = game
+  seeded(31, () => {
+    const { run, combat } = sharedFight({ withReinforcement: false })
+    combat.enemyTemplateId = 'boss_ash_colossus'
+    combat.enemyCharge = { skillId: 'ash_fault', mult: 1, text: 'Faille de cendre', replies: [] }
+    combat.enemyStats.critChance = 1
+    combat.enemyStats.attack = 20
+    combat.enemyHp = combat.enemyStats.maxHp = 1000
+    combat.playerEffects.push({ type: 'shield', value: 9999, turns: 3 })
+    allEndTurn(run, combat)
+    // Jet intermédiaire pour éviter l'esquive et déclencher le critique malgré son plafond.
+    const random = Math.random
+    try {
+      Math.random = () => .42
+      enemyPhase(run)
+    } finally {
+      Math.random = random
+    }
+    const wave = engine.combatViewOf(run, 'p2').feed.find(entry => entry.targets?.length === 2)
+    assert.deepEqual(wave.criticals, ['p2'])
+    assert.deepEqual(wave.effects.map(e => e.id), ['p2'])
+    assert.ok(wave.effects[0].delta < 0)
+  })
+})

@@ -1,56 +1,198 @@
-/*
- * Écran d'exploration (v2) — mise en page unique bureau / tablette / mobile.
- *
- *   bureau  : bandeau + [ carte | colonne équipement-butin-journal ]
- *   mobile  : bandeau compact, carte pleine largeur, pad + actions sous le pouce,
- *             dock de médaillons en bas, colonne latérale en feuille coulissante.
- *
- * Les sélecteurs sont préfixés `.gs` pour passer devant les règles héritées
- * (scopées) d'App.vue le temps de la migration.
- */
-.gs.gs {
-  --gs-dock-h: 0px;
-  display: grid;
-  gap: calc(var(--px-ui) * 6);
-  max-width: 1500px;
-  margin: 0 auto;
+/* Le monde défile sous un HUD ancré au bord de la fenêtre. */
+.layout.layout:has(> .gs) {
+  padding: 0;
+  min-height: 0;
+  height: 100dvh;
+  overflow: hidden;
 }
 
-.gs-body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(250px, 24vw, 330px);
-  align-items: start;
-  gap: calc(var(--px-ui) * 7);
-}
-
-.gs-stage {
-  display: grid;
-  justify-items: center;
-  gap: calc(var(--px-ui) * 6);
-  min-width: 0;
-}
-
-/* ───────── Carte ───────── */
-.gs .gs-map {
-  /* la carte tient toujours dans la hauteur visible : largeur bornée par le ratio.
-     245px : le bandeau, le cartouche du nom et le cadre — tout le reste est pour la carte */
-  --gs-map-room: calc(100dvh - 245px);
-  /* où commence l'image de la carte sous le cartouche du nom (pour y poser un message) */
-  --gs-view-top: calc(var(--px) * 12);
+.layout .gs.game-screen {
+  --edge-t: max(12px, env(safe-area-inset-top));
+  --edge-b: max(12px, env(safe-area-inset-bottom));
+  --edge-l: max(12px, env(safe-area-inset-left));
+  --edge-r: max(12px, env(safe-area-inset-right));
+  --gs-dock-h: 76px;
+  --gs-dock-w: 0px;
+  --gs-pad: clamp(134px, min(40vw, 21dvh), 182px);
+  --gs-atlas: clamp(154px, 14vw, 220px);
+  --gs-hud: 90px;
+  --gs-feedback: calc(var(--edge-b) + var(--gs-dock-h) + 10px);
   position: relative;
-  box-sizing: border-box;
-  width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 16));
-  min-width: min(100%, 300px);
-  margin-top: calc(var(--px) * 4);
-  padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 1) calc(var(--px-ui) * 1);
+  height: 100%;
+  max-width: none;
 }
 
-.gs-map__levels.rpg-chip {
+.gs .gs-map {
   position: absolute;
-  top: calc(var(--px) * -7);
-  right: calc(var(--px) * 2);
-  z-index: 1;
+  inset: 0;
 }
+
+.gs > .rpg-hud {
+  position: absolute;
+  top: var(--edge-t);
+  left: var(--edge-l);
+  z-index: 6;
+  width: min(33vw, 396px);
+  height: var(--gs-hud);
+}
+.gs .rpg-hud__dock {
+  position: fixed;
+  bottom: var(--edge-b);
+  left: 50%;
+  translate: -50% 0;
+  gap: clamp(4px, .75vw, 14px);
+  padding: 6px 12px;
+  background: linear-gradient(0deg, #120a09ed, #261717d9);
+  box-shadow: inset 0 0 0 2px #2c1913, inset 0 0 0 3px #886039, 0 3px 8px #0009;
+}
+
+.gs-locale {
+  position: absolute;
+  z-index: 2;
+  left: 50%;
+  top: var(--edge-t);
+  translate: -50% 0;
+  max-width: 30vw;
+  text-align: center;
+  font: 700 clamp(1rem, 1.55vw, 1.6rem)/1.2 var(--font-heading);
+  text-shadow: 0 2px 3px #000;
+  color: var(--gold-hi);
+  pointer-events: none;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.gs-locale::after {
+  content: '';
+  display: block;
+  margin-top: 5px;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, #b68039, #ffe09a, #b68039, transparent);
+}
+
+.gs-map__edge {
+  position: absolute;
+  left: 50%;
+  translate: -50% 0;
+  top: calc(var(--edge-t) + 39px);
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gs .gs-atlas {
+  position: absolute;
+  right: calc(var(--edge-r) + var(--gs-dock-w));
+  top: var(--edge-t);
+  width: var(--gs-atlas);
+  z-index: 5;
+  box-sizing: border-box;
+  padding: 5px;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(140deg, #ffe19a, #7a492a 25%, #eeae55 50%, #513020 76%, #ecbf78);
+  box-shadow: inset 0 0 0 1px #fde2a466, inset 0 0 0 3px #241418, 0 0 0 2px #190e0e, 0 5px 12px #08080bbd;
+  cursor: zoom-in;
+  touch-action: manipulation;
+}
+.gs-atlas .map-chart { box-shadow: 0 0 0 1px #080d13; }
+.gs-atlas::before, .gs-atlas::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  background: #d69948;
+  clip-path: polygon(0 0, 15px 0, 15px 3px, 9px 3px, 3px 9px, 3px 15px, 0 15px);
+}
+.gs-atlas::after { rotate: 180deg; }
+.gs-atlas__star {
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 23px;
+  height: 23px;
+  translate: -50% -50%;
+  background: linear-gradient(45deg, #ae6724, #ffdb7b 49%, #fff8cc 50%, #d5994b);
+  clip-path: polygon(50% 0, 62% 38%, 100% 50%, 62% 62%, 50% 100%, 38% 62%, 0 50%, 38% 38%);
+}
+.gs-atlas__expand {
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  translate: -50% 0;
+  background: #1d1720;
+  color: #ffda84;
+  width: 21px;
+  height: 21px;
+  border: 1px solid #efb969;
+  box-shadow: 0 0 0 2px #23120c;
+}
+
+.rpg-modal:has(.gs-atlas-key) { grid-template-columns: minmax(0, 1fr); }
+.rpg-modal__panel:has(.gs-atlas-key) .rpg-panel__title {
+  white-space: normal;
+  max-width: calc(100% - 34px);
+  box-sizing: border-box;
+  font-size: clamp(1rem, 4vw, 1.5rem);
+}
+.gs-atlas-key {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+  margin-top: 12px;
+  font-size: .92rem;
+  overflow-wrap: anywhere;
+}
+.gs-atlas-key > *::before { content: '● '; color: var(--ink-pin); }
+.gs-atlas-key .is-hero::before { content: '✦ '; }
+.gs-atlas-key .is-enemy::before { content: '▲ '; }
+.gs-atlas-key .is-portal::before { content: '⬢ '; }
+.gs-atlas-key .is-chest::before { content: '■ '; }
+
+.gs-bearings {
+  position: absolute;
+  z-index: 4;
+  top: calc(var(--edge-t) + var(--gs-hud) + 42px);
+  left: var(--edge-l);
+  display: grid;
+  gap: 6px;
+}
+
+.gs .gs-bearing {
+  position: relative;
+  display: grid;
+  grid-template-columns: 19px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px;
+  width: clamp(165px, 17vw, 235px);
+  background: #130f10df;
+  border: 1px solid #735637;
+  padding: 6px;
+  border-radius: 0;
+  color: var(--ink-pin);
+  font: 700 .9rem/1.35 var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gs-bearing > strong, .gs-bearing > span {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.gs-bearing > span { max-width: 7em; color: var(--text); font-size: .82rem; }
+.gs-bearing__arrow {
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%, 28% 50%);
+}
+.gs-bearing__arrow.is-dot { clip-path: polygon(50% 14%, 86% 50%, 50% 86%, 14% 50%); }
+.gs-bearing__life { position: absolute; inset: auto 0 0; height: 3px; background: #532320; }
+.gs-bearing__life > i { display: block; height: 100%; background: #e05041; }
 
 /* plus aucun monstre sur la carte : la pastille des niveaux le dit, et le garde affiché */
 .gs-map__levels.rpg-chip.is-cleared {
@@ -71,19 +213,6 @@
   width: calc(var(--px-ui) * 6);
   height: calc(var(--px-ui) * 6);
   image-rendering: pixelated;
-}
-
-/* Carte en deux parties : deux pastilles, celle où l'on se trouve est allumée */
-/* les règles spéciales de l'étage : posées en haut à gauche de la carte, une par ligne */
-/* le bord gauche du cadre : parties de la carte, règles de l'étage (repliées), états du héros — rien sur la carte */
-.gs-map__edge {
-  position: absolute;
-  top: calc(var(--px) * -7);
-  left: calc(var(--px) * 2);
-  z-index: 3;
-  display: flex;
-  align-items: center;
-  gap: calc(var(--px-ui) * 2);
 }
 
 /* les règles de l'étage : une pastille (leur nombre) qui se déplie */
@@ -214,48 +343,53 @@
   filter: brightness(1.15);
 }
 
-.gs-map__part.rpg-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: calc(var(--px-ui) * 2);
-}
-
-.gs-map__part i {
-  width: calc(var(--px-ui) * 5);
-  height: calc(var(--px-ui) * 3);
-  background: var(--wood-900);
-  box-shadow: 0 0 0 var(--px-ui) #000;
-}
-
-.gs-map__part i.is-here {
-  background: var(--gold-hi);
-}
-
-/* le message d'information se pose sur le bas de la carte : il ne déplace rien quand il apparaît */
-.gs-info {
-  position: absolute;
-  right: 0;
-  bottom: calc(var(--px-ui) * 1);
-  left: 0;
-  z-index: 2;
-  margin: 0;
-  padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
-  background: rgba(8, 5, 3, 0.8);
-  color: var(--gold-hi);
-  font-size: 0.95rem;
-  text-align: center;
-  text-shadow: var(--shadow-text);
-  pointer-events: none;
-}
-
 /* des matériaux gagnés (récolte) : une pastille par matériau, sur la même ligne */
-.gs-info:has(.gs-gain) {
+
+.gs .gs-note {
+  position: absolute;
+  z-index: 8;
+  top: calc(var(--edge-t) + 80px);
+  left: 50%;
+  translate: -50% 0;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: calc(var(--px-ui) * 2) calc(var(--px-ui) * 8);
+  gap: 7px;
+  max-width: min(31vw, 440px);
+  min-height: 42px;
+  padding: 5px 5px 5px 13px;
+  border: 1px solid #d59f58;
+  border-left: 4px solid #f7c774;
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px #1e110b, inset 0 0 0 2px #422b21, 0 4px 12px #10090c99;
+  background: linear-gradient(110deg, #332024fa, #150f16f7);
+  color: #fff1cf;
+  font: 600 .95rem/1.3 var(--font-ui);
+  text-align: left;
+  touch-action: manipulation;
+  cursor: pointer;
 }
+.gs .gs-note.is-trap { border-color: #ff755a; }
+.gs-note__body {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  overflow: auto;
+  max-height: 15dvh;
+  overflow-wrap: anywhere;
+}
+.gs-note__body strong { color: #f9cc7e; }
+.gs-note__body > b { color: #85e2ce; font-size: .85rem; }
+.gs-note__body > b.is-hard { color: #ff9a79; }
+.gs-note__close {
+  flex: 0 0 30px;
+  font: 700 1.4rem/30px var(--font-ui);
+  color: #ffdb9a;
+  text-align: center;
+  border-left: 1px solid #805632;
+}
+.gs-note-enter-active, .gs-note-leave-active { transition: opacity 140ms ease; }
+.gs-note-enter-from, .gs-note-leave-to { opacity: 0; }
 
 .gs-gain {
   display: inline-flex;
@@ -281,26 +415,11 @@
   }
 }
 
-/* le héros est dans la moitié basse de la carte : le message passe en haut, pour ne pas le cacher */
-.gs-info.gs-info--top {
-  top: var(--gs-view-top);
-  bottom: auto;
-}
-
-/* …et les pastilles de cible, déjà en haut, descendent d'un cran */
-.gs-map:has(.gs-info--top) .gs-targets--top {
-  top: calc(var(--px-ui) * 16 + 1.9rem);
-}
-
-.gs-map:has(.gs-info--top) .gs-targets:not(.gs-targets--top) {
-  bottom: calc(var(--px-ui) * 8);
-}
-
 /* ───────── Choix de la cible : pastilles posées sur la carte quand plusieurs sont à portée ───────── */
 .gs-targets {
   position: absolute;
   right: calc(var(--px-ui) * 6);
-  bottom: calc(var(--px-ui) * 8);
+  bottom: var(--gs-feedback);
   left: calc(var(--px-ui) * 6);
   z-index: 3;
   display: flex;
@@ -309,16 +428,6 @@
   justify-content: center;
   gap: calc(var(--px-ui) * 3);
   pointer-events: none;
-}
-
-.gs-targets--top {
-  top: calc(var(--px-ui) * 16);
-  bottom: auto;
-}
-
-/* le message d'information occupe la ligne du bas : les pastilles montent d'un cran */
-.gs-map:has(.gs-info) .gs-targets:not(.gs-targets--top) {
-  bottom: calc(var(--px-ui) * 8 + 1.9rem);
 }
 
 .gs .gs-target {
@@ -429,71 +538,37 @@
 
 /* ───────── Contrôles : pad + médaillons d'action ───────── */
 .gs-controls {
+  position: absolute;
+  bottom: calc(var(--edge-b) + 6px);
+  left: var(--edge-l);
+  right: calc(var(--edge-r) + var(--gs-dock-w));
+  z-index: 4;
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: calc(var(--px-ui) * 10);
-  width: 100%;
+  justify-content: space-between;
+  pointer-events: none;
 }
 
+.gs-stage--pad-right .gs-controls { flex-direction: row-reverse; }
+.gs-controls > * { pointer-events: auto; }
+.gs .rpg-pad { --size: var(--gs-pad); opacity: .8; }
+.gs .rpg-pad.is-held { opacity: 1; }
 .gs-controls__actions {
-  display: flex;
-  align-items: flex-end;
-  gap: calc(var(--px-ui) * 6);
+  display: grid;
+  grid-template-areas: 'skill action' 'torch bomb';
+  align-items: center;
+  justify-items: center;
+  gap: 9px;
 }
 
-/* grand écran : les contrôles forment un rail à gauche de la carte */
-@media (min-width: 901px) {
-  /* pas de marge perdue sous la carte : elle descend jusqu'en bas de la fenêtre */
-  .layout.layout:has(> .gs) {
-    padding-bottom: 8px;
-  }
+.gs-controls__actions .gs-torch.gs-bomb { grid-area: bomb; }
+.gs-controls__actions .gs-action { grid-area: action; }
+.gs-controls__actions .gs-skill-box { grid-area: skill; }
+.gs-controls__actions .gs-torch { grid-area: torch; }
 
-  .gs-stage {
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: end;
-  }
-
-  .gs-controls {
-    flex-direction: column-reverse;
-    width: auto;
-    gap: calc(var(--px-ui) * 8);
-    padding-bottom: calc(var(--px) * 4);
-  }
-
-  .gs-controls__actions {
-    flex-direction: column-reverse;
-    align-items: center;
-  }
-
-  .gs .gs-map {
-    grid-column: 2;
-    grid-row: 1;
-    justify-self: center;
-  }
-}
-
-/* souris + grand écran : le clavier suffit, on masque le pad tactile */
 @media (min-width: 901px) and (hover: hover) and (pointer: fine) {
-  .gs-controls__pad {
-    display: none;
-  }
-}
-
-/* tablette tactile, joystick à droite : le rail passe de l'autre côté de la carte */
-@media (min-width: 901px) and (hover: none), (min-width: 901px) and (pointer: coarse) {
-  .gs-stage--pad-right {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .gs .gs-stage--pad-right .gs-map {
-    grid-column: 1;
-  }
-
-  .gs-stage--pad-right .gs-controls {
-    grid-column: 2;
-    grid-row: 1;
-  }
+  .gs-controls__pad { display: none; }
+  .gs .gs-controls { left: auto; }
 }
 
 .gs .gs-action.rpg-ibtn {
@@ -592,6 +667,8 @@
   cursor: pointer;
   transform: none;
 }
+
+.gs-stage--pad-right .gs-skill__help { left: 0; }
 
 .gs .gs-skill__help:hover:enabled {
   background: var(--wood-700);
@@ -895,7 +972,6 @@
 
 /* ───────── Voiles, panneau de quêtes, toast ───────── */
 .gs-veil {
-  display: none;
   position: fixed;
   inset: 0;
   z-index: 44;
@@ -914,35 +990,7 @@
   transition: transform 220ms steps(6);
 }
 
-.gs.gs .location-toast {
-  border: solid transparent;
-  border-width: calc(var(--px-ui) * 5);
-  border-image: var(--img-panel-wood) 8 fill / calc(var(--px-ui) * 8) / 0 repeat;
-  border-radius: 0;
-  background: none;
-  backdrop-filter: none;
-  padding: calc(var(--px-ui) * 1) calc(var(--px-ui) * 8);
-}
-
-.gs.gs .location-toast-name {
-  font-family: var(--font-heading);
-  font-size: 1.5rem;
-  font-weight: 700;
-}
-
 /* un avis (échange fait…) : une phrase entière, plus large et plus petite qu'un nom de lieu */
-.gs.gs .location-toast--notice {
-  width: max-content;
-  max-width: min(520px, calc(100vw - 24px));
-  box-sizing: border-box;
-  text-align: center;
-}
-
-.gs.gs .location-toast--notice .location-toast-name {
-  font-family: var(--font-ui);
-  font-size: 1.15rem;
-  line-height: 1.3;
-}
 
 /* ───────── Dock mobile ───────── */
 .gs-dock-mobile,
@@ -1100,69 +1148,55 @@
 }
 
 /* ═════════ Tablette & mobile ═════════ */
-@media (max-width: 900px) {
-  .layout.layout:has(> .gs) {
-    padding: 4px 0 0;
+@media (max-width: 900px), (max-width: 1100px) and (max-height: 520px) {
+  .layout .gs.game-screen {
+    --edge-t: max(7px, env(safe-area-inset-top));
+    --edge-l: max(7px, env(safe-area-inset-left));
+    --edge-r: max(7px, env(safe-area-inset-right));
+    --edge-b: max(7px, env(safe-area-inset-bottom));
+    --gs-dock-h: calc(68px + env(safe-area-inset-bottom));
+    --gs-atlas: clamp(98px, 30vw, 155px);
+    --gs-hud: 74px;
+    --gs-feedback: calc(var(--gs-dock-h) + var(--gs-pad) + 22px);
   }
 
-  /* le bandeau (vie, mana, or) garde une marge et reste en haut de l'écran quoi qu'il arrive */
-  .gs > .rpg-hud {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-hud);
-    margin: 0 4px;
+  .gs > .rpg-hud { width: min(335px, calc(100% - var(--edge-r) - var(--edge-l) - var(--gs-atlas) - 10px)); }
+  .gs-locale { display: none; }
+  .gs .gs-note {
+    top: calc(var(--edge-t) + max(var(--gs-hud), var(--gs-atlas) * .75) + 49px);
+    width: max-content;
+    max-width: min(380px, 90vw);
+    font-size: .88rem;
   }
-
-  /* colonne flexible : les contrôles sont poussés en bas, sous le pouce */
-  .gs.gs {
-    --gs-dock-h: calc(var(--px-ui) * 34 + env(safe-area-inset-bottom, 0px));
-    /* joystick large, borné par la hauteur pour laisser sa place à la carte */
-    --gs-pad: clamp(132px, min(46vw, 24dvh), 208px);
+  .gs:has(.gs-bearings) .gs-note { margin-top: 45px; }
+  .gs-map__edge {
+    left: auto;
+    right: var(--edge-r);
+    top: calc(var(--edge-t) + max(var(--gs-hud), var(--gs-atlas) * .75 + 3px) + 9px);
+    translate: none;
+    gap: 4px;
+  }
+  .gs-map__edge:has(> .gs-mod) .gs-map__levels,
+  .gs-mod__more { display: none; }
+  .gs-map__edge .rpg-chip { font-size: .82rem; }
+  .gs-bearings {
     display: flex;
-    flex-direction: column;
-    gap: calc(var(--px-ui) * 4);
-    min-height: calc(100dvh - 4px);
-    padding-bottom: var(--gs-dock-h);
-    box-sizing: border-box;
+    right: var(--edge-r);
+    top: calc(var(--edge-t) + max(var(--gs-hud), var(--gs-atlas) * .75) + 47px);
   }
-
-  .gs-body,
-  .gs-stage {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    align-items: center;
-    gap: calc(var(--px-ui) * 4);
-    width: 100%;
+  .gs .gs-bearing {
+    grid-template-columns: 16px minmax(0, 1fr);
+    gap: 0 4px;
+    width: min(30vw, 140px);
+    font-size: .85rem;
+    padding: 3px 4px 5px;
   }
+  .gs-bearing > span { grid-column: 2; }
+  .gs-bearing__arrow { grid-row: span 2; }
 
-  /* la carte va d'un bord à l'autre de l'écran : cadre fin, cartouche du nom plus bas */
-  .gs .gs-map {
-    --gs-map-room: calc(100dvh - 244px - var(--gs-pad));
-    --gs-view-top: calc(var(--px) * 11);
-    width: min(100%, calc(var(--gs-map-room) * var(--grid-cols) / var(--grid-rows) + var(--px) * 8));
-    margin-top: calc(var(--px) * 5);
-    border-width: calc(var(--px) * 4);
-    padding: 0;
-  }
-
-  .gs .gs-map > .rpg-panel__title {
-    margin: calc(var(--px) * -9) auto calc(var(--px) * 1);
-    border-width: calc(var(--px-ui) * 3) calc(var(--px-ui) * 7);
-    font-size: 1.2rem;
-  }
-
-  .gs .rpg-pad {
-    --size: var(--gs-pad);
-  }
-
-  .gs-controls {
-    margin-top: auto;
-    justify-content: space-between;
-    padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5) calc(var(--px-ui) * 4);
-    box-sizing: border-box;
-  }
-
+  .gs-controls { bottom: calc(var(--gs-dock-h) + 12px); }
+  .gs .gs-action.rpg-ibtn { --size: 62px; }
+  .gs .gs-skill.rpg-ibtn { --size: 56px; }
   /* pastilles de cible compactes : icônes seules, l'action de la cible choisie s'écrit au-dessus */
   .gs-targets {
     right: calc(var(--px-ui) * 3);
@@ -1176,6 +1210,7 @@
     min-width: 0;
   }
 
+  .gs .gs-targets__key { display: none; }
   .gs .gs-target {
     flex: none;
     padding: calc(var(--px-ui) * 2) calc(var(--px-ui) * 5);
@@ -1183,35 +1218,6 @@
 
   .gs .gs-target > span {
     display: none;
-  }
-
-  /* gaucher : joystick à droite, boutons d'action à gauche */
-  .gs-stage--pad-right .gs-controls {
-    flex-direction: row-reverse;
-  }
-
-  /* l'interaction et le sort de terrain au-dessus ; dessous, la torche et la bombe */
-  .gs-controls__actions {
-    display: grid;
-    grid-template-areas: 'skill action' 'torch bomb';
-    align-items: center;
-    justify-items: center;
-  }
-
-  .gs-controls__actions .gs-torch.gs-bomb {
-    grid-area: bomb;
-  }
-
-  .gs-controls__actions .gs-action {
-    grid-area: action;
-  }
-
-  .gs-controls__actions .gs-skill-box {
-    grid-area: skill;
-  }
-
-  .gs-controls__actions .gs-torch {
-    grid-area: torch;
   }
 
   .gs .rpg-hud__dock {
@@ -1230,8 +1236,8 @@
     height: var(--gs-dock-h);
     padding: 0 calc(var(--px-ui) * 2) calc(var(--px-ui) + env(safe-area-inset-bottom, 0px));
     box-sizing: border-box;
-    border-top: calc(var(--px-ui) * 4) solid transparent;
-    border-image: var(--img-panel-stone) 8 fill / calc(var(--px-ui) * 8) 0 0 / 0 repeat;
+    background: linear-gradient(0deg, #0b0808f5, #150e0ddd 70%, transparent);
+    text-shadow: 0 2px 3px #000;
   }
 
   /* un médaillon et son nom : toute la case se touche */
@@ -1401,10 +1407,6 @@
     flex: none;
   }
 
-  .gs-veil {
-    display: block;
-  }
-
   /* colonne latérale → feuille coulissante */
   .gs-side {
     position: fixed;
@@ -1435,10 +1437,6 @@
     right: calc(var(--px-ui) * 4);
   }
 
-  .gs.gs .location-toast {
-    bottom: calc(var(--gs-dock-h) + 12px);
-  }
-
   .gs-progress__row {
     grid-template-columns: repeat(5, auto);
     justify-content: start;
@@ -1449,52 +1447,23 @@
   }
 }
 
-/* téléphone : le titre prend la largeur du cadre, les pastilles se rangent au-dessus de lui */
-@media (max-width: 900px) and (orientation: portrait) {
-  /* les pastilles tiennent entre le bandeau et le cartouche du nom : rien ne touche la carte */
-  .gs-map__levels.rpg-chip,
-  .gs-map__edge {
-    top: auto;
-    bottom: calc(100% + var(--px) * 9);
-  }
-
-  /* (leur place : ce que la carte gardait sous elle pour les pastilles, pas un pixel de plus) */
-  .gs .gs-map {
-    margin-top: calc(var(--px) * 4 + 1.7rem);
-  }
-
-  /* un état du héros s'affiche : la pastille des niveaux lui laisse la ligne, et les états se disent en court */
-  .gs-map:has(.gs-map__edge > .gs-mod) .gs-map__levels.rpg-chip,
-  .gs-mod__more {
-    display: none;
-  }
-}
-
-/*
- * Téléphone : dépliée, la liste des règles prend la place du bandeau (vie, mana, or), tout en haut de
- * l'écran. Rien ne descend sur la carte. Le cadre de la carte passe devant le bandeau le temps de la
- * lecture, et la liste a sa propre croix puisqu'elle peut couvrir sa pastille.
- */
 .gs .gs-rules__close.rpg-modal__close {
   display: none;
 }
 
-@media (max-width: 900px) {
-  .gs .gs-map:has(.gs-rules.is-open) {
-    z-index: calc(var(--z-hud) + 1);
-  }
-
+@media (max-width: 900px), (max-width: 1100px) and (max-height: 520px) {
   .gs-rules__list {
-    top: var(--gs-rules-y, auto);
-    left: var(--gs-rules-x, 0);
+    position: fixed;
+    top: var(--edge-t);
+    left: var(--edge-l);
     display: flex;
     flex-wrap: wrap;
     align-content: center;
     align-items: center;
     box-sizing: border-box;
-    width: var(--gs-hud-w, max-content);
+    width: min(500px, calc(100vw - var(--edge-r) - var(--edge-l) - var(--gs-dock-w)));
     max-width: none;
-    min-height: var(--gs-hud-h, 0);
+    min-height: var(--gs-hud);
     padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 22) calc(var(--px-ui) * 3) calc(var(--px-ui) * 4);
     background: var(--wood-900);
     box-shadow: inset 0 0 0 calc(var(--px-ui) * 1) var(--wood-400), 0 0 0 calc(var(--px-ui) * 1) #000;
@@ -1508,14 +1477,9 @@
 }
 
 /* paysage mobile : pad à gauche, carte au centre, actions + dock à droite */
-/* téléphone très court (320 × 568) : la barre garde sa petite hauteur, la carte ne perd rien */
 @media (max-width: 900px) and (orientation: portrait) and (max-height: 600px) {
-  .gs.gs {
+  .layout .gs.game-screen {
     --gs-dock-h: calc(var(--px-ui) * 30 + env(safe-area-inset-bottom, 0px));
-  }
-
-  .gs .gs-map {
-    --gs-map-room: calc(100dvh - 236px - var(--gs-pad));
   }
 
   .gs .gs-dock-btn {
@@ -1523,89 +1487,58 @@
   }
 }
 
-/* téléphone pas très haut : le sort de terrain garde la taille de la torche, pas un pixel de plus sous le joystick */
-@media (max-width: 900px) and (orientation: portrait) and (max-height: 700px) {
-  .gs .gs-skill.rpg-ibtn {
-    --size: calc(var(--px-ui) * 26);
+@media (max-width: 1100px) and (orientation: landscape) and (max-height: 520px) {
+  .layout .gs.game-screen {
+    --gs-dock-w: calc(66px + env(safe-area-inset-right));
+    --gs-dock-h: 0px;
+    --gs-pad: clamp(110px, 35dvh, 156px);
+    --gs-atlas: clamp(94px, 29dvh, 136px);
+    --gs-hud: 70px;
+    --gs-feedback: calc(var(--edge-b) + 4px);
   }
-}
-
-@media (max-width: 900px) and (orientation: landscape) and (max-height: 520px) {
-  .gs.gs {
-    --gs-dock-w: calc(var(--px-ui) * 34 + env(safe-area-inset-right, 0px));
-    --gs-pad: clamp(128px, 42dvh, 176px);
-    padding: 0 var(--gs-dock-w) 0 0;
-    gap: calc(var(--px-ui) * 2);
+  .gs-map__edge { right: calc(var(--edge-r) + var(--gs-dock-w)); }
+  .gs-bearings {
+    top: var(--edge-t);
+    right: calc(var(--gs-atlas) + var(--gs-dock-w) + var(--edge-r) + 10px);
+    left: calc(clamp(205px, 35vw, 292px) + var(--edge-l) + 10px);
+    justify-content: center;
+    gap: 3px;
   }
-
-  .gs-stage {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    justify-items: center;
+  .gs .gs-bearing {
+    min-width: 0;
+    width: auto;
+    flex: 0 1 124px;
+    grid-template-columns: 14px minmax(0, 1fr);
+    gap: 1px;
   }
-
-  .gs-controls {
-    display: contents;
+  .gs .gs-bearing > span {
+    grid-column: 1 / -1;
+    max-width: 100%;
+    text-align: center;
   }
-
-  .gs-controls__pad {
-    grid-column: 1;
-    grid-row: 1;
-    margin-left: calc(var(--px-ui) * 4);
+  .gs .gs-bearing__arrow { grid-row: 1; width: 14px; height: 14px; }
+  .gs .gs-bearing > strong { font-size: .82rem; }
+  .gs .gs-controls { bottom: var(--edge-b); }
+  .gs-controls__actions { gap: 6px; }
+  .gs .gs-target { padding: 3px 5px; }
+  .gs .gs-action.rpg-ibtn { --size: 54px; }
+  .gs .gs-skill.rpg-ibtn, .gs .gs-torch.rpg-ibtn { --size: 48px; }
+  .gs > .rpg-hud { width: clamp(205px, 35vw, 292px); }
+  .gs.gs .gs-note {
+    top: var(--edge-t);
+    margin-top: 0;
+    left: calc(var(--edge-l) + clamp(205px, 35vw, 292px) + 10px);
+    right: calc(var(--edge-r) + var(--gs-atlas) + var(--gs-dock-w) + 10px);
+    width: auto;
+    max-width: none;
+    justify-content: space-between;
+    translate: none;
   }
-
-  .gs .gs-map {
-    --gs-map-room: calc(100dvh - 120px);
-    grid-column: 2;
-    grid-row: 1;
-    margin-top: calc(var(--px) * 4);
-  }
-
-  .gs .gs-map > .rpg-panel__title {
-    margin-top: calc(var(--px) * -8);
-    font-size: 1rem;
-  }
-
-  /* le groupe : posé sur le bord bas du cadre, il ne prend pas de hauteur à la carte */
-  .gs-party {
-    grid-column: 2;
-    grid-row: 1;
-    align-self: end;
-    z-index: 2;
-    margin-bottom: calc(var(--px) * 1);
-  }
-
-  /* (les pastilles du cadre restent en haut : en bas elles sortiraient de l'écran et mordraient sur la carte.
-     Celle des niveaux passe à droite du cadre, pour ne pas couvrir la fin du titre.) */
-  .gs-map__levels.rpg-chip {
-    right: auto;
-    left: calc(100% + var(--px) * 1);
-    white-space: nowrap;
-  }
-
-  .gs-controls__actions {
-    grid-column: 3;
-    grid-row: 1;
-    margin-right: calc(var(--px-ui) * 4);
-  }
-
-  .gs-stage--pad-right .gs-controls__pad {
-    grid-column: 3;
-    margin: 0 calc(var(--px-ui) * 4) 0 0;
-  }
-
-  .gs-stage--pad-right .gs-controls__actions {
-    grid-column: 1;
-    margin: 0 0 0 calc(var(--px-ui) * 4);
-  }
-
-  .gs .gs-action.rpg-ibtn {
-    --size: calc(var(--px-ui) * 30);
-  }
-
-  .gs .gs-skill.rpg-ibtn {
-    --size: calc(var(--px-ui) * 28);
+  .gs.gs:has(.gs-bearings) .gs-note { margin-top: 55px; }
+  .gs .gs-targets {
+    left: calc(var(--edge-l) + var(--gs-pad) + 5px);
+    right: calc(var(--edge-r) + var(--gs-dock-w) + var(--gs-pad) + 5px);
+    font-size: .83rem;
   }
 
   .gs-dock-mobile {
@@ -1615,9 +1548,7 @@
     width: var(--gs-dock-w);
     height: auto;
     padding: calc(var(--px-ui) * 2) env(safe-area-inset-right, 0px) calc(var(--px-ui) * 2) 0;
-    border-top: 0;
-    border-left: calc(var(--px-ui) * 4) solid transparent;
-    border-image: var(--img-panel-stone) 8 fill / 0 0 0 calc(var(--px-ui) * 8) / 0 repeat;
+    background: linear-gradient(270deg, #0b0808f5, #150e0ddd 70%, transparent);
   }
 
   .gs .gs-dock-btn {
@@ -1654,10 +1585,6 @@
   .gs-side {
     right: var(--gs-dock-w);
     max-height: 92dvh;
-  }
-
-  .gs.gs .location-toast {
-    bottom: 12px;
   }
 }
 
@@ -1703,14 +1630,28 @@
   font-weight: 700;
 }
 
-/* ── Le groupe : les autres joueurs de la partie, en bas du cadre de la carte ─── */
-.gs-party {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  max-width: 100%;
-  font-family: var(--font-ui);
+@media (min-width: 901px) and (min-height: 521px), (min-width: 1101px) {
+  .gs-side {
+    position: fixed;
+    inset: 0 0 0 auto;
+    align-content: start;
+    overflow-y: auto;
+    box-sizing: border-box;
+    z-index: 46;
+    padding: 55px 20px 24px;
+    width: clamp(350px, 30vw, 440px);
+    background: var(--img-tex-wood) 0 0 / 96px auto;
+    border-left: 3px solid #84522d;
+    visibility: hidden;
+    translate: 100% 0;
+    transition: translate 180ms steps(6), visibility 0s 180ms;
+  }
+  .gs--side-open .gs-side {
+    translate: 0 0;
+    visibility: visible;
+    transition-delay: 0s;
+  }
+  .gs .gs-side__close { display: block; right: 12px; top: 10px; }
 }
 
 .gs-party__member {
@@ -1764,7 +1705,7 @@
   display: grid;
   place-items: center;
   color: #fff;
-  font-size: 0.74rem;
+  font-size: 0.8rem;
   line-height: 1;
   text-shadow: 0 1px 0 #000, 0 0 3px #000;
 }
@@ -1794,7 +1735,7 @@
   opacity: 0.7;
 }
 
-/* grand écran : le groupe est une carte de la colonne de droite, la rangée sous la carte disparaît */
+/* Détail du groupe dans le volet équipement. */
 .gs-party-list {
   display: grid;
   gap: 6px;
@@ -1838,42 +1779,6 @@
   grid-area: where;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-@media (min-width: 901px) {
-  .gs-stage > .gs-party {
-    display: none;
-  }
-}
-
-@media (max-width: 900px) {
-  .gs-party-card {
-    display: none;
-  }
-}
-
-@media (max-width: 760px), (max-height: 560px) {
-  .gs-party {
-    gap: 4px;
-  }
-
-  .gs-party__member {
-    grid-template-columns: 18px minmax(0, auto) 46px auto;
-    gap: 4px;
-    max-width: 190px;
-    min-height: 26px;
-    padding: 2px 6px;
-    font-size: 0.86rem;
-  }
-
-  .gs-party__member img {
-    width: 18px;
-    height: 18px;
-  }
-
-  .gs-party__hp {
-    height: 12px;
-  }
 }
 
 /* ── Bourse de butin commune, joueur tombé ─────────────────────────────────── */

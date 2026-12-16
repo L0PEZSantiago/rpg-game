@@ -1,3 +1,4 @@
+import { cameraSize, cameraOffset, worldCell } from './camera'
 import { biomeFor } from './biomes'
 import { hash2, seedFromString } from './noise'
 import { ART, renderTerrain, renderVeil } from './terrain'
@@ -14,7 +15,8 @@ import { ART, renderTerrain, renderVeil } from './terrain'
  * La scène est décrite par un simple objet (voir CaveCanvas.vue) : le moteur ne
  * connaît ni Vue ni les règles du jeu.
  *
- * Carte en plusieurs parties : la scène n'en décrit qu'une (`scene.part`). Quand ce numéro
+ * En exploration, le monde entier défile sous le héros. En spectateur,
+ * on garde la vue par partie : la scène n'en décrit qu'une (`scene.part`). Quand ce numéro
  * change sans que la carte change, l'ancienne partie sort par un bord pendant que la nouvelle
  * entre par l'autre, comme une diapositive ; le héros franchit le bord pendant ce temps.
  */
@@ -138,6 +140,9 @@ export function createCaveRenderer(canvas) {
   let terrain = null
   let terrainKey = ''
   let fogKey = ''
+  let pixelRatio = 1
+  let follow = false
+  let offset = { x: 0, y: 0 }
   let tile = 32
   let cols = 0
   let rows = 0
@@ -169,7 +174,7 @@ export function createCaveRenderer(canvas) {
   const wakes = new Map()
   const stats = { frameMs: 0, frames: 0 }
 
-  let hover = null
+  let pointer = null
 
   function image(src) {
     if (!src) return null
@@ -183,12 +188,15 @@ export function createCaveRenderer(canvas) {
     return entry.complete && entry.naturalWidth > 0 ? entry : null
   }
 
-  function resize(cssWidth, nextCols, nextRows, dpr = 1) {
+  function resize(cssWidth, nextCols, nextRows, dpr = 1, viewportHeight = 0) {
     cols = nextCols
     rows = nextRows
-    tile = Math.max(8, Math.floor((cssWidth * dpr) / cols))
-    const width = tile * cols
-    const height = tile * rows
+    follow = viewportHeight > 0
+    const size = follow ? cameraSize(cssWidth, viewportHeight, dpr) : null
+    tile = size?.tile ?? Math.max(8, Math.floor((cssWidth * dpr) / cols))
+    const width = size?.width ?? tile * cols
+    const height = size?.height ?? tile * rows
+    pixelRatio = width / Math.max(1, cssWidth)
     if (canvas.width !== width || canvas.height !== height) {
       canvas.width = width
       canvas.height = height
@@ -201,7 +209,9 @@ export function createCaveRenderer(canvas) {
     veil.height = rows * ART
     haze.width = cols * 2
     haze.height = rows * 2
+    pointer = null
     fogKey = ''
+    return { width: width / tile, height: height / tile }
   }
 
   /* ───────── Décor statique & brouillard ───────── */
@@ -805,10 +815,10 @@ export function createCaveRenderer(canvas) {
 
     ctx.globalCompositeOperation = 'multiply'
     ctx.imageSmoothingEnabled = true
-    ctx.drawImage(light, 0, 0, canvas.width, canvas.height)
+    ctx.drawImage(light, 0, 0, cols * tile, rows * tile)
     ctx.globalCompositeOperation = 'source-over'
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(veil, 0, 0, canvas.width, canvas.height)
+    ctx.drawImage(veil, 0, 0, cols * tile, rows * tile)
 
     // voile chaud additif autour de la flamme
     const bloom = ctx.createRadialGradient((hero.x + 0.5) * tile, (hero.y + 0.35) * tile, 0, (hero.x + 0.5) * tile, (hero.y + 0.35) * tile, scene.lightRadius * tile * 0.8 * flicker)
@@ -816,7 +826,7 @@ export function createCaveRenderer(canvas) {
     bloom.addColorStop(1, 'rgba(255, 120, 40, 0)')
     ctx.globalCompositeOperation = 'lighter'
     ctx.fillStyle = bloom
-    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillRect(0, 0, cols * tile, rows * tile)
     ctx.globalCompositeOperation = 'source-over'
   }
 
@@ -824,7 +834,7 @@ export function createCaveRenderer(canvas) {
   function drawAllyNames(scene) {
     const allies = scene.allies ?? []
     if (!allies.length) return
-    const size = Math.max(10, Math.round(tile * 0.3))
+    const size = follow ? Math.round(Math.max(tile * 0.22, 13 * pixelRatio)) : Math.max(10, Math.round(tile * 0.3))
     ctx.save()
     ctx.font = `700 ${size}px system-ui, sans-serif`
     ctx.textAlign = 'center'
@@ -837,7 +847,7 @@ export function createCaveRenderer(canvas) {
       ctx.lineWidth = Math.max(3, size * 0.32)
       ctx.strokeStyle = 'rgba(20, 10, 4, 0.9)'
       ctx.strokeText(label, cx, y)
-      ctx.fillStyle = ally.dead ? '#c9c9c9' : ally.fighting ? '#ffb199' : '#f6e2b0'
+      ctx.fillStyle = ally.dead ? '#c9c9c9' : ally.fighting ? '#ffb199' : ally.color ?? '#f6e2b0'
       ctx.fillText(label, cx, y)
     }
     ctx.restore()
@@ -929,7 +939,7 @@ export function createCaveRenderer(canvas) {
     }
     ctx.globalCompositeOperation = 'source-over'
     ctx.imageSmoothingEnabled = true
-    ctx.drawImage(haze, 0, 0, canvas.width, canvas.height)
+    ctx.drawImage(haze, 0, 0, cols * tile, rows * tile)
     ctx.imageSmoothingEnabled = false
     for (const cell of scene.cells) {
       if (!cell.discovered) continue
@@ -1138,6 +1148,7 @@ export function createCaveRenderer(canvas) {
     }
 
     // case voisine visée par le pointeur
+    const hover = pointer && worldCell(pointer.x, pointer.y, offset, tile, cols, rows)
     if (hover) {
       const cell = scene.cells[hover.y * cols + hover.x]
       const near = Math.abs(hover.x - hero.toX) + Math.abs(hover.y - hero.toY) === 1
@@ -1794,7 +1805,20 @@ export function createCaveRenderer(canvas) {
     ctx.globalCompositeOperation = 'source-over'
     ctx.globalAlpha = 1
     ctx.imageSmoothingEnabled = false
-    ctx.drawImage(terrain, 0, 0, canvas.width, canvas.height)
+    // Prolonger la roche du brouillard au-delà des bords, sans dupliquer de terrain jouable.
+    if (follow) {
+      const w = cols * tile
+      const h = rows * tile
+      for (let y = Math.floor(-offset.y / h) * h; y < canvas.height - offset.y; y += h) {
+        for (let x = Math.floor(-offset.x / w) * w; x < canvas.width - offset.x; x += w) {
+          if (x || y) ctx.drawImage(veilTexture, x, y, w, h)
+        }
+      }
+      ctx.beginPath()
+      ctx.rect(0, 0, w, h)
+      ctx.clip()
+    }
+    ctx.drawImage(terrain, 0, 0, cols * tile, rows * tile)
     drawWater(scene, now)
     syncGearFx(scene, now)
     drawGearFloor(scene, now)
@@ -1904,14 +1928,22 @@ export function createCaveRenderer(canvas) {
         jolt = { x: Math.round(Math.sin(now / 17) * fade), y: Math.round(Math.cos(now / 13) * fade) }
       }
     }
-    if (jolt) {
+    if (follow) {
+      offset = cameraOffset(canvas.width, canvas.height, tile, hero)
+      if (jolt) {
+        offset.x += jolt.x
+        offset.y += jolt.y
+      }
+      ctx.save()
+      ctx.translate(offset.x, offset.y)
+    } else if (jolt) {
       ctx.fillStyle = '#000'
       ctx.fillRect(0, 0, canvas.width, canvas.height)
       ctx.save()
       ctx.translate(jolt.x, jolt.y)
     }
     drawScene(scene, now, dt, !slide, true)
-    if (jolt) ctx.restore()
+    if (follow || jolt) ctx.restore()
 
     if (slide) {
       const t = clamp01((now - slide.start) / SLIDE_MS)
@@ -1952,12 +1984,10 @@ export function createCaveRenderer(canvas) {
     /** Case sous le pointeur (coordonnées CSS relatives au canvas). */
     cellAt(offsetX, offsetY, cssWidth, cssHeight) {
       if (!cols || !rows) return null
-      const x = Math.floor((offsetX / cssWidth) * cols)
-      const y = Math.floor((offsetY / cssHeight) * rows)
-      return x < 0 || y < 0 || x >= cols || y >= rows ? null : { x, y }
+      return worldCell(offsetX * canvas.width / cssWidth, offsetY * canvas.height / cssHeight, offset, tile, cols, rows)
     },
-    setHover(cell) {
-      hover = cell
+    setHover(x, y, width, height) {
+      pointer = x == null ? null : { x: x * canvas.width / width, y: y * canvas.height / height }
     },
     /** Position affichée du héros, en cases (pour ancrer une bulle de dialogue). */
     heroPosition: () => ({ x: hero.x, y: hero.y }),

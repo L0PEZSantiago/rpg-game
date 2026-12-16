@@ -777,13 +777,36 @@ const COMBAT_FEED_LENGTH = 12
 
 function observeCombatAction(run, pid, side, kind, label, action, targets = null) {
   const combat = combatOf(run, pid)
-  if (!combat || !isGroupCombat(combat)) {
-    return action()
+  if (!combat) return action()
+  // Un jet par cible, même sur une vague de boss. Ni les soins ni les renvois ne
+  // prennent la couleur du coup initial. Les dégâts sont ceux qui traversent la défense.
+  const hits = []
+  function impact(victim, critical, amount) {
+    if (amount <= 0) return
+    const on = side === 'enemy' ? 'member' : 'foe'
+    hits.push({ on, id: on === 'member' ? victim : combat.enemyRefId, critical, amount })
   }
+  const group = isGroupCombat(combat)
+  const participants = [...combat.participants]
+  function perform() {
+    const result = action(impact)
+    if (!hits.length) return result
+    if (!run.combats.includes(combat)) {
+      // La dernière frappe doit aussi atteindre les invités après le retrait du combat.
+      for (const id of participants) {
+        const last = hits.find(hit => hit.on === 'foe' || hit.id === id)
+        if (last && run.players[id]) run.players[id].lastCombatHit = { ...last, combatId: combat.id }
+      }
+    } else if (!group) {
+      combat.duelHit = { ...hits[0], seq: (combat.duelHit?.seq ?? 0) + 1 }
+    }
+    return result
+  }
+  if (!group) return perform()
   const foe = { id: combat.enemyRefId, name: combat.enemyName }
   const members = combat.participants.map((id) => ({ id, hp: playerOf(run, id).hp }))
   const foes = combatFoes(combat).map((entry) => ({ id: entry.enemyRefId, name: entry.enemyName, hp: entry.enemyHp }))
-  const result = action()
+  const result = perform()
   if (!run.combats.includes(combat)) {
     // le combat est fini : l'écran joue sa fin, il n'y a plus de fil à tenir
     return result
@@ -806,8 +829,9 @@ function observeCombatAction(run, pid, side, kind, label, action, targets = null
   if (side === 'tick' && !effects.length) {
     return result
   }
+  const criticals = hits.filter(hit => hit.critical).map(hit => hit.id)
   combat.feedSeq = (combat.feedSeq ?? 0) + 1
-  combat.feed = [...(combat.feed ?? []), { seq: combat.feedSeq, kind, side, pid, foe, label, effects, ...(targets ? { targets } : {}) }].slice(-COMBAT_FEED_LENGTH)
+  combat.feed = [...(combat.feed ?? []), { seq: combat.feedSeq, kind, side, pid, foe, label, effects, ...(criticals.length ? { criticals } : {}), ...(targets ? { targets } : {}) }].slice(-COMBAT_FEED_LENGTH)
   return result
 }
 
@@ -10047,10 +10071,10 @@ function endTurn(run, pid) {
   startTurn(run, pid)
 }
 function applySkill(run, pid, side, skill) {
-  return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', () => withSummon(run, pid, side, skill, () => applySkillNow(run, pid, side, skill)))
+  return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', impact => withSummon(run, pid, side, skill, () => applySkillNow(run, pid, side, skill, impact)))
 }
 
-function applySkillNow(run, pid, side, skill) {
+function applySkillNow(run, pid, side, skill, impact) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   if (!battle) {
@@ -10183,6 +10207,7 @@ function applySkillNow(run, pid, side, skill) {
     const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, damage, defender)
+    impact(pid, rolled.crit, currentHp - result.hp)
 
     if (side === 'player') {
       battle.enemyHp = result.hp
@@ -10244,6 +10269,7 @@ function applySkillNow(run, pid, side, skill) {
       const impactDamage = computeDamage(attacker, defender, impactPowerScaled, bonusPercent, skill.armorPen ?? 0)
       const currentHp = side === 'player' ? battle.enemyHp : me.hp
       const impactResult = takeDamage(currentHp, targetEffects, impactDamage.damage, defender)
+      impact(pid, impactDamage.crit, currentHp - impactResult.hp)
       if (side === 'player') {
         battle.enemyHp = impactResult.hp
       } else {
@@ -10341,6 +10367,7 @@ function applySkillNow(run, pid, side, skill) {
     const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, rolled.damage, defender)
+    impact(pid, rolled.crit, currentHp - result.hp)
     if (side === 'player') {
       battle.enemyHp = result.hp
     } else {
@@ -10380,6 +10407,7 @@ function applySkillNow(run, pid, side, skill) {
     const currentHp = side === 'player' ? battle.enemyHp : me.hp
     const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
     const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
+    impact(pid, damage.crit, currentHp - result.hp)
 
     if (side === 'player') {
       battle.enemyHp = result.hp
@@ -10485,6 +10513,7 @@ function applySkillNow(run, pid, side, skill) {
       const currentHp = side === 'player' ? battle.enemyHp : me.hp
       const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
       const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
+      impact(pid, damage.crit, currentHp - result.hp)
       if (side === 'player') {
         battle.enemyHp = result.hp
       } else {
@@ -10547,10 +10576,10 @@ function applySkillNow(run, pid, side, skill) {
 }
 
 function normalAttackResult(run, pid, side) {
-  return observeCombatAction(run, pid, side, 'attack', 'Attaque', () => withSummon(run, pid, side, null, () => normalAttackNow(run, pid, side)))
+  return observeCombatAction(run, pid, side, 'attack', 'Attaque', impact => withSummon(run, pid, side, null, () => normalAttackNow(run, pid, side, impact)))
 }
 
-function normalAttackNow(run, pid, side) {
+function normalAttackNow(run, pid, side, impact) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   const playerStats = derivedStats(run, pid)
@@ -10622,6 +10651,7 @@ function normalAttackNow(run, pid, side) {
   const currentHp = side === 'player' ? battle.enemyHp : me.hp
   const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
   const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
+  impact(pid, damage.crit, currentHp - result.hp)
 
   if (side === 'player') {
     battle.enemyHp = result.hp
@@ -11608,7 +11638,7 @@ function releaseArea(run, victim, battle, skill, charge) {
   const members = isGroupCombat(battle) ? standingMembers(battle) : [victim]
   const actor = battle.enemyRefId
   const targets = []
-  observeCombatAction(run, victim, 'enemy', 'skill', skill.name, () => {
+  observeCombatAction(run, victim, 'enemy', 'skill', skill.name, impact => {
     payEnemySkill(battle, skill)
     const hp = battle.enemyHp
     for (const pid of members) {
@@ -11620,7 +11650,7 @@ function releaseArea(run, victim, battle, skill, charge) {
       targets.push(pid)
       appendLog(run, pid, safe ? 'Riposte réussie ! La vague perd 80 % de sa puissance.' : 'La vague te frappe de plein fouet.')
       // Garde le calcul habituel (armure, parade, boucliers, renvoi et mort).
-      applySkillNow(run, pid, 'enemy', { ...skill, prepaid: true, power: skill.power * (safe ? 0.2 : 1) })
+      applySkillNow(run, pid, 'enemy', { ...skill, prepaid: true, power: skill.power * (safe ? 0.2 : 1) }, impact)
     }
     if (run.combats.includes(battle) && battle.participants.includes(victim) && !isDownInCombat(run, victim)) bringMemberForward(battle, victim)
   }, targets)

@@ -11,7 +11,7 @@ import { GLYPHS } from '../icons/glyphs'
 import { trimmedIcon } from '../icons/trimIcon'
 
 /**
- * Écran de combat : la scène (plaques de vie, sprites, réplique en cours) et
+ * Écran de combat : la scène (plaques de vie, sprites et impacts) et
  * la barre d'actions en médaillons. Le détail d'une action s'affiche dans le
  * bandeau du bas : au survol / focus à la souris et à la manette ; au doigt,
  * un premier appui choisit l'action, un second la lance.
@@ -21,7 +21,6 @@ import { trimmedIcon } from '../icons/trimIcon'
  *   skills     : [{ id, index, name, description, icon, apCost, manaCost, cooldown, remaining, ready, blocked }]
  *   attack     : { ready, apCost, blocked }      flee : { rate, apCost }
  *   itemGroups : [{ id, label, icon, items: [Case + { effect, usable, reason }] }]
- *   dialogue   : { previous: { text, cls } | null, current: { text, cls } | null, typing }
  *   log        : [{ text, cls }]
  *   highlight  : repère du tutoriel ('actions' | 'endturn' | 'player-ap' | 'enemy-ap')
  *
@@ -43,7 +42,6 @@ const props = defineProps({
   flee: { type: Object, required: true },
   emphasizeEnd: { type: Boolean, default: false },
   itemGroups: { type: Array, default: () => [] },
-  dialogue: { type: Object, default: () => ({ previous: null, current: null, typing: false }) },
   log: { type: Array, default: () => [] },
   highlight: { type: String, default: '' },
   sceneStyle: { type: Object, default: null },
@@ -64,8 +62,6 @@ const props = defineProps({
    *                 auras: états dessinés autour de lui (voir StatusAuras) }]              le héros d'abord
    *   foes      : [{ id, name, rank (numéro si plusieurs ont ce nom, sinon 0), sprite, filter, hp, maxHp, boss,
    *                 selected, flash, acting, popups, auras }]
-   *   banner    : { id, tone: 'self' | 'ally' | 'enemy' | 'tick', actor, label, hitsMe,
-   *                 targets: [{ name, amount, kind, note, mine }] } | null   l'action en cours
    *   canRevive : le héros peut relever un allié à terre
    *   healPick  : le héros choisit l'allié que ses soins visent (druide, barde) en le touchant ;
    *               fighters[].healTarget : celui qu'il a choisi (lui-même par défaut)
@@ -86,7 +82,7 @@ const props = defineProps({
   spriteFit: { type: Function, default: () => ({}) },
 })
 
-const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'skip-dialogue', 'target', 'revive', 'heal-target'])
+const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'target', 'revive', 'heal-target'])
 
 /** Druide, barde : on touche un allié debout pour que les soins aillent à lui (voir group.healPick). */
 function pickHeal(fighter) {
@@ -178,6 +174,12 @@ watch(
   rememberBoxes,
   { flush: 'pre' },
 )
+
+function fallenPosition(target) {
+  const box = lastBoxes.get(target)
+  if (!box) return { display: 'none' }
+  return { left: `${box.x + box.w / 2}px`, top: `${box.y + box.h * .3}px` }
+}
 
 watch(
   () => props.fx?.id ?? 0,
@@ -438,7 +440,7 @@ watch(itemCount, (count) => {
             <span v-if="fighter.turn" class="ps__mark" aria-hidden="true"></span>
             <em v-if="fighter.me" class="ps__you">toi</em>
             <span class="ps__pops" aria-hidden="true">
-              <b v-for="popup in fighter.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+              <b v-for="popup in fighter.popups" :key="popup.id" :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</b>
             </span>
             <span class="ps__sprite-box" :data-fx="`member:${fighter.pid}`" :data-auras="(fighter.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(fighter.sprite, false)">
@@ -483,7 +485,7 @@ watch(itemCount, (count) => {
           >
             <img v-if="foe.selected" class="ps__reticle" :src="GLYPHS.target" alt="" />
             <span class="ps__pops" aria-hidden="true">
-              <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
+              <b v-for="popup in foe.popups" :key="popup.id" :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</b>
             </span>
             <span class="ps__sprite-box" :data-fx="`foe:${foe.id}`" :data-auras="(foe.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(foe.framing || foe.sprite, true)">
@@ -521,35 +523,11 @@ watch(itemCount, (count) => {
       <!-- les animations de compétences, par-dessus toute la scène -->
       <canvas ref="fxCanvas" class="cb__fx" aria-hidden="true"></canvas>
 
-      <!-- combat à plusieurs : l'action en cours, dite en clair (qui, quoi, sur qui, combien) -->
-      <p
-        v-if="group?.banner"
-        :key="group.banner.id"
-        class="cb__banner"
-        :class="[`is-${group.banner.tone}`, { 'hits-me': group.banner.hitsMe }]"
-        role="status"
-        aria-live="polite"
-      >
-        <strong v-if="group.banner.actor" class="cb__banner-actor">{{ group.banner.actor }}</strong>
-        <span v-if="group.banner.label" class="cb__banner-label">{{ group.banner.label }}</span>
-        <template v-if="group.banner.targets.length">
-          <i v-if="group.banner.actor" class="cb__banner-arrow" aria-hidden="true"></i>
-          <span v-for="(target, index) in group.banner.targets" :key="index" class="cb__banner-target" :class="[target.kind, { 'is-mine': target.mine }]">
-            <b>{{ target.name }}</b>
-            <span v-if="target.amount" class="cb__banner-amount">{{ target.amount }}</span>
-            <small v-if="target.note">{{ target.note }}</small>
-          </span>
-        </template>
-      </p>
+      <span v-for="popup in group?.fallen" :key="popup.id" class="ps__pops ps__pops--fallen" :style="fallenPosition(popup.target)" aria-hidden="true">
+        <b :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</b>
+      </span>
 
-      <p v-if="warning && !group?.banner" class="cb__signal" role="status">{{ warning }}</p>
-      <div class="cb__say" @click="emit('skip-dialogue')">
-        <p v-if="dialogue.previous" class="cb__line cb__line--old" :class="dialogue.previous.cls">{{ dialogue.previous.text }}</p>
-        <p v-if="dialogue.current" class="cb__line" :class="dialogue.current.cls" aria-live="polite">
-          {{ dialogue.current.text }}<span v-if="dialogue.typing" class="cb__caret" aria-hidden="true"></span>
-        </p>
-        <p v-else class="cb__line cb__line--old">…</p>
-      </div>
+      <p v-if="warning" class="cb__signal" role="status">{{ warning }}</p>
 
       <button
         type="button"
@@ -1392,7 +1370,7 @@ watch(itemCount, (count) => {
 /* les chiffres sautent au-dessus du bon combattant */
 .ps__pops {
   position: absolute;
-  top: 2px;
+  top: 29%;
   right: 0;
   left: 0;
   z-index: 3;
@@ -1401,8 +1379,11 @@ watch(itemCount, (count) => {
   pointer-events: none;
 }
 
+.ps__pops--fallen { right: auto; translate: -50% 0; z-index: 6; }
+.ps__side--allies .ps__pops { translate: 29% 0; }
+.ps__side--foes .ps__pops { translate: -29% 0; }
+
 .ps__pops b {
-  grid-area: 1 / 1;
   font-size: 1.5rem;
   font-weight: 800;
   line-height: 1;
@@ -1410,8 +1391,10 @@ watch(itemCount, (count) => {
   animation: ps-pop 1050ms ease-out forwards;
 }
 
-.ps__pops .damage {
-  color: #ff8f78;
+.ps__pops .damage { color: #fff7dd; }
+.ps__pops .is-critical {
+  color: #ff4436;
+  scale: 1.2;
 }
 
 .ps__pops .heal {
@@ -1470,81 +1453,6 @@ watch(itemCount, (count) => {
   animation: cb-herald-in 220ms steps(4) 1 reverse;
 }
 
-/* ── le bandeau de l'action en cours, au-dessus de la scène ── */
-.cb.cb .cb__banner {
-  grid-area: actors;
-  align-self: start;
-  justify-self: center;
-  z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: center;
-  gap: 2px 10px;
-  max-width: 96%;
-  margin: 0;
-  padding: 6px 14px;
-  background: rgba(8, 5, 3, 0.92);
-  box-shadow: 0 0 0 var(--px-ui) currentColor, 0 6px 18px rgba(0, 0, 0, 0.6);
-  font-size: 1.08rem;
-  font-weight: 700;
-  line-height: 1.25;
-  text-align: center;
-  pointer-events: none;
-  animation: cb-banner-in 200ms steps(3) 1;
-}
-
-.cb.cb .cb__banner.is-enemy { color: #ff9d8a; }
-.cb.cb .cb__banner.is-ally { color: #9fd0ff; }
-.cb.cb .cb__banner.is-self { color: var(--gold-hi); }
-.cb.cb .cb__banner.is-tick { color: #d9c7a3; }
-
-.cb.cb .cb__banner.hits-me {
-  background: rgba(70, 10, 6, 0.95);
-}
-
-.cb__banner-label {
-  color: var(--text);
-  font-weight: 600;
-}
-
-/* une flèche dessinée : pas de glyphe à trouver dans la police */
-.cb__banner-arrow {
-  align-self: center;
-  width: 18px;
-  height: 10px;
-  background: currentColor;
-  clip-path: polygon(0 35%, 60% 35%, 60% 0, 100% 50%, 60% 100%, 60% 65%, 0 65%);
-}
-
-.cb__banner-target {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  color: var(--text);
-}
-
-.cb__banner-target.is-mine b {
-  color: var(--gold-hi);
-}
-
-.cb__banner-target.damage .cb__banner-amount {
-  color: #ff8f78;
-  font-size: 1.2em;
-  font-weight: 800;
-}
-
-.cb__banner-target.heal .cb__banner-amount {
-  color: #9bf0b0;
-  font-size: 1.2em;
-  font-weight: 800;
-}
-
-.cb__banner-target small {
-  color: var(--text-dim);
-  font-size: 0.85em;
-}
-
 @keyframes cb-coin {
   50% { transform: translateY(-2px); }
 }
@@ -1587,22 +1495,12 @@ watch(itemCount, (count) => {
   to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
 }
 
-@keyframes cb-banner-in {
-  from { opacity: 0; transform: translateY(-6px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 /* téléphone en portrait : la plaque de l'ennemi visé reste courte, la scène garde la place */
 @media (max-width: 760px) {
   .cb.is-group .cb__plate--enemy .cb__aps,
   .cb.is-group .cb__plate--enemy .rpg-bar--mana,
   .cb.is-group .cb__me--foe {
     display: none;
-  }
-
-  .cb.cb .cb__banner {
-    padding: 4px 8px;
-    font-size: 0.98rem;
   }
 
   .cb.cb .cb__phase {
@@ -1719,11 +1617,6 @@ watch(itemCount, (count) => {
     --coin: 30px;
   }
 
-  .cb.cb.is-group .cb__banner {
-    padding: 2px 8px;
-    font-size: 0.9rem;
-  }
-
   .cb.cb.is-group .cb__herald {
     font-size: 1.3rem;
   }
@@ -1763,7 +1656,6 @@ watch(itemCount, (count) => {
 
 @media (prefers-reduced-motion: reduce) {
   .cb__clock.is-urgent,
-  .cb.cb .cb__banner,
   .cb__order-item.is-play .cb__order-coin,
   .ps__mark,
   .ps__reticle,
@@ -2311,44 +2203,7 @@ watch(itemCount, (count) => {
   background: radial-gradient(ellipse calc(var(--cb-actor) * 0.34) calc(var(--cb-actor) * 0.07) at 50% calc(100% - var(--cb-actor) * 0.06), rgba(0, 0, 0, 0.6), transparent);
 }
 
-/* ── réplique en cours ── */
-.cb__say {
-  grid-area: say;
-  display: grid;
-  gap: calc(var(--px-ui) * 1);
-  min-height: 3.1rem;
-  align-content: end;
-  padding: calc(var(--px-ui) * 3) calc(var(--px-ui) * 26) calc(var(--px-ui) * 3) calc(var(--px-ui) * 5);
-  background: rgba(8, 5, 3, 0.72);
-  box-shadow: inset 0 0 0 var(--px-ui) var(--wood-900);
-  cursor: pointer;
-}
-
-.cb.cb .cb__line {
-  margin: 0;
-  color: var(--text);
-  font-size: 1rem;
-  font-weight: 600;
-  line-height: 1.3;
-}
-
-.cb.cb .cb__line--old {
-  overflow: hidden;
-  color: var(--text-faint);
-  font-size: 0.9rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.cb__caret {
-  display: inline-block;
-  width: 0.5em;
-  height: 1em;
-  margin-left: 2px;
-  background: currentColor;
-  vertical-align: text-bottom;
-  animation: cb-caret 0.7s steps(2) infinite;
-}
+/* ── journal à la demande ── */
 
 .cb .log-received { color: var(--hp-hi); }
 .cb .log-heal { color: var(--xp-hi); }
@@ -2357,9 +2212,9 @@ watch(itemCount, (count) => {
 .cb .log-buff { color: #90d0ff; }
 
 .cb .cb__log-btn {
-  position: absolute;
-  right: calc(var(--px-ui) * 7);
-  bottom: calc(var(--px-ui) * 7);
+  grid-area: say;
+  place-self: center end;
+  position: relative;
   display: grid;
   place-items: center;
   width: 40px;
@@ -2796,10 +2651,6 @@ watch(itemCount, (count) => {
   100% { transform: none; }
 }
 
-@keyframes cb-caret {
-  50% { opacity: 0; }
-}
-
 @keyframes cb-warn {
   50% { filter: brightness(1.35); }
 }
@@ -2892,14 +2743,6 @@ watch(itemCount, (count) => {
     flex: 1 1 auto;
     justify-content: flex-start;
   }
-
-  .cb__say {
-    padding-right: calc(var(--px-ui) * 26);
-  }
-
-  .cb.cb .cb__line {
-    font-size: 0.95rem;
-  }
 }
 
 /* ── téléphone en paysage : scène à gauche, actions à droite ── */
@@ -2933,14 +2776,6 @@ watch(itemCount, (count) => {
 
   .cb__turn {
     max-width: none;
-  }
-
-  .cb__say {
-    min-height: 0;
-  }
-
-  .cb.cb .cb__line--old {
-    display: none;
   }
 
   .cb__bar {
@@ -3268,8 +3103,7 @@ watch(itemCount, (count) => {
   .ps {
     flex-direction: column-reverse;
     gap: 6px;
-    /* la place du bandeau de l'action en cours, au-dessus des têtes */
-    padding-top: 30px;
+    padding-top: 12px;
   }
 
   /* ── les ennemis ── */
@@ -3346,6 +3180,8 @@ watch(itemCount, (count) => {
   }
 
   .ps .ps__side--foes .ps__pops {
+    top: 8%;
+    translate: 0;
     right: auto;
     width: var(--foe);
   }
@@ -3454,17 +3290,7 @@ watch(itemCount, (count) => {
     font-size: 1.4rem;
   }
 
-  /* ── le bouton du journal tient dans la réplique (voir plus bas pour sa taille fixe) ── */
-  .cb.is-group .cb__say {
-    padding-inline: calc(var(--px-ui) * 4) calc(var(--px-ui) * 24);
-  }
-
-  .cb.is-group .cb__log-btn {
-    right: calc(var(--px-ui) * 5);
-    bottom: calc(var(--px-ui) * 4);
-    width: 36px;
-    height: 36px;
-  }
+  .cb.is-group .cb__log-btn { width: 36px; height: 36px; }
 
   /* ── la barre d'actions ── */
   .cb__bar {
@@ -3791,73 +3617,6 @@ watch(itemCount, (count) => {
 
 }
 
-/*
- * ══════════ téléphone : le journal garde toujours la même taille ══════════
- * La réplique en cours a sa place réservée, que le texte tienne en un mot ou en trois lignes : la scène
- * au-dessus ne grandit ni ne rétrécit plus à chaque message. Le texte commence toujours au même endroit
- * (il s'écrit lettre à lettre). La réplique d'avant n'est plus affichée ici : sa ligne sert à celle en
- * cours, et tout l'historique est derrière le bouton du journal.
- */
-@media (max-width: 760px), (max-height: 520px) and (min-width: 600px) {
-  .cb__say {
-    --say-line: calc(0.95rem * 1.25);
-    /* en duel : trois lignes (« X lance Y. Z subit N dégâts. » en demande souvent trois) */
-    --say-lines: 3;
-    grid-template-rows: calc(var(--say-line) * var(--say-lines));
-    align-content: start;
-    gap: 0;
-    box-sizing: border-box;
-    height: calc(var(--say-line) * var(--say-lines) + 8px);
-    min-height: 0;
-    overflow: hidden;
-    padding-block: 4px;
-  }
-
-  .cb.cb .cb__line {
-    grid-row: 1;
-    font-size: 0.95rem;
-    line-height: 1.25;
-  }
-
-  .cb.cb .cb__line--old:not(:last-child) {
-    display: none;
-  }
-
-  .cb.cb .cb__line:not(.cb__line--old) {
-    display: -webkit-box;
-    overflow: hidden;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: var(--say-lines);
-  }
-
-  /* à plusieurs, le bandeau dit déjà qui fait quoi : deux lignes suffisent */
-  .cb.is-group .cb__say {
-    --say-lines: 2;
-    height: calc(var(--say-line) * 2 + 4px);
-    padding-block: 2px;
-  }
-}
-
-/* téléphone couché : deux lignes aussi, en duel comme à plusieurs (elles sont plus longues) */
-@media (max-height: 520px) and (min-width: 600px) {
-  .cb__say {
-    --say-lines: 2;
-    height: calc(var(--say-line) * 2 + 4px);
-    padding-block: 2px;
-  }
-
-  .cb.cb .cb__line--old:last-child {
-    display: block;
-  }
-
-  .cb .cb__log-btn {
-    right: calc(var(--px-ui) * 5);
-    bottom: calc(var(--px-ui) * 4);
-    width: 36px;
-    height: 36px;
-  }
-}
-
 @keyframes ps-lunge-up {
   0%, 100% { transform: none; }
   45% { transform: translate(12%, -34%) scale(1.08); }
@@ -3873,8 +3632,7 @@ watch(itemCount, (count) => {
   .cb__torch,
   .cb.cb .cb__warning,
   .cb__end.is-urgent .rpg-btn,
-  .cb .is-tuto,
-  .cb__caret {
+  .cb .is-tuto {
     animation: none;
   }
 }
@@ -3927,11 +3685,6 @@ watch(itemCount, (count) => {
       animation: ps-ice-strike 800ms steps(8);
     }
   }
-  .cb.cb.is-group .ps[data-ice] ~ .cb__banner {
-    gap: 2px 5px;
-    padding: 3px 6px;
-    font-size: 0.85rem;
-  }
   .ps[data-ice] .ps__side--foes .is-golem .ps__name { -webkit-line-clamp: 2; }
   .ps .ps__side--foes:not([data-count='1']) .is-golem .ps__sprite-box { scale: 1.14; }
 }
@@ -3954,12 +3707,11 @@ watch(itemCount, (count) => {
 .cb.cb .cb__warning { overflow-wrap: anywhere; max-width: 100%; }
 .cb .cb__signal { display: none; }
 
-/* Les alertes partagent les lignes réservées au journal sur petit écran. */
+/* Place fixe pour le bouton du journal et les annonces de boss sur petit écran. */
 @media (max-width: 760px), (max-height: 520px) {
   .cb.cb .cb__warning { display: none; }
-  .cb.cb .cb__signal,
-  .cb.cb.is-group .cb__banner,
-  .cb.cb.is-group .ps[data-ice] ~ .cb__banner {
+  .cb .cb__log-btn { width: 36px; height: 36px; }
+  .cb.cb .cb__signal {
     grid-area: say;
     position: relative;
     inset: auto;
@@ -3987,7 +3739,5 @@ watch(itemCount, (count) => {
     color: #ffddbf;
     border-left: 3px solid #ee7045;
   }
-  .cb :is(.cb__signal, .cb__banner) ~ .cb__say .cb__line { visibility: hidden; }
-  .cb.cb .cb__banner:has(.cb__banner-target:nth-of-type(4)) .cb__banner-actor { display: none; }
 }
 </style>

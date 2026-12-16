@@ -508,4 +508,11 @@ function onInputKey(event) {
     transition: none;
   }
 }
+@media (max-width: 1100px) and (orientation: landscape) and (max-height: 520px) {
+  .chat.chat--explore {
+    left: auto;
+    right: calc(74px + env(safe-area-inset-right));
+    top: 46%;
+  }
+}
 </style>

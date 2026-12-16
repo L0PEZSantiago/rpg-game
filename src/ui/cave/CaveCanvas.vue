@@ -14,6 +14,7 @@ import { createCaveRenderer } from './renderer'
  * la vue glisse vers la partie voisine. La taille du cadre ne change pas.
  */
 const props = defineProps({
+  follow: Boolean,
   mapId: { type: String, required: true },
   cols: { type: Number, required: true },
   rows: { type: Number, required: true },
@@ -48,7 +49,7 @@ const props = defineProps({
   label: { type: String, default: 'Carte' },
 })
 
-const emit = defineEmits(['cell-click'])
+const emit = defineEmits(['cell-click', 'viewport'])
 
 const rootRef = ref(null)
 const canvasRef = ref(null)
@@ -134,7 +135,8 @@ const viewMist = computed(() => {
 function fit() {
   const root = rootRef.value
   if (!root || !renderer) return
-  renderer.resize(root.clientWidth, span.value, props.rows, Math.min(window.devicePixelRatio || 1, 2))
+  const viewport = renderer.resize(root.clientWidth, span.value, props.rows, Math.min(window.devicePixelRatio || 1, 2), props.follow ? root.clientHeight : 0)
+  if (props.follow) emit('viewport', viewport)
 }
 
 function loop(now) {
@@ -161,7 +163,7 @@ function loop(now) {
     },
     now,
   )
-  if (props.speech) {
+  if (props.speech && !props.follow) {
     const hero = renderer.heroPosition()
     bubbleStyle.value = {
       left: `${((hero.x + 0.5) / span.value) * 100}%`,
@@ -187,7 +189,9 @@ function onClick(event) {
 }
 
 function onPointerMove(event) {
-  renderer.setHover(event.pointerType === 'touch' ? null : cellFromEvent(event))
+  if (event.pointerType === 'touch') return renderer.setHover(null)
+  const rect = canvasRef.value.getBoundingClientRect()
+  renderer.setHover(event.clientX - rect.left, event.clientY - rect.top, rect.width, rect.height)
 }
 
 onMounted(() => {
@@ -208,7 +212,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div ref="rootRef" class="cave" :style="{ aspectRatio: `${span} / ${rows}` }">
+  <div ref="rootRef" class="cave" :class="{ 'cave--follow': follow }" :style="follow ? null : { aspectRatio: `${span} / ${rows}` }">
     <canvas
       ref="canvasRef"
       class="cave__canvas"
@@ -231,6 +235,18 @@ onBeforeUnmount(() => {
   background: #050403;
   /* arête intérieure du cadre : la grotte semble enchâssée dans le bois */
   box-shadow: 0 0 0 var(--px-ui) #000;
+}
+
+.cave--follow {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  box-shadow: none;
+}
+
+.cave--follow .cave__bubble {
+  left: 50%;
+  top: calc(50% - max(28px, 5dvh, 4vw));
 }
 
 .cave::after {

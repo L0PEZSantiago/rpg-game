@@ -50,13 +50,17 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
         const run = campaign(players)
         const me = run.players.p1
         const logBefore = me.eventLog.length
+        const beforeAtlas = tool.id === 'atlas' ? JSON.stringify(run) : null
         const result = tools.runTestTool({ engine, run, pid: 'p1' }, tool.id)
         const label = `${tool.id} (${players} joueur${players > 1 ? 's' : ''})`
         assert.equal(result.ok, true, `${label} : ${result.message}`)
         assert.ok(result.message.length > 8, `${label} : un message`)
         const state = run.world.maps[me.mapId]
         const [family, name] = tool.id.split(':')
-        if (family === 'mod') {
+        if (tool.id === 'atlas') {
+          assert.equal(result.openAtlas, true)
+          assert.equal(JSON.stringify(run), beforeAtlas)
+        } else if (family === 'mod') {
           assert.deepEqual(state.modifiers, [name], label)
           assert.equal(Boolean(state.storm), name === 'thick_mist', `${label} : la zone claire seulement avec la brume`)
           if (name === 'stalkers') assert.ok(state.enemies.some((enemy) => enemy.stealth), label)
