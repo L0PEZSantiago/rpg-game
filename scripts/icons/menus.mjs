@@ -43,6 +43,13 @@ function book(s, cover, x0 = 4, y0 = 2, w = 15, h = 19) {
   s.rect('gold', x0, y0 + h - 2, 2, 2)
 }
 
+/**
+ * Icônes de menu dessinées à la main, ailleurs que dans ce script : le générateur garde le fichier
+ * tel qu'il est dans assets/Icons/menu/ (le dessin de MENU ne sert alors qu'aux planches).
+ * « bag » : sac sur plaque bleu nuit, 32 × 32, ajouté par la session de refonte graphique le 2026-12-16.
+ */
+export const MENU_HAND_DRAWN = new Set(['bag'])
+
 export const MENU = {
   /** Sac / inventaire : sac de cuir à rabat, boucle dorée, sangles. */
   bag: (s) => {

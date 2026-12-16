@@ -11,7 +11,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { menuBitmap, passiveBitmap } from '../../scripts/icons/compose.mjs'
 import { ACCENT, MAIN } from '../../scripts/icons/motifs.mjs'
-import { MENU } from '../../scripts/icons/menus.mjs'
+import { MENU, MENU_HAND_DRAWN } from '../../scripts/icons/menus.mjs'
 import { PASSIVE_ICONS } from '../../scripts/icons/passives.mjs'
 import { MENU_ICONS, PASSIVE_ICON_IDS } from '../../src/ui/icons/generated-icons.js'
 
@@ -55,6 +55,7 @@ test('les fichiers sont à jour avec les dessins (sinon : node scripts/gen-icons
     assert.ok(expected.equals(actual), `assets/Icons/passives/${id}.png ne correspond plus à son dessin`)
   }
   for (const name of Object.keys(MENU)) {
+    if (MENU_HAND_DRAWN.has(name)) continue // dessinée à la main : le générateur la garde telle quelle
     const expected = menuBitmap(name).png()
     const actual = readFileSync(path.join(ROOT, `assets/Icons/menu/${name}.png`))
     assert.ok(expected.equals(actual), `assets/Icons/menu/${name}.png ne correspond plus à son dessin`)
@@ -94,7 +95,10 @@ test('chaque icône de menu existe et sert : barre du jeu, volet du téléphone,
   for (const [key, src] of Object.entries(MENU_ICONS)) {
     const file = path.join(ROOT, src.replace(/^\//, ''))
     assert.ok(existsSync(file), `${src} existe`)
-    assert.deepEqual(pngSize(file), { width: 24, height: 24 }, key)
+    const size = pngSize(file)
+    const name = src.split('/').pop().replace('.png', '')
+    if (MENU_HAND_DRAWN.has(name)) assert.ok(size.width === size.height && size.width >= 24 && size.width <= 48, `${key} : carrée, ${size.width} px`)
+    else assert.deepEqual(size, { width: 24, height: 24 }, key)
     assert.ok(sources.includes(`MENU_ICONS.${key}`), `l’icône « ${key} » sert dans un menu`)
   }
   // la barre du jeu : chaque entrée prend son icône dans MENU_ICONS (sauf « Héros », qui montre la classe)
@@ -109,5 +113,14 @@ test('chaque icône de menu existe et sert : barre du jeu, volet du téléphone,
   for (const id of ['campaigns', 'coop', 'tutorial', 'lore', 'history']) {
     const entry = more.slice(more.indexOf(`id: '${id}'`), more.indexOf(`id: '${id}'`) + 120)
     assert.match(entry, /icon: MENU_ICONS\.[a-zA-Z]+/, `médaillon « ${id} » de l’écran-titre`)
+  }
+})
+
+test('le générateur garde les icônes de menu dessinées à la main', () => {
+  for (const name of MENU_HAND_DRAWN) {
+    assert.ok(MENU[name], `${name} est une entrée de menu`)
+    const file = path.join(ROOT, `assets/Icons/menu/${name}.png`)
+    assert.ok(existsSync(file), `${file} existe`)
+    assert.ok(!menuBitmap(name).png().equals(readFileSync(file)), `${name} : c'est bien le dessin à la main, pas celui du script`)
   }
 })

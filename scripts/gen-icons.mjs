@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { Bitmap, hex } from './icons/pixel.mjs'
 import { ICON_SIZE as SIZE, menuBitmap, passiveBitmap } from './icons/compose.mjs'
 import { ACCENT, MAIN } from './icons/motifs.mjs'
-import { MENU } from './icons/menus.mjs'
+import { MENU, MENU_HAND_DRAWN } from './icons/menus.mjs'
 import { PASSIVE_ICONS } from './icons/passives.mjs'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -56,11 +56,14 @@ if (problems.length) {
 }
 
 /* ───────────── Dessin ───────────── */
-function writeAll(dir, entries) {
+function writeAll(dir, entries, keep = new Set()) {
+  const kept = [...keep].map((name) => [name, readFileSync(path.join(dir, `${name}.png`))])
   rmSync(dir, { recursive: true, force: true })
   mkdirSync(dir, { recursive: true })
+  for (const [name, png] of kept) writeFileSync(path.join(dir, `${name}.png`), png)
   const seen = new Map()
   for (const [name, bmp] of entries) {
+    if (keep.has(name)) continue
     const png = bmp.png()
     const digest = createHash('sha1').update(bmp.d).digest('hex')
     if (seen.has(digest)) throw new Error(`icônes identiques : ${seen.get(digest)} et ${name}`)
@@ -72,7 +75,7 @@ function writeAll(dir, entries) {
 const passiveEntries = passives.map((passive) => [passive.id, passiveBitmap(PASSIVE_ICONS[passive.id], passive.major)])
 const menuEntries = Object.keys(MENU).map((name) => [name, menuBitmap(name)])
 writeAll(path.join(ICONS, 'passives'), passiveEntries)
-writeAll(path.join(ICONS, 'menu'), menuEntries)
+writeAll(path.join(ICONS, 'menu'), menuEntries, MENU_HAND_DRAWN)
 
 const camel = (name) => name.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
 const generated = `// Généré par scripts/gen-icons.mjs : ne pas modifier à la main.
