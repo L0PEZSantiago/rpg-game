@@ -1,10 +1,11 @@
+import { monsterBrushes } from './monsterDraw.js'
+import { MONSTER_SCORES } from './monsterScores.js'
 /**
  * Animations des compétences en combat, dessinées en gros pixels sur un canevas posé sur la scène.
  * Rien à charger : tout est dessiné ici, comme les bruitages sont synthétisés dans audio/sfx.js.
  *
  *   SKILL_FX[id]            ce que joue une compétence de classe : { fx, sound, aim, stance }
- *   fxForSkill(skill)       la même chose pour n'importe quelle compétence (celles des ennemis sont
- *                           rangées par ce qu'elles font : coup, poison, bouclier, drain…)
+ *   fxForSkill(skill)       la même chose pour n'importe quelle compétence (les compétences du bestiaire ont leur propre partition)
  *   createFxPlayer(canvas)  le lecteur : play(nom, géométrie), renderAt(nom, géométrie, k), clear()
  *
  * Géométrie : { from: boîte, to: [boîtes] } en pixels CSS du canevas ; une boîte = { x, y, w, h },
@@ -319,7 +320,81 @@ const arrowPalette = (tip, fletch) => ({ h: tip, s: '#b08a56', f: fletch })
 const DAGGER_PAL = { h: '#7a5230', g: '#e0a02c', b: '#b9c4dd', B: '#f4f7ff' }
 
 /* ───────── les animations ───────── */
+const iceColors = ['#479dd8', '#95efff', '#ffffff']
+function icicle(ctx, g, x, y, dx, dy, alpha) {
+  for (let i = 0; i < 3; i++) {
+    stroke(ctx, g, x + (i - 1) * g.u, y, x + dx, y + dy, iceColors[i], 1, alpha)
+  }
+}
+
+// La base en schiste se fend puis des arêtes de glace jaillissent en biais.
+function frozenRock(ctx, g, x, y, height, opacity) {
+  const rows = Math.max(1, Math.round(height / g.u))
+  const width = Math.max(1, Math.min(4, Math.round(rows / 4)))
+  for (let j = 0; j < rows; j++) {
+    const ratio = j / rows
+    const radius = Math.round(width * (1 - ratio))
+    const cx = x + g.dir * j * g.u * 0.32
+    const left = cx - radius * g.u
+    const right = cx + radius * g.u
+    const py = y - j * g.u
+    stroke(ctx, g, left, py, right, py, ratio < 0.32 ? '#45435a' : '#3274ad', 1, opacity)
+    if (radius) stroke(ctx, g, left, py, cx, py, ratio < 0.32 ? '#797683' : '#56d5ef', 1, opacity)
+    cell(ctx, g, left, py, ratio < 0.32 ? '#bcb1a3' : '#e3ffff', 1, opacity)
+  }
+}
+
 const FX = {
+  iceSlam: {
+    ms: 800,
+    draw(ctx, k, g, s) {
+      const start = feet(g.from)
+      flash(ctx, g, k, 0.14, 0.53, chest(g.from), [125, 232, 255], 0.55)
+      for (const box of g.to) {
+        const end = feet(box)
+        for (let i = 0; i <= 8; i++) {
+          const t = span(k, 0.47 + i * 0.032, 0.74 + i * 0.032)
+          if (t <= 0 || t >= 1) continue
+          const length = box.h * (0.25 + rnd(s.seed, i) * 0.42) * easeOut(span(t, 0, 0.46))
+          const base = { x: lerp(start.x, end.x, i / 8), y: lerp(start.y, end.y, i / 8) }
+          frozenRock(ctx, g, base.x, base.y, length, 1 - span(t, 0.5, 1))
+          burst(ctx, g, s, t, 0, 1, base, {
+            n: 5, colors: ['#dcc5a6', '#655c64', '#b5c5d1'], id: i + 1,
+            cone: [-2.9, -0.3], reach: 0.28, gravity: 0.2,
+          })
+        }
+        burst(ctx, g, s, k, 0.68, 1, end, { n: 20, colors: iceColors, reach: 0.65, gravity: 0.15 })
+      }
+    },
+  },
+  frostShell: {
+    ms: 800,
+    draw(ctx, k, g) {
+      const p = chest(g.from)
+      for (let i = 0; i < 12; i++) {
+        const a = i * TAU / 12
+        const r = g.from.h * (0.29 + 0.14 * easeOut(k))
+        const x = Math.cos(a) * r
+        const y = Math.sin(a) * r
+        icicle(ctx, g, p.x + x, p.y + y, x * 0.42, y * 0.42, bell(k))
+        stroke(ctx, g, p.x + x, p.y + y, p.x + r * Math.cos(a + TAU / 12), p.y + r * Math.sin(a + TAU / 12), iceColors[1], 1, bell(k))
+      }
+    },
+  },
+  hailstorm: {
+    ms: 800,
+    draw(ctx, k, g, s) {
+      for (const box of g.to) {
+        for (let i = 0; i < 16; i++) {
+          const t = span(k, i * 0.04, 0.35 + i * 0.04)
+          const p = at(box, rnd(s.seed, i), 0.6 + rnd(s.seed, i + 17) * 0.36)
+          const h = box.h * (1 - t)
+          icicle(ctx, g, p.x - h * 0.32, p.y - h, g.u * 2, g.u * 5, bell(t))
+          if (t > 0.8 && t < 1) cell(ctx, g, p.x, p.y, '#ffffff', 3)
+        }
+      }
+    },
+  },
   /* ── mage ── */
   /** Éclair runique : un orbe violet qui file en zigzag, puis un cercle de runes. */
   arcBolt: {
@@ -1279,7 +1354,19 @@ const FX = {
   },
 }
 
-/** Les noms des animations disponibles, et leur durée en millisecondes. */
+/** Gestes du bestiaire, à la cadence des planches. */
+const paintMonster = monsterBrushes({at,feet,chest,span,bell,lerp,easeOut,rnd,sprite,stroke,cell,ring,slash,burst,dome,waves,spikes,streaks,puffs,pillar,glow})
+const byMonster = {}
+const cerberus = {}
+for (const [id,score] of Object.entries(MONSTER_SCORES)){
+ const self=['heal','shell','cry','veil','wall'].includes(score.move)
+ const attack=['cut','bite','dash','slam','spin'].includes(score.move)||id==='guardian_slam'
+ const key='monster-'+id
+ FX[key]={ms:800,draw:paintMonster(score,score.signature)}
+ const table=id.startsWith('cerberus_')||id==='hell_verdict'?cerberus:byMonster
+ table[id]=Object.freeze({fx:key,sound:key,aim:self?'self':'foe',stance:attack?'attack':'cast'})
+}
+
 export const FX_NAMES = Object.keys(FX)
 export const fxDuration = (name) => FX[name]?.ms ?? 0
 
@@ -1332,17 +1419,21 @@ export const SKILL_FX = Object.freeze({
 
 /** Les attaques d'un boss qui a ses propres animations (Cerbère). */
 export const BOSS_FX = Object.freeze({
+  ...cerberus,
   cerberus_bite: spec('tripleBite', 'fx-rip', 'foe', 'attack'),
   cerberus_breath: spec('hellBreath', 'fx-fire'),
-  cerberus_inferno: spec('hellInferno', 'fx-fire'),
+  cerberus_inferno: spec('hellInferno', 'hell-furnace'),
   cerberus_howl: spec('hellHowl', 'fx-dread'),
-  cerberus_pounce: spec('stunHit', 'fx-charge', 'foe', 'attack'),
-  cerberus_frenzy: spec('roar', 'fx-roar', 'self'),
   cerberus_chains: spec('hellChains', 'fx-clang'),
-  cerberus_ashfall: spec('ashRain', 'fx-fire'),
-  cerberus_maw: spec('hellMaw', 'fx-rip', 'foe', 'attack'),
-  cerberus_rush: spec('stunHit', 'fx-charge', 'foe', 'attack'),
-  cerberus_meteors: spec('ashRain', 'fx-fire'),
+  cerberus_ashfall: spec('ashRain', 'hell-embers'),
+  cerberus_maw: spec('hellMaw', 'hell-jaws', 'foe', 'attack'),
+})
+
+export const MONSTER_FX = Object.freeze({
+  ...byMonster,
+  golem_slam: spec('iceSlam', 'ice-slam', 'foe', 'attack'),
+  golem_shell: spec('frostShell', 'ice-shell', 'self'),
+  shard_barrage: spec('hailstorm', 'ice-hail'),
 })
 
 const GENERIC = Object.freeze({
@@ -1364,13 +1455,11 @@ const GENERIC = Object.freeze({
   both: spec('harmony', 'fx-chord', 'both'),
 })
 
-/**
- * L'animation d'une compétence : la sienne si c'est une compétence de classe, sinon celle de ce
- * qu'elle fait (les ennemis en ont une centaine : on les range par effet).
- */
+/** Les effets génériques servent de secours aux compétences non répertoriées. */
 export function fxForSkill(skill) {
   if (!skill) return null
   if (SKILL_FX[skill.id]) return SKILL_FX[skill.id]
+  if (MONSTER_FX[skill.id]) return MONSTER_FX[skill.id]
   if (BOSS_FX[skill.id]) return BOSS_FX[skill.id]
   const status = skill.statusEffect?.kind
   switch (skill.effect) {

@@ -42,6 +42,8 @@ import ReflexTrial from './ui/components/ReflexTrial.vue'
 import SummonBadge from './ui/components/SummonBadge.vue'
 import FieldSkillCard from './ui/components/FieldSkillCard.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
+import { biomeFor } from './ui/cave/biomes'
+import { trialResult } from './game/data/bossTrials'
 import { fxForSkill } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
 import CampScene from './ui/screens/CampScene.vue'
@@ -59,7 +61,7 @@ import WinFrame from './ui/components/WinFrame.vue'
 import { GLYPHS, passiveIcon, skillIcon, statIcon } from './ui/icons/glyphs'
 import { MENU_ICONS } from './ui/icons/generated-icons'
 import { trimmedIcon } from './ui/icons/trimIcon'
-import { audioPrefs, installUiSfx, playSfx } from './ui/audio/sfx'
+import { audioPrefs, installUiSfx, MONSTER_STRIKES, playSfx } from './ui/audio/sfx'
 import { controlPrefs } from './ui/input/controlPrefs'
 import './ui/screens/game-screen.css'
 import {
@@ -138,6 +140,7 @@ import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
+import { CERBERUS_FORMS, MONSTER_SPRITES, monsterSheet, monsterSpritesForSource } from './game/data/monsterSprites.js'
 import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { ARTISANS, BELT_MATERIALS, BUILDINGS, TOOLS, TOOL_IDS, TOOL_MAX_TIER, toolLabel } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
@@ -1388,6 +1391,7 @@ watch(
     const still = (phase) => ({ src: enemyAssetFor(scene.templateId, Math.max(0, phase)), w: 64, h: 64, ground: 60 })
     bossCinematic.value = {
       key,
+      awakening: scene.templateId === 'boss_cerberus',
       phase: scene.phase,
       of: scene.of,
       title: scene.title,
@@ -2255,7 +2259,8 @@ const MAP_PORTAL_SPRITES = {
   back: '/assets/world/PORTAL BLUE-Sheet.png',
 }
 
-const MAP_CHEST_SPRITE = '/assets/world/treasure-chest.png'
+const chestArt = (reward, pose = '') => '/assets/world/' + (reward ? 'reliquary' : 'treasure-chest') + pose + '.png'
+const MAP_CHEST_SPRITE = chestArt(false)
 
 const MATERIAL_ICONS = {
   wood:               { col: 0, row: 0 },
@@ -2302,7 +2307,6 @@ function materialIconStyle(key) {
 }
 
 const MAP_RESOURCE_SPRITES = {
-  tree: { src: '/assets/Environment/Props/Static/tree.png', frames: 1, staticFit: true },
   ore: { src: '/assets/Environment/Props/Static/Rocks.png', frames: 1, crop: [96, 14, 32, 50] },
   herb: { src: '/assets/Environment/Props/Static/Vegetation.png', frames: 1, crop: [0, 0, 32, 32] },
   // une croûte de cristaux au pied de la paroi (planche de huit images : elle scintille)
@@ -2450,13 +2454,16 @@ function playFeedSkillFx(view, entry) {
   if (!spec || actorId == null) return false
   const actor = side === 'player' ? `member:${entry.pid}` : `foe:${entry.foe?.id}`
   let to = [actor]
-  if (spec.aim === 'foe' || spec.aim === 'both') {
+  if (side === 'enemy' && entry.targets?.length) {
+    to = entry.targets.map(id => 'member:' + id)
+  } else if (spec.aim === 'foe' || spec.aim === 'both') {
     to = [side === 'player' ? `foe:${entry.foe?.id}` : `member:${entry.pid}`]
   } else if (spec.aim === 'ally' || spec.aim === 'allies') {
     // ceux que le sort vient de soigner
     const healed = (entry.effects ?? []).filter((effect) => effect.delta > 0 && effect.on === (side === 'player' ? 'member' : 'foe'))
     if (healed.length) to = healed.map((effect) => `${effect.on}:${effect.id}`)
   }
+  if (side === 'enemy') markOf(actor).pose = spec.stance
   emitCombatFx(spec, actor, to)
   return true
 }
@@ -2609,7 +2616,9 @@ function resetCombatFeed() {
 }
 
 function markOf(key) {
-  return (combatMarks[key] ??= { flash: '', acting: false, popups: [] })
+  // Relire le proxy pour que le tout premier geste se termine aussi à l'écran.
+  combatMarks[key] ??= { flash: '', acting: false, popups: [] }
+  return combatMarks[key]
 }
 
 function markView(key) {
@@ -2652,8 +2661,10 @@ function showFeedEntry(entry, lifeMs = 1600) {
   const actingKey = entry.side === 'player' ? `member:${entry.pid}` : entry.side === 'enemy' ? `foe:${entry.foe?.id}` : ''
   if (actingKey) {
     const mark = markOf(actingKey)
+    mark.pose = 'attack'
     mark.acting = true
-    feedTimer(() => { mark.acting = false }, 800)
+    mark.actionSeq = entry.seq
+    feedTimer(() => { if (mark.actionSeq === entry.seq) mark.acting = false }, 800)
   }
 
   // ce que chacun y gagne ou y perd
@@ -2666,6 +2677,10 @@ function showFeedEntry(entry, lifeMs = 1600) {
       const mark = markOf(key)
       const popup = { id: `m${(combatMarkSeed += 1)}`, label: `${kind === 'heal' ? '+' : '−'}${amount}`, kind }
       mark.flash = kind === 'heal' ? 'heal' : 'hit'
+      if (kind === 'damage' && effect.on === 'foe') {
+        mark.hitPose = popup.id
+        feedTimer(() => { if (mark.hitPose === popup.id) mark.hitPose = null }, 260)
+      }
       mark.popups.push(popup)
       feedTimer(() => {
         const index = mark.popups.findIndex((item) => item.id === popup.id)
@@ -2727,7 +2742,8 @@ function showFeedEntry(entry, lifeMs = 1600) {
       animateCombatAction('enemy', entry.kind === 'skill' ? inferSkillAnimationStyle(findCombatSkillByName('enemy', entry.label)) : 'physical')
     } else {
       if (entry.foe?.id === visibleFoe) setActorState('enemy', 'cast', 360)
-      playCombatSound(COMBAT_SOUND_BANK.enemyAttack, entry.pid === me ? 0.2 : 0.1)
+      const source = view.foes?.find(foe => foe.enemyRefId === entry.foe?.id)
+      playMonsterStrike(source?.enemyTemplateId)
     }
   }
 }
@@ -2870,11 +2886,22 @@ const combatGroupView = computed(() => {
   const foeRanks = foeRanksOf(view)
   const foes = (view.foes ?? []).map((foe) => {
     const template = ENEMY_TEMPLATES[foe.enemyTemplateId]
+    const source = enemyAssetFor(foe.enemyTemplateId, foe.patternPhase ?? 0)
+    const art = monsterSheet(source)?.set
+    const mark = combatMarks['foe:' + foe.enemyRefId]
+    const pose = mark?.acting ? mark.pose : mark?.hitPose ? 'hit' : null
     return {
+      action: art?.[pose],
+      poseKey: mark?.acting ? mark.actionSeq : mark?.hitPose,
+      striking: pose === 'attack',
+      iceGolem: art?.id === 'crystal_golem',
+      largeBoss: art?.boss && !template.giant,
+      charging: Boolean(foe.enemyCharge),
       id: foe.enemyRefId,
       name: foe.enemyName,
       rank: foeRanks[foe.enemyRefId] ?? 0,
-      sprite: spriteSetForSource(enemyAssetFor(foe.enemyTemplateId, foe.patternPhase ?? 0)).idle || enemyAssetFor(foe.enemyTemplateId, foe.patternPhase ?? 0),
+      sprite: spriteSetForSource(source).idle || source,
+      framing: art && template.asset,
       filter: template?.spriteFilter ?? '',
       hp: foe.enemyHp,
       maxHp: foe.enemyStats?.maxHp ?? 1,
@@ -3166,7 +3193,7 @@ const spectatorMap = computed(() => {
     enemies: state.enemies
       .filter((enemy) => enemy.alive && enemyInSight(run.value, pid, enemy))
       .map((enemy) => {
-        const asset = ENEMY_TEMPLATES[enemy.templateId]?.asset ?? ''
+        const asset = mapMonsterSet(enemy)?.['map-idle'] ?? ENEMY_TEMPLATES[enemy.templateId]?.asset ?? ''
         return { id: enemy.id, src: asset, frames: spriteFrameCountForSource(asset, 4), x: enemy.x, y: enemy.y, walking: false }
       }),
     // les autres joueurs de sa carte — dont le corps du héros de cet appareil, s'il est tombé là
@@ -3345,12 +3372,19 @@ const combatSpriteScale = computed(() => {
   const enemyOccupied = Math.max(1, combatSpriteMeta.enemy.occupiedHeight)
   const enemyAutoScale = (playerOccupied / enemyOccupied) * playerScale * 0.98
   const enemySource = combatSpriteMeta.enemy.src || combatEnemyVisual.value?.asset || ''
-  const enemyMaxScale = enemySource.includes('/sprites/spider/') ? 1.42 : 1
-  const enemyMinScale = enemySource.includes('/sprites/spider/') ? 0.92 : 0.58
-  // Cerbère est un géant : presque deux fois la taille du héros, et il grandit encore à chaque phase
-  const enemyScale = enemySource.includes('/sprites/cerberus/')
-    ? Math.max(1.3, Math.min(2.6, enemyAutoScale * (1.8 + 0.14 * (heroCombat.value?.patternPhase ?? 0))))
-    : Math.max(enemyMinScale, Math.min(enemyMaxScale, enemyAutoScale))
+  // Échelle constante entre les poses, même quand un bras se lève.
+  const monster = monsterSheet(enemySource)?.set
+  if (monster?.id === 'boss_cerberus') {
+    const size = compactLayout.value ? 1.54 : 1.65
+    return { player: playerScale, enemy: size + 0.09 * (heroCombat.value?.patternPhase ?? 0) }
+  }
+  if (monster) {
+    const scale = monster.id === 'crystal_golem' ? 1.65 : monster.boss ? 1.48 : 1.14
+    return { player: playerScale, enemy: scale }
+  }
+  const enemyMaxScale = 1
+  const enemyMinScale = 0.58
+  const enemyScale = Math.max(enemyMinScale, Math.min(enemyMaxScale, enemyAutoScale))
   return {
     player: playerScale,
     enemy: enemyScale,
@@ -3439,19 +3473,16 @@ function guessSpriteFrames(width, height) {
   }
 }
 
+function mapMonsterSet(enemy) {
+  return enemy.templateId === 'boss_cerberus' ? CERBERUS_FORMS[enemy.phase ?? 0] : MONSTER_SPRITES[enemy.templateId]
+}
+
 function spriteFrameCountForSource(source, fallback = 4) {
   if (!source || typeof source !== 'string') {
     return fallback
   }
-  if (source.includes('/sprites/spider/spider-idle.png')) {
-    return 5
-  }
-  if (source.includes('/sprites/spider/spider-death.png')) {
-    return 4
-  }
-  if (source.includes('/sprites/cerberus/')) {
-    return 6
-  }
+  const sheet = monsterSheet(source)
+  if (sheet) return sheet.frames
   return fallback
 }
 
@@ -3563,37 +3594,6 @@ function bodyASpriteSet() {
   }
 }
 
-function standardSpriteSetFromIdle(source) {
-  if (!source) {
-    return { idle: '', attack: '', cast: '', hit: '', death: '' }
-  }
-  if (source.includes('/sprites/spider/')) {
-    return {
-      idle: source,
-      attack: source,
-      cast: source,
-      hit: source,
-      death: source.replace('spider-idle.png', 'spider-death.png'),
-    }
-  }
-  if (source.includes('/Idle/Idle-Sheet.png')) {
-    return {
-      idle: source,
-      attack: source.replace('/Idle/Idle-Sheet.png', '/Run/Run-Sheet.png'),
-      cast: source.replace('/Idle/Idle-Sheet.png', '/Run/Run-Sheet.png'),
-      hit: source.replace('/Idle/Idle-Sheet.png', '/Run/Run-Sheet.png'),
-      death: source.replace('/Idle/Idle-Sheet.png', '/Death/Death-Sheet.png'),
-    }
-  }
-  return {
-    idle: source,
-    attack: source,
-    cast: source,
-    hit: source,
-    death: source,
-  }
-}
-
 function spriteSetForSource(source) {
   if (!source) {
     return { idle: '', attack: '', cast: '', hit: '', death: '' }
@@ -3606,7 +3606,7 @@ function spriteSetForSource(source) {
   if (source.includes('/Body_A/Animations/')) {
     return bodyASpriteSet()
   }
-  return standardSpriteSetFromIdle(source)
+  return monsterSpritesForSource(source)
 }
 
 function spriteStateKey(side) {
@@ -3634,6 +3634,7 @@ function spriteSourceForSide(side) {
 
 function setCombatSpriteSet(side, source) {
   const set = spriteSetForSource(source)
+  if (monsterSheet(source)) for (const pose of [set.attack, set.cast, set.hit, set.death]) loadSpriteMeta(pose)
   combatSpriteSet[side].idle = set.idle
   combatSpriteSet[side].attack = set.attack
   combatSpriteSet[side].cast = set.cast
@@ -3648,6 +3649,11 @@ const HERO_ACTION_MS = HERO_ACTION_TICK_MS * 8 - 12
 
 function spriteTickRate(side) {
   const state = actorStateRef(side).value
+  if (monsterSheet(combatSpriteSet[side].idle)) {
+    if (state === 'attack' || state === 'cast') return 80
+    if (state === 'hit') return 52
+    if (state === 'death') return 80
+  }
   if (side === 'player' && (state === 'attack' || state === 'cast') && isHeroSprite(combatSpriteSet.player.idle)) {
     return HERO_ACTION_TICK_MS
   }
@@ -3728,7 +3734,7 @@ function battleSpriteViewportStyle(side) {
 function battleSpriteTransformStyle(side) {
   const scale = combatSpriteScale.value[side] ?? 1
   const xScale = side === 'enemy' ? -scale : scale
-  const feetShift = (combatSpriteMeta[side].bottomGapRatio ?? 0) * scale * 100
+  const feetShift = (monsterSheet(combatSpriteMeta[side].src) ? 0.25 : combatSpriteMeta[side].bottomGapRatio ?? 0) * scale * 100
   return {
     transform: `translateY(${feetShift}%) scale(${xScale}, ${scale})`,
   }
@@ -3961,6 +3967,7 @@ function enterNextFoe() {
 }
 
 function setActorState(side, state, holdMs = 300) {
+  if (monsterSheet(combatSpriteSet[side].idle) && ['attack', 'cast'].includes(state)) holdMs = 795
   const stateRef = actorStateRef(side)
   if (stateRef.value === 'death' && state !== 'death') {
     return
@@ -4058,6 +4065,12 @@ function inferSkillAnimationStyle(skill) {
   return 'physical'
 }
 
+function playMonsterStrike(templateId) {
+  const sound = MONSTER_STRIKES[templateId]
+  if (sound) playSfx(sound)
+  else playCombatSound(COMBAT_SOUND_BANK.enemyAttack, 0.18)
+}
+
 function animateCombatAction(side, style = 'physical', delayMs = 0) {
   const targetSide = side === 'player' ? 'enemy' : 'player'
   queueCombatFx(() => {
@@ -4080,7 +4093,7 @@ function animateCombatAction(side, style = 'physical', delayMs = 0) {
     if (side === 'player') {
       playCombatSound(COMBAT_SOUND_BANK.playerAttack, 0.21)
     } else {
-      playCombatSound(COMBAT_SOUND_BANK.enemyAttack, 0.22)
+      playMonsterStrike(combatEnemyVisual.value?.id)
     }
   }, delayMs)
 }
@@ -4340,13 +4353,9 @@ watch(
   { immediate: true },
 )
 
-watch(
-  () => [combatPlayerState.value, combatEnemyState.value],
-  () => {
-    setCombatSpriteSource('player', spriteSourceForSide('player'))
-    setCombatSpriteSource('enemy', spriteSourceForSide('enemy'))
-  },
-)
+// Un impact sur la cible ne doit pas recommencer le geste de l'attaquant.
+watch(combatPlayerState, () => setCombatSpriteSource('player', spriteSourceForSide('player')))
+watch(combatEnemyState, () => setCombatSpriteSource('enemy', spriteSourceForSide('enemy')))
 
 watch(
   () => Boolean(activeCombatView.value),
@@ -4986,7 +4995,7 @@ const mapEnemyTokens = computed(() => {
     .map((e) => ({
       id: e.id,
       templateId: e.templateId,
-      asset: enemyAssetFor(e.templateId, e.phase ?? 0),
+      asset: mapMonsterSet(e)?.[mapEnemyVisuals[e.id].walking ? 'map-walk' : 'map-idle'] ?? enemyAssetFor(e.templateId, e.phase ?? 0),
       // ce qu'on lit au-dessus de sa tête : un élite, un dormeur, le geôlier qui porte la clé
       mark: e.elite ? 'elite' : e.stealth ? 'stealth' : e.asleep ? 'asleep' : e.jailer && state.event?.kind === 'prisoner' && !state.event.key ? 'jailer' : e.runeCarrier ? 'rune' : null,
       ...mapEnemyVisuals[e.id],
@@ -5209,7 +5218,7 @@ function avatarFitStyle(source, { flip = false, fill = 0.84 } = {}) {
   }
 }
 
-function buildMapCellSprite(cell) {
+function buildMapCellSprite(cell, mapId) {
   if (!cell.discovered) {
     return null
   }
@@ -5262,6 +5271,9 @@ function buildMapCellSprite(cell) {
     }
   }
   if (cell.resource) {
+    if (cell.resource.type === 'tree') {
+      return { src: '/assets/world/tree-' + biomeFor(mapId).name + '.png', frames: 1, className: 'entity-resource' }
+    }
     const resSpr = MAP_RESOURCE_SPRITES[cell.resource.type] ?? { src: '/assets/Environment/Props/Animated/Pan_03-Sheet.png', frames: 12 }
     return {
       src: resSpr.src,
@@ -5281,9 +5293,9 @@ function buildMapCellSprite(cell) {
   }
   if (cell.chestFxFrame != null) {
     return {
-      src: MAP_CHEST_SPRITE,
-      frames: 1,
-      frame: 0,
+      src: chestArt(cell.chestReward, '-opening'),
+      frames: 8,
+      frame: cell.chestFxFrame,
       className: 'entity-chest opening',
     }
   }
@@ -5291,7 +5303,7 @@ function buildMapCellSprite(cell) {
     // une bourse posée là : quelques pièces, pas un coffre
     if (cell.chest.purse) return { src: MAP_PURSE_SPRITE, frames: 8, className: 'entity-chest entity-purse' }
     return {
-      src: MAP_CHEST_SPRITE,
+      src: chestArt(cell.chest.reward),
       frames: 1,
       frame: 0,
       className: 'entity-chest',
@@ -5642,6 +5654,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         hasBackPortal,
         hasCampPortal,
         chestFxFrame,
+        chestReward: hasChestFx && fx.reward,
         player: px === x && py === y,
         inAgro,
         lever,
@@ -5649,7 +5662,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         justOpened,
       }
       cell.lootBag = lootBag
-      cell.sprite = buildMapCellSprite(cell)
+      cell.sprite = buildMapCellSprite(cell, map.id)
       rows.push(cell)
     }
   }
@@ -7233,7 +7246,8 @@ async function openChestAction() {
   if (!result.ok) {
     setInfo(result.reason)
   } else if (result.chest) {
-    openedChestFx.value = {
+    openedChestFx.value = result.chest.purse ? null : {
+      reward: Boolean(result.chest.reward),
       mapId: hero.value.mapId,
       x: result.chest.x,
       y: result.chest.y,
@@ -7242,6 +7256,7 @@ async function openChestAction() {
     playUiSound(UI_SOUND_BANK.chestOpen, 0.3)
     if ((result.gold ?? 0) > 0 || result.loots?.length > 0 || result.materials?.length > 0) {
       lootModal.value = {
+        chestIcon: result.chest.purse ? null : chestArt(result.chest.reward, '-opening'),
         enemyName: 'Coffre ouvert',
         xp: 0,
         gold: result.gold,
@@ -8855,7 +8870,18 @@ const combatDialogueView = computed(() => {
 const combatLogView = computed(() => combatLogEntries.value.map((text) => ({ text: normalizeCombatLog(text), cls: combatLogClasses(text) })))
 
 const combatWarning = computed(() => {
-  const charge = heroCombat.value?.enemyCharge
+  const battle = heroCombat.value
+  if (!battle) return ''
+  const foes = battle.foes ?? [battle]
+  const trials = foes.filter(foe => foe.enemyCharge?.replies)
+  if (trials.length) {
+    return trials.map(foe => {
+      const charge = foe.enemyCharge
+      const { safe, progress } = trialResult(charge, heroId.value, foe.enemyHp, hero.value.mana, stats.value.maxMana, battle.playerAp)
+      return [safe ? 'Zone ✓ −80 %' : 'Zone', charge.text, progress].filter(Boolean).join(' · ')
+    }).join(' / ')
+  }
+  const charge = battle.enemyCharge ?? foes.find(foe => foe.enemyCharge)?.enemyCharge
   return charge ? `${charge.text} Attaque puissante au prochain tour !` : ''
 })
 
@@ -9022,6 +9048,7 @@ const lootView = computed(() => {
   if (!loot || !run.value) return null
   return {
     // à plusieurs, un combat peut compter plusieurs ennemis : le titre reste court
+    chestIcon: loot.chestIcon,
     source: loot.group && String(loot.enemyName ?? '').includes(',') ? `${String(loot.enemyName).split(',').length} ennemis vaincus` : (loot.enemyName ?? ''),
     banner: loot.banner ?? (loot.bag ? 'Son butin est resté sur place : fouille la bourse sur la carte.' : ''),
     xp: loot.xp ?? 0,
@@ -10421,7 +10448,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template #enemy>
-            <div :key="`foe-${combatEnemyEntrance}`" class="battle-actor enemy" :class="{ 'is-arriving': combatEnemyEntrance > 0 }" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
+            <div :key="`foe-${combatEnemyEntrance}`" class="battle-actor enemy" :class="{ 'is-cerberus': combatEnemyVisual?.giant, 'is-arriving': combatEnemyEntrance > 0, 'is-charging': heroCombat?.enemyCharge }" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
               <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
                 <img class="battle-sprite-strip" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt=""
                   :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
@@ -10931,7 +10958,7 @@ onBeforeUnmount(() => {
     <Transition name="tuto-tip-slide">
       <div v-if="tutorialTip && run?.metadata?.isTutorial && !heroCombat" class="tuto-tip-card">
         <div class="tuto-tip-card-inner">
-          <div v-if="tutorialTip.icon.startsWith('/') && tutorialTip.icon.includes('Sheet')" class="tuto-tip-sprite-wrap">
+          <div v-if="tutorialTip.icon.startsWith('/') && (tutorialTip.icon.includes('Sheet') || monsterSheet(tutorialTip.icon))" class="tuto-tip-sprite-wrap">
             <img :src="tutorialTip.icon" alt="" class="tuto-tip-sprite-img" />
           </div>
           <img v-else-if="tutorialTip.icon.startsWith('/')" class="tuto-tip-icon-img" :src="tutorialTip.icon" alt="" />
@@ -12794,6 +12821,10 @@ img[src$="anneau.png"] {
   box-shadow: none;
   gap: calc(var(--px-ui) * 5);
   padding: calc(var(--px-ui) * 5) calc(var(--px-ui) * 16) calc(var(--px-ui) * 8);
+}
+
+@media (max-width: 760px) and (orientation: portrait) {
+  .battle-actor.enemy.is-cerberus { translate: -9% 0; }
 }
 
 /* acteurs et effets rendus dans CombatScreen (côté du sprite : --cb-actor) */

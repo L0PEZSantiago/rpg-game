@@ -1,0 +1,533 @@
+<!doctype html>
+<html lang="fr">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Bestiaire · Chroniques du Voile Brisé</title>
+  <style>
+    @font-face {
+      font-family: Cinzel;
+      src: url(CINZEL_URL);
+      font-weight: 700;
+    }
+    @font-face {
+      font-family: Literata;
+      src: url(LITERATA_URL);
+    }
+    * {
+      box-sizing: border-box;
+    }
+    :root {
+      color-scheme: dark;
+      --or: #f4ce86;
+      --fil: #826342;
+      --encre: #101521;
+      --ivoire: #fff1d2;
+    }
+    body {
+      margin: 0;
+      color: var(--ivoire);
+      background: radial-gradient(ellipse at 50% 0, #223347 0, transparent 58vh), #0b0f18;
+      font:
+        1rem Literata,
+        serif;
+      min-height: 100vh;
+    }
+    body:has(dialog[open]) {
+      overflow: hidden;
+    }
+    main {
+      width: min(1160px, 95%);
+      margin: auto;
+      padding: 26px 0 42px;
+    }
+    h1,
+    h2,
+    .brand {
+      font-family: Cinzel, serif;
+      color: var(--or);
+      margin: 0;
+      text-align: center;
+    }
+    .brand {
+      font-size: 0.875rem;
+      letter-spacing: 0.18em;
+    }
+    h1 {
+      font-size: clamp(2rem, 4vw, 3rem);
+      line-height: 1.35;
+      color: var(--ivoire);
+    }
+    .summary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      white-space: nowrap;
+      color: #b9cfdf;
+      font-size: 0.95rem;
+    }
+    .summary::before,
+    .summary::after {
+      content: '';
+      height: 1px;
+      background: var(--fil);
+      width: min(13%, 165px);
+    }
+    .controls,
+    nav,
+    .top,
+    .pager {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .controls {
+      margin: 24px 0 14px;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    button,
+    input,
+    select {
+      font: inherit;
+      min-height: 44px;
+      background: #151d2b;
+      border: 1px solid #485263;
+      border-radius: 3px;
+      color: inherit;
+      padding: 8px 14px;
+    }
+    button {
+      cursor: pointer;
+      touch-action: manipulation;
+    }
+    button:hover,
+    button[aria-pressed='true'],
+    button.chosen {
+      color: #ffdc94;
+      border-color: #e4b66e;
+      background: #3d3024;
+    }
+    :focus-visible {
+      outline: 3px solid #92e4fa;
+      outline-offset: 2px;
+    }
+    input {
+      width: min(100%, 340px);
+      background: #0b111c;
+    }
+    input::placeholder {
+      color: #9baaba;
+    }
+    #grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(192px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      position: relative;
+      display: grid;
+      justify-items: center;
+      align-content: start;
+      padding: 9px 5px 12px;
+      border: 1px solid #3c485a;
+      background: radial-gradient(ellipse at 50% 34%, #2c4157, transparent 68%), #151c2a;
+      box-shadow: inset 0 0 0 3px #101623;
+    }
+    .card.boss {
+      border-color: #906941;
+      background: radial-gradient(ellipse at 50% 34%, #553239, transparent 70%), #20191f;
+    }
+    .card:hover {
+      background-color: #303944;
+      box-shadow: inset 0 0 0 2px #b58b51;
+      border-color: var(--or);
+    }
+    .card strong {
+      font-weight: 400;
+      line-height: 1.3;
+      align-self: center;
+      min-height: 2.6em;
+      display: grid;
+      align-content: center;
+    }
+    .card span {
+      color: #aec2da;
+      font-size: 0.85rem;
+    }
+    .card.boss span {
+      color: #e8bc78;
+    }
+    .card canvas {
+      width: 128px;
+      height: 110px;
+      max-width: 100%;
+      margin-bottom: 4px;
+    }
+    canvas {
+      image-rendering: pixelated;
+    }
+    dialog {
+      background: var(--encre);
+      color: var(--ivoire);
+      padding: 16px;
+      width: min(760px, 96vw);
+      max-width: 96vw;
+      max-height: 96dvh;
+      border: 1px solid var(--or);
+      box-shadow:
+        inset 0 0 0 4px #31241d,
+        0 18px 90px #000;
+      overscroll-behavior: contain;
+    }
+    dialog::backdrop {
+      background: #04070deb;
+    }
+    .top {
+      justify-content: space-between;
+    }
+    .top button,
+    .pager button {
+      padding: 5px 12px;
+    }
+    h2 {
+      font-size: clamp(1.05rem, 3.8vw, 1.6rem);
+      line-height: 1.25;
+    }
+    #arena {
+      position: relative;
+      background: #0a111f;
+      margin: 12px 0;
+      border-block: 1px solid var(--fil);
+    }
+    #scene {
+      display: block;
+      width: 100%;
+    }
+    #fx {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+    #skills {
+      position: relative;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(204px, 100%), 1fr));
+      gap: 7px;
+    }
+    #skills button {
+      font-size: 0.95rem;
+      line-height: 1.3;
+      border-color: var(--fil);
+      background: linear-gradient(#392a21, #241915);
+      padding: 9px 6px;
+    }
+    #skills button.chosen,
+    #skills button:hover {
+      border-color: #ffd390;
+      color: #ffe0a6;
+      background: #553824;
+    }
+    #skills button:before {
+      content: '▶';
+      font-size: 0.82rem;
+      color: #dba563;
+      margin-right: 8px;
+    }
+    #forms {
+      width: 100%;
+      margin-bottom: 10px;
+    }
+    .pager {
+      justify-content: space-between;
+      margin-top: 12px;
+      color: #bdcfe4;
+    }
+    #again,
+    #all {
+      color: var(--or);
+    }
+    button:disabled {
+      opacity: 0.52;
+      cursor: default;
+    }
+    #empty {
+      text-align: center;
+    }
+    @media (max-width: 640px) {
+      main {
+        padding-top: 16px;
+      }
+      .controls {
+        margin-top: 14px;
+      }
+      input {
+        width: 100%;
+      }
+      nav {
+        width: 100%;
+        gap: 5px;
+      }
+      nav button {
+        flex: 1;
+        padding: 5px;
+        font-size: 0.85rem;
+      }
+      #grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 7px;
+      }
+      .card {
+        font-size: 0.94rem;
+      }
+      .brand {
+        letter-spacing: 0.06em;
+      }
+      dialog {
+        padding: 10px;
+      }
+      .top {
+        gap: 4px;
+      }
+      .top button,
+      .pager button {
+        padding: 5px 9px;
+        font-size: 0.9rem;
+      }
+      #skills {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 5px;
+      }
+      #skills button {
+        font-size: 0.88rem;
+        padding: 5px 3px;
+      }
+      #skills button:before {
+        margin-right: 4px;
+      }
+      #arena {
+        margin: 8px 0;
+      }
+      .pager {
+        margin-top: 8px;
+        gap: 3px;
+      }
+      .pager button {
+        padding: 5px 7px;
+      }
+      .pager span {
+        font-size: 0.82rem;
+      }
+    }
+    @media (orientation: landscape) and (max-height: 520px) {
+      dialog {
+        padding: 10px;
+      }
+      .stage {
+        display: grid;
+        grid-template-columns: 1.1fr 1fr;
+        gap: 10px;
+        align-items: center;
+        margin-top: 8px;
+      }
+      #skills {
+        grid-template-columns: 1fr 1fr;
+        max-height: calc(94dvh - 142px);
+        overflow: auto;
+      }
+      #skills button {
+        font-size: 0.88rem;
+      }
+    }
+
+    /* Coins en métal et filet dégradé du cartouche. */
+    .summary::before {
+      background: linear-gradient(90deg, transparent, #d5ac67);
+    }
+    .summary::after {
+      background: linear-gradient(90deg, #d5ac67, transparent);
+    }
+    .card::before,
+    .card::after {
+      content: '';
+      position: absolute;
+      top: 5px;
+      width: 9px;
+      height: 9px;
+      border: solid #687384;
+      border-width: 2px 0 0 2px;
+    }
+    .card::before {
+      left: 5px;
+    }
+    .card::after {
+      right: 5px;
+      transform: scaleX(-1);
+    }
+    .card.boss::before,
+    .card.boss::after {
+      border-color: #cf9858;
+    }
+    .card strong {
+      margin: 0 6px;
+    }
+    .top button {
+      flex: none;
+    }
+    .pager button,
+    .top button {
+      min-width: 40px;
+    }
+    #skills button[data-skill='normal']:not(.chosen):not(:hover) {
+      background: #1b2635;
+      border-color: #53617c;
+      color: #c7daee;
+    }
+    #skills button[data-skill='normal']::before {
+      color: #8eaece;
+    }
+    #skills button.chosen {
+      box-shadow: inset 0 -3px #efae56;
+    }
+    #skills:has(:nth-child(4):last-child) {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    #skills button.match {
+      border-color: #c4deff;
+      color: #c4deff;
+    }
+    @media (max-width: 640px) {
+      .top button {
+        padding-inline: 6px;
+      }
+      .summary {
+        font-size: 0.875rem;
+      }
+      .pager {
+        gap: 4px;
+      }
+      .pager button {
+        padding: 5px 6px;
+      }
+      #skills button {
+        min-height: 44px;
+      }
+    }
+    @media (orientation: portrait) and (max-height: 720px) {
+      #skills {
+        max-height: calc(96dvh - 171px - 39vw);
+        overflow: auto;
+        overscroll-behavior: contain;
+      }
+      #skills button {
+        font-size: 0.85rem;
+        padding: 3px;
+      }
+      #forms {
+        margin-bottom: 5px;
+      }
+    }
+    @media (orientation: landscape) and (max-height: 520px) {
+      .pager {
+        margin-top: 5px;
+      }
+      .stage > div {
+        min-width: 0;
+      }
+      #forms:not([hidden]) + #skills {
+        max-height: calc(94dvh - 186px);
+      }
+    }
+    @media (max-width: 350px) {
+      .pager #index {
+        display: none;
+      }
+      nav button {
+        padding: 3px;
+      }
+    }
+  
+    #rule{font-size:.86rem;line-height:1.32;color:var(--or);margin:0 0 6px}
+    #skills button.trial{border-color:var(--or);color:#ffe7ae}
+    #skills button.trial:before{content:'✦'}
+    dialog[open]{display:flex;flex-direction:column}
+    .stage{min-height:0;display:flex;flex-direction:column}
+    #arena{flex:none}
+    .stage>div:last-child{min-height:0;display:flex;flex-direction:column}
+    #skills{overflow-y:auto;overscroll-behavior:contain}
+    #skills button{flex-shrink:0;overflow-wrap:anywhere}
+    @media (orientation:landscape) and (max-height:520px) {
+      .stage{display:grid;grid-template-rows:minmax(0,1fr)}
+      .stage>div:last-child{max-height:100%}
+      #arena{margin:0}
+      #forms{margin-bottom:4px}
+    }
+    /*SCENE*/
+    #movie {
+      --font-heading: Cinzel, serif; --font-ui: Literata, serif;
+      --gold-hi:#ffe5a7; --gold-lo:#99673b; --gold-glint:#fffae2;
+      --px-ui:2px; --px:2px;
+    }
+    #movie:empty {display:none}
+    #awaken:not([hidden]) {display:flex;gap:6px;margin-bottom:6px}
+    #awaken button {flex:1;background:#46221b;color:#ffe1a0;min-height:40px;padding:4px;}
+    #awaken button:hover {background:#733722}
+    </style>
+  <main>
+    <header>
+      <div class="brand">Chroniques du Voile Brisé</div>
+      <h1>Bestiaire</h1>
+      <div id="summary" class="summary" aria-live="polite"></div>
+    </header>
+    <div class="controls">
+      <nav aria-label="Catégorie">
+        <button data-filter="all" aria-pressed="true">Tous</button>
+        <button data-filter="normal">Créatures</button>
+        <button data-filter="boss">Boss</button>
+        <button data-filter="zone">Zones</button>
+      </nav>
+      <input
+        id="search"
+        type="search"
+        aria-label="Chercher un monstre ou un sort"
+        placeholder="Monstre ou compétence…"
+      />
+    </div>
+    <div id="grid"></div>
+    <p id="empty" hidden>Aucun monstre trouvé.</p>
+  </main>
+  <dialog aria-labelledby="name">
+    <div class="top">
+      <button id="sound" aria-pressed="true">Son ✓</button>
+      <h2 id="name"></h2>
+      <button id="close" aria-label="Fermer">✕</button>
+    </div>
+    <div class="stage">
+      <div id="arena">
+        <canvas id="scene" width="240" height="100"></canvas><canvas id="fx"></canvas>
+      </div>
+      <div>
+        <select id="forms" aria-label="Apparence du boss" hidden></select>
+        <div id="awaken" hidden>
+          <button id="wake2">▶ Éveil II</button><button id="wake3">▶ Éveil III</button>
+        </div>
+        <div id="rule" hidden></div>
+        <div id="skills"></div>
+      </div>
+    </div>
+    <div class="pager">
+      <button id="prev" aria-label="Monstre précédent">◀</button><button id="all">Tout jouer</button
+      ><button id="again">Rejouer</button><span id="index"></span
+      ><button id="next" aria-label="Monstre suivant">▶</button>
+    </div>
+    <div id="movie"></div>
+  </dialog>
+  <script type="application/json" id="data">
+    /*DATA*/
+  </script>
+  <script>
+    /*BUNDLE*/
+  </script>
+</html>

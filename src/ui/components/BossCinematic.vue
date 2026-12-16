@@ -18,7 +18,8 @@
  * Les planches sont des bandes de six images ; `w`, `h`, `ground` et `eyes` sont en points du dessin.
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { playSfx } from '../audio/sfx.js'
+import { awakeningArt, paintAwakening } from '../fx/cerberusAwakening.js'
+import { audioPrefs, previewSfx, playSfx } from '../audio/sfx.js'
 import { cinematicPlan, closeUpTimings } from '../fx/bossCinematic.js'
 
 const props = defineProps({
@@ -31,6 +32,43 @@ const shot = ref(props.scene.kind === 'death' ? 'blow' : 'fall')
 const calm = ref(false)
 const skipButton = ref(null)
 let timers = []
+const awakening = ref(false)
+const sceneCanvas = ref(null)
+let animation = 0
+const voices = []
+
+function playAwakening(plan) {
+  const sources = props.scene.images ?? awakeningArt
+  const images = Object.fromEntries(Object.entries(sources).map(([key, url]) => {
+    const img = new Image()
+    img.src = url
+    return [key,img]
+  }))
+  const draw = paintAwakening(sceneCanvas.value,images,props.scene.phase)
+  const origin = performance.now()
+  let last = -Infinity, cue = 0, index = 0
+  function frame(now) {
+    const elapsed = Math.max(0, now-origin)
+    if(elapsed >= plan.total) return
+    while(plan.shots[index+1]?.at <= elapsed) index++
+    shot.value=plan.shots[index].id
+    while(plan.cues[cue]?.at<=elapsed){
+      const sound=plan.cues[cue++]
+      if(elapsed-sound.at<250 && (props.scene.sound ?? audioPrefs.sfx)) {
+        try {
+          const stop = previewSfx(sound.sfx)
+          if(stop)voices.push(stop)
+        } catch { /* Le refus de l'audio ne doit pas figer la scène. */ }
+      }
+    }
+    if(now-last>=1000/32){
+       draw(elapsed)
+       last=now
+    }
+    animation=requestAnimationFrame(frame)
+  }
+  animation=requestAnimationFrame(frame)
+}
 
 /**
  * Le décor du plan large. Changement de phase : l'ancienne phase jusqu'au rugissement, puis la nouvelle.
@@ -99,14 +137,25 @@ onMounted(() => {
   calm.value = Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
   const plan = cinematicPlan({ kind: death.value ? 'death' : 'phase', panels: props.scene.panels ?? 1, calm: calm.value })
   shot.value = plan.shots[0].id
-  for (const step of plan.shots.slice(1)) timers.push(window.setTimeout(() => { shot.value = step.id }, step.at))
-  for (const cue of plan.cues) timers.push(window.setTimeout(() => playSfx(cue.sfx), cue.at))
+  if (props.scene.awakening && !calm.value && !death.value) {
+    awakening.value=true
+    playAwakening(plan)
+  } else {
+    for (const step of plan.shots.slice(1)) timers.push(window.setTimeout(() => { shot.value = step.id }, step.at))
+    for (const cue of plan.cues) {
+      if (props.scene.sound === false) continue
+      timers.push(window.setTimeout(() => playSfx(cue.sfx), cue.at))
+    }
+  }
+  // Même quand un onglet est masqué et que ses images s'arrêtent.
   timers.push(window.setTimeout(() => emit('done'), plan.total))
   window.addEventListener('keydown', onKey, true)
   skipButton.value?.focus({ preventScroll: true })
 })
 
 onBeforeUnmount(() => {
+  cancelAnimationFrame(animation)
+  for(const stop of voices)stop()
   for (const timer of timers) window.clearTimeout(timer)
   timers = []
   window.removeEventListener('keydown', onKey, true)
@@ -114,8 +163,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="bc" :data-kind="death ? 'death' : 'phase'" :data-shot="shot" :data-phase="scene.phase" :data-calm="calm || null" :data-panels="panels.length" role="dialog" aria-modal="true" :aria-label="`${scene.name} : ${scene.title}`">
+  <div class="bc" :class="{ 'bc--awakening': awakening }" :data-kind="death ? 'death' : 'phase'" :data-shot="shot" :data-phase="scene.phase" :data-calm="calm || null" :data-panels="panels.length" role="dialog" aria-modal="true" :aria-label="`${scene.name} : ${scene.title}`">
     <div class="bc__frame">
+      <canvas v-if="scene.awakening && !death" ref="sceneCanvas" v-show="awakening" class="bc__awakening" aria-hidden="true"></canvas>
+      <template v-if="!awakening">
       <!-- plan large : le décor, la bête, ce que soulève son cri -->
       <div class="bc__shake">
         <div class="bc__cam">
@@ -152,6 +203,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      </template>
       <i class="bc__vignette" aria-hidden="true"></i>
       <i class="bc__pulse" aria-hidden="true"></i>
       <i class="bc__shade" aria-hidden="true"></i>
@@ -825,6 +877,26 @@ onBeforeUnmount(() => {
   .bc__key {
     display: none;
   }
+}
+
+/* La scène de Cerbère est cadrée entre les bandes. Le titre reste en HTML. */
+.bc--awakening .bc__awakening {
+  left: 0;
+  top: var(--bar);
+  width: 100%;
+  height: calc(100% - var(--bar) * 2);
+  image-rendering: pixelated;
+}
+.bc--awakening .bc__card { gap: .28rem; bottom: calc(var(--bar) + 3cqh); }
+.bc--awakening .bc__shade {
+  background: linear-gradient(transparent 41%, #08040dcf 62%, #050209 91%);
+}
+.bc--awakening .bc__text { animation-delay: .95s; }
+@media (max-height: 580px) {
+  .bc--awakening .bc__card { gap: .2rem; bottom: calc(var(--bar) + 2cqh); }
+  .bc--awakening .bc__title { font-size: clamp(1.35rem,7cqh,2.1rem); }
+  .bc--awakening .bc__life { margin-top: 0; height: 9px; }
+  .bc--awakening .bc__text { display: none; }
 }
 
 /* la scène s'efface pour rendre le combat */

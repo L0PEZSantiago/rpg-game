@@ -61,7 +61,8 @@ test('chaque compétence d’ennemi a une animation qui dit ce qu’elle fait', 
   const fx = await game.load('/src/ui/fx/skillFx.js')
   const sfx = await game.load('/src/ui/audio/sfx.js')
   let count = 0
-  const byEffect = {}
+  const gestures = new Set()
+  const sounds = new Set()
   for (const template of Object.values(data.ENEMY_TEMPLATES)) {
     for (const skill of template.skills ?? []) {
       const spec = fx.fxForSkill(skill)
@@ -71,16 +72,15 @@ test('chaque compétence d’ennemi a une animation qui dit ce qu’elle fait', 
       assert.ok(sfx.SFX_NAMES.includes(spec.sound), `${label} : « ${spec.sound} » existe`)
       if (['heal', 'shield', 'buff', 'guard'].includes(skill.effect)) assert.equal(spec.aim, 'self', `${label} : sur lui-même`)
       else assert.ok(spec.aim === 'foe' || spec.aim === 'both', `${label} : sur sa cible`)
-      ;(byEffect[skill.effect] ??= new Set()).add(spec.fx)
+      assert.equal(spec, fx.MONSTER_FX[skill.id] ?? fx.BOSS_FX[skill.id], label)
+      assert.ok(!gestures.has(spec.fx), label)
+      assert.ok(!sounds.has(spec.sound), label)
+      gestures.add(spec.fx)
+      sounds.add(spec.sound)
       count += 1
     }
   }
-  assert.ok(count > 80, `${count} compétences d’ennemis vérifiées`)
-  // les grandes familles ne se confondent pas
-  assert.deepEqual([...byEffect.shield], ['shieldUp'])
-  assert.deepEqual([...byEffect.heal], ['darkMend'])
-  assert.deepEqual([...byEffect.lifesteal], ['lifeDrain'])
-  assert.ok(byEffect.dot.has('venomSpit') && byEffect.dot.has('fireball') && byEffect.dot.has('rupture') && byEffect.dot.has('hex'), 'poison, feu, saignement et malédiction ont chacun la leur')
+  assert.ok(count >= 163)
   assert.equal(fx.fxForSkill(null), null)
   assert.equal(fx.fxForSkill({ effect: 'damage' }).fx, 'strike')
   assert.equal(fx.fxForSkill({ effect: 'damage', isMagic: true }).fx, 'darkBolt')

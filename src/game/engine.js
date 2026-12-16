@@ -1,3 +1,4 @@
+import { trialResult } from './data/bossTrials.js'
 import {
   BOSS_DROP_SHARD_CHANCE,
   CLASS_BY_ID,
@@ -774,7 +775,7 @@ function isDownInCombat(run, pid) {
  */
 const COMBAT_FEED_LENGTH = 12
 
-function observeCombatAction(run, pid, side, kind, label, action) {
+function observeCombatAction(run, pid, side, kind, label, action, targets = null) {
   const combat = combatOf(run, pid)
   if (!combat || !isGroupCombat(combat)) {
     return action()
@@ -806,7 +807,7 @@ function observeCombatAction(run, pid, side, kind, label, action) {
     return result
   }
   combat.feedSeq = (combat.feedSeq ?? 0) + 1
-  combat.feed = [...(combat.feed ?? []), { seq: combat.feedSeq, kind, side, pid, foe, label, effects }].slice(-COMBAT_FEED_LENGTH)
+  combat.feed = [...(combat.feed ?? []), { seq: combat.feedSeq, kind, side, pid, foe, label, effects, ...(targets ? { targets } : {}) }].slice(-COMBAT_FEED_LENGTH)
   return result
 }
 
@@ -10013,6 +10014,7 @@ function closePlayerTurn(run, pid, battle) {
     }
   }
 
+  recordReply(battle, pid, null, 0, me.mana)
   const endStats = derivedStats(run, pid)
   me.mana = clamp(me.mana + 2 + endStats.manaRegenFlat + effectAmount(battle.playerEffects, 'buff', 'manaRegen'), 0, endStats.maxMana)
   return false
@@ -10155,7 +10157,7 @@ function applySkillNow(run, pid, side, skill) {
         battle.playerAp = Math.max(0, battle.playerAp - skill.apCost)
         me.mana = clamp(me.mana - manaCost, 0, playerStats.maxMana)
         battle.playerCooldowns[skill.id] = cooldownValue
-      } else {
+      } else if (!skill.prepaid) {
         const manaCost = skillManaCostFor('enemy', skill)
         const cooldownValue = skillCooldownFor('enemy', skill)
         battle.enemyAp = Math.max(0, battle.enemyAp - skill.apCost)
@@ -10522,7 +10524,7 @@ function applySkillNow(run, pid, side, skill) {
     battle.playerAp = Math.max(0, battle.playerAp - skill.apCost + restoredAp)
     me.mana = clamp(me.mana - manaCost, 0, playerStats.maxMana)
     battle.playerCooldowns[skill.id] = cooldownValue
-  } else {
+  } else if (!skill.prepaid) {
     const manaCost = skillManaCostFor('enemy', skill)
     const cooldownValue = skillCooldownFor('enemy', skill)
     battle.enemyAp = Math.max(0, battle.enemyAp - skill.apCost + restoredAp)
@@ -11168,6 +11170,7 @@ export function playerUseSkill(run, pid, skillId) {
     return { ok: false, reason: 'PA, mana ou cooldown insuffisants.' }
   }
 
+  recordReply(battle, pid, skill.id, skill.apCost)
   // un soin (ou une purification) qui vise les alliés : en groupe, l'allié le plus blessé ou tout le monde ; seul, soi-même
   if (skill.allyTarget && isGroupCombat(battle) && battle.participants.length > 1) {
     return observeCombatAction(run, pid, 'player', 'skill', skill.name, () => (skill.effect === 'cleanse' ? groupCleanse(run, pid, skill) : groupHeal(run, pid, skill)))
@@ -11273,6 +11276,7 @@ export function playerNormalAttack(run, pid) {
     return { ok: false, reason: 'PA insuffisants pour attaque normale.' }
   }
 
+  recordReply(battle, pid, 'attack', stats.normalAttackCost)
   return withThreat(run, pid, () => normalAttackResult(run, pid, 'player'))
 }
 
@@ -11299,6 +11303,7 @@ function bestEnemySkill(run, pid) {
   }
   const hpRatio = battle.enemyHp / Math.max(1, battle.enemyStats.maxHp)
   const scored = usable.map((skill) => {
+    if (skill.lastStand) return { skill, score: hpRatio <= 0.5 ? 10 : -1 }
     let score = skill.power ?? 0.2
     if (skill.effect === 'heal') {
       // Avoid wasting heal at high HP and prioritize it when boss is low.
@@ -11448,7 +11453,7 @@ function patternEnemyAction(run, pid, template) {
     battle.enemyCharge = null
     const skill = template.skills.find((entry) => entry.id === charge.skillId)
     if (skill) {
-      return { skill: { ...skill, power: (skill.power ?? 1) * charge.mult }, charged: true }
+      return { skill: { ...skill, power: (skill.power ?? 1) * charge.mult }, charged: true, charge }
     }
   }
 
@@ -11456,6 +11461,9 @@ function patternEnemyAction(run, pid, template) {
   const start = battle.patternStep ?? 0
   for (let n = 0; n < rotation.length; n += 1) {
     const skill = template.skills.find((entry) => entry.id === rotation[(start + n) % rotation.length])
+    // Si les PA restants ne permettent plus l'annonce, le boss termine par des coups
+    // simples et garde sa vague en tête de rotation pour le prochain tour.
+    if (n === 0 && skill?.area && !battle.enemyCooldowns[skill.id] && battle.enemyAp < skill.apCost) return { skill: null }
     if (skill && skillCanBeUsed('enemy', skill, battle.enemyAp, battle.enemyMana, battle.enemyCooldowns)) {
       battle.patternStep = (start + n + 1) % rotation.length
       return { skill }
@@ -11594,6 +11602,49 @@ export function runEnemyTurn(run, pid) {
   }
 }
 
+// Une seule ligne du fil et une seule dépense pour tout le groupe.
+// Les esquives, protections et chutes restent individuelles.
+function releaseArea(run, victim, battle, skill, charge) {
+  const members = isGroupCombat(battle) ? standingMembers(battle) : [victim]
+  const actor = battle.enemyRefId
+  const targets = []
+  observeCombatAction(run, victim, 'enemy', 'skill', skill.name, () => {
+    payEnemySkill(battle, skill)
+    const hp = battle.enemyHp
+    for (const pid of members) {
+      if (!run.combats.includes(battle) || battle.actor !== 'enemy' || battle.enemyRefId !== actor) break
+      if (isDownInCombat(run, pid) || !battle.participants.includes(pid)) continue
+      bringMemberForward(battle, pid)
+      const me = playerOf(run, pid)
+      const { safe } = trialResult(charge, pid, hp, me.mana, derivedStats(run, pid).maxMana, battle.playerAp)
+      targets.push(pid)
+      appendLog(run, pid, safe ? 'Riposte réussie ! La vague perd 80 % de sa puissance.' : 'La vague te frappe de plein fouet.')
+      // Garde le calcul habituel (armure, parade, boucliers, renvoi et mort).
+      applySkillNow(run, pid, 'enemy', { ...skill, prepaid: true, power: skill.power * (safe ? 0.2 : 1) })
+    }
+    if (run.combats.includes(battle) && battle.participants.includes(victim) && !isDownInCombat(run, victim)) bringMemberForward(battle, victim)
+  }, targets)
+}
+
+function recordReply(battle, pid, action, cost = 0, mana) {
+  for (const foe of [battle, ...(battle.reinforcements ?? [])]) {
+    const replies = foe.enemyCharge?.replies
+    if (!Array.isArray(replies)) continue
+    let reply = replies.find(entry => entry.pid === pid)
+    if (!reply) {
+      reply = { pid, actions: [], spent: 0 }
+      replies.push(reply)
+    }
+    if (action) {
+      reply.actions.push(action)
+      reply.spent += cost
+    } else {
+      reply.left = battle.playerAp
+      reply.mana = mana
+    }
+  }
+}
+
 /**
  * L'ennemi au premier plan agit contre le joueur `victim` (au premier plan lui aussi). À plusieurs,
  * il peut changer de victime entre deux actions (voir retargetEnemy), y compris quand la sienne tombe.
@@ -11603,7 +11654,7 @@ function enemyActs(run, victim, battle) {
   const bossTemplate = currentEnemyTemplate(run, pid)
   if (battle.enemyCharge && battle.enemyAp <= 0) {
     battle.enemyCharge = null
-    appendLog(run, pid, `${battle.enemyName} est interrompu : sa attaque chargée échoue !`)
+    appendLog(run, pid, `${battle.enemyName} est interrompu : son attaque chargée échoue !`)
   }
 
   let safety = 10
@@ -11621,11 +11672,21 @@ function enemyActs(run, victim, battle) {
     const skill = action.skill
     if (skill?.telegraph && !action.charged) {
       battle.enemyCharge = { skillId: skill.id, mult: skill.telegraph.chargeMult ?? 1.5, text: skill.telegraph.text }
+      if (skill.area) {
+        const charge = battle.enemyCharge
+        charge.replies = []
+        if (skill.id === 'archon_crust') charge.breakAt = Math.max(0, battle.enemyHp - Math.ceil(battle.enemyStats.maxHp * 0.04))
+        if (skill.id === 'silk_nest') charge.threads = 3 * (isGroupCombat(battle) ? standingMembers(battle).length : 1)
+      }
       appendLog(run, pid, `${battle.enemyName} : ${skill.telegraph.text} (attaque puissante au prochain tour — étourdissez-le ou tenez-vous prêt !)`)
       battle.enemyAp = 0
       break
     }
     if (skill) {
+      if (action.charged && skill.area) {
+        releaseArea(run, pid, battle, skill, action.charge)
+        break
+      }
       if (action.charged && skill.qte) releaseWithReflexes(run, pid, battle, skill)
       else applySkill(run, pid, 'enemy', skill)
       if (!combatOf(run, pid) || combatOf(run, pid).actor !== 'enemy') {

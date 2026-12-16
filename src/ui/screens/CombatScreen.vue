@@ -93,6 +93,17 @@ function pickHeal(fighter) {
   if (props.group?.healPick && fighter.state !== 'down') emit('heal-target', fighter.pid)
 }
 
+// Conserver la place du golem après une élimination, jusqu'au changement de vague.
+const formation = computed((previous) => {
+  const foes = props.group?.foes ?? []
+  const sameWave = previous?.ice && foes.some(foe => previous.ids.has(foe.id))
+  return {
+    ids: new Set(foes.map(foe => foe.id)),
+    ice: sameWave || foes.some(foe => foe.iceGolem),
+    count: Math.min(6, Math.max(foes.length, sameWave ? previous.count : 0)),
+  }
+})
+
 /*
  * À plusieurs, chaque changement de main s'annonce en grand au milieu de la scène, un instant :
  * « À toi de jouer », « Tour de Ana », « Tour des ennemis ». On sait toujours qui joue.
@@ -404,7 +415,7 @@ watch(itemCount, (count) => {
       </div>
 
       <!-- à plusieurs : tout le monde est dans la scène, le groupe à gauche, les ennemis à droite -->
-      <div v-else class="ps" :class="`is-${group.phase}`">
+      <div v-else class="ps" :data-ice="formation.ice ? formation.count : null" :class="`is-${group.phase}`">
         <div class="ps__side ps__side--allies" :data-count="Math.min(6, group.fighters.length)" role="group" aria-label="Ton groupe">
           <div
             v-for="fighter in group.fighters"
@@ -457,14 +468,14 @@ watch(itemCount, (count) => {
           </div>
         </div>
 
-        <div class="ps__side ps__side--foes" :data-count="Math.min(6, group.foes.length)" role="radiogroup" aria-label="Choisir l’ennemi à viser">
+        <div class="ps__side ps__side--foes" :data-count="formation.count" role="radiogroup" aria-label="Choisir l’ennemi à viser">
           <button
             v-for="foe in group.foes"
             :key="foe.id"
             type="button"
             role="radio"
             class="ps__actor ps__actor--foe"
-            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-giant': foe.giant, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
+            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-giant': foe.giant, 'is-charging': foe.charging, 'is-golem': foe.iceGolem, 'is-striking': foe.striking, 'is-large': foe.largeBoss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
             :aria-checked="foe.selected"
             :aria-label="foe.selected ? `${foe.name}${foe.rank ? ` ${foe.rank}` : ''}, ta cible` : `Viser ${foe.name}${foe.rank ? ` ${foe.rank}` : ''}`"
             v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
@@ -475,8 +486,9 @@ watch(itemCount, (count) => {
               <b v-for="popup in foe.popups" :key="popup.id" :class="popup.kind">{{ popup.label }}</b>
             </span>
             <span class="ps__sprite-box" :data-fx="`foe:${foe.id}`" :data-auras="(foe.auras ?? []).join(' ')">
-              <span class="ps__sprite" :style="spriteFit(foe.sprite, true)">
-                <img :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
+              <span class="ps__sprite" :style="spriteFit(foe.framing || foe.sprite, true)">
+                <img v-if="foe.action" :key="foe.poseKey" :src="foe.action" alt="" class="ps__pose" :class="{ 'ps__pose--hit': foe.flash === 'hit' && !foe.acting }" />
+                <img v-else :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
               </span>
               <StatusAuras :kinds="foe.auras ?? []" facing="left" />
             </span>
@@ -530,6 +542,7 @@ watch(itemCount, (count) => {
         </template>
       </p>
 
+      <p v-if="warning && !group?.banner" class="cb__signal" role="status">{{ warning }}</p>
       <div class="cb__say" @click="emit('skip-dialogue')">
         <p v-if="dialogue.previous" class="cb__line cb__line--old" :class="dialogue.previous.cls">{{ dialogue.previous.text }}</p>
         <p v-if="dialogue.current" class="cb__line" :class="dialogue.current.cls" aria-live="polite">
@@ -1019,11 +1032,11 @@ watch(itemCount, (count) => {
 
 /* un géant (Cerbère) dépasse tout le monde : il grandit par le haut, les pieds au même endroit */
 .ps__actor--foe.is-giant .ps__sprite-box {
-  scale: var(--ps-giant, 1.32);
+  scale: var(--ps-giant, 1.16);
   transform-origin: 50% 100%;
 }
 
-/* (ses cornes passent derrière la plaque de l'ennemi, qui reste lisible en entier) */
+/* La plaque reste lisible même pendant le bond de Cerbère. */
 .cb.is-group .cb__plate--enemy {
   position: relative;
   z-index: 1;
@@ -3878,5 +3891,103 @@ watch(itemCount, (count) => {
     left: -4%;
     width: 40%;
   }
+}
+
+.ps__pose { width: 1000%; animation: ps-pose 800ms steps(10); }
+.ps__pose--hit { width: 500%; animation: ps-pose 260ms steps(5); }
+@keyframes ps-ice-strike {
+  0%, 35%, 100% { transform: none; }
+  50%, 70% { transform: translate(22%, 12%); }
+}
+@keyframes ps-pose { to { transform: translateX(-100%); } }
+.ps__actor--foe:is(.is-golem, .is-large) .ps__sprite-box {
+  scale: 1.34;
+  transform-origin: 50% 95%;
+}
+@media (max-width: 760px) and (orientation: portrait) {
+  .ps .ps__side--foes[data-count='1']:has(.is-golem, .is-large) {
+    --foe: clamp(96px, calc(38svh - 150px), 180px);
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ps .ps__side--foes[data-count='1'] :is(.is-golem, .is-large) .ps__sprite-box { scale: 1.08; }
+  .ps[data-ice='1'] .ps__side--allies .ps__actor { --ps-max: clamp(68px, calc(26svh - 100px), 128px); }
+  .ps[data-ice='2'] { --ice-body: clamp(74px, 12svh, 102px); }
+  .ps:is([data-ice='3'], [data-ice='4']) { --ice-body: clamp(56px, calc(16svh - 44px), 92px); }
+  .ps:is([data-ice='5'], [data-ice='6']) { --ice-body: clamp(36px, calc(16svh - 65px), 70px); }
+  .ps[data-ice]:not([data-ice='1']) .ps__side--foes .is-golem {
+    --foe: var(--ice-body);
+  }
+  .ps[data-ice]:not([data-ice='1']) .ps__side--allies .ps__actor {
+    --ps-actor: min(var(--ps-col), calc(var(--ice-body) * 0.88), max(32px, 100cqh - var(--ps-plate)));
+  }
+  .ps[data-ice] .ps__side--allies .ps__you { top: -12px; }
+  /* Le poing sort sur la gauche pendant la frappe. Garder la main dans le cadre. */
+  @media (prefers-reduced-motion: no-preference) {
+    .ps .ps__actor--foe.is-golem.is-striking .ps__sprite-box {
+      animation: ps-ice-strike 800ms steps(8);
+    }
+  }
+  .cb.cb.is-group .ps[data-ice] ~ .cb__banner {
+    gap: 2px 5px;
+    padding: 3px 6px;
+    font-size: 0.85rem;
+  }
+  .ps[data-ice] .ps__side--foes .is-golem .ps__name { -webkit-line-clamp: 2; }
+  .ps .ps__side--foes:not([data-count='1']) .is-golem .ps__sprite-box { scale: 1.14; }
+}
+@media (orientation: landscape) and (max-height: 520px) {
+  .ps__actor--foe:is(.is-golem, .is-large) .ps__sprite-box { scale: 1.14; }
+  .ps__side--foes:not([data-count='1']) .ps__actor--foe.is-golem .ps__sprite-box { scale: 1.28; }
+}
+
+.cb .is-charging :is(.ps__sprite, .battle-sprite-frame) {
+  filter: drop-shadow(0 0 5px #ffae42) drop-shadow(0 0 9px #ce4c31);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .cb .is-charging :is(.ps__sprite, .battle-sprite-frame) {
+    animation: cb-charge 850ms steps(5) infinite alternate;
+  }
+}
+@keyframes cb-charge {
+  to { filter: drop-shadow(0 0 3px #ffd470) brightness(1.26); }
+}
+.cb.cb .cb__warning { overflow-wrap: anywhere; max-width: 100%; }
+.cb .cb__signal { display: none; }
+
+/* Les alertes partagent les lignes réservées au journal sur petit écran. */
+@media (max-width: 760px), (max-height: 520px) {
+  .cb.cb .cb__warning { display: none; }
+  .cb.cb .cb__signal,
+  .cb.cb.is-group .cb__banner,
+  .cb.cb.is-group .ps[data-ice] ~ .cb__banner {
+    grid-area: say;
+    position: relative;
+    inset: auto;
+    align-self: stretch;
+    justify-self: stretch;
+    contain: size;
+    margin: 0 46px 0 0;
+    max-width: none;
+    max-height: none;
+    padding: 2px 6px;
+    font-size: .83rem;
+    font-weight: 700;
+    line-height: 1.22;
+    overflow-wrap: anywhere;
+    overflow-y: auto;
+    pointer-events: auto;
+    gap: 1px 5px;
+    align-content: safe center;
+    box-shadow: none;
+    z-index: 2;
+  }
+  .cb.cb .cb__signal {
+    display: block;
+    background: #441512;
+    color: #ffddbf;
+    border-left: 3px solid #ee7045;
+  }
+  .cb :is(.cb__signal, .cb__banner) ~ .cb__say .cb__line { visibility: hidden; }
+  .cb.cb .cb__banner:has(.cb__banner-target:nth-of-type(4)) .cb__banner-actor { display: none; }
 }
 </style>

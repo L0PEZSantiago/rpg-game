@@ -1,19 +1,11 @@
+import { CERBERUS_FORMS, MONSTER_SPRITES } from './monsterSprites.js'
 import { BOSS_PATTERNS } from './bossPatterns'
-import {
-  ORC_ASSET,
-  ORC_ROGUE_ASSET,
-  ORC_SHAMAN_ASSET,
-  ORC_WARRIOR_ASSET,
-  SKELETON_MAGE_ASSET,
-  SKELETON_ROGUE_ASSET,
-  SKELETON_WARRIOR_ASSET,
-} from './constants'
 
 const RAW_ENEMY_TEMPLATES = {
   ash_hound: {
     id: 'ash_hound',
     name: 'Pillard des cendres',
-    asset: ORC_ROGUE_ASSET,
+    asset: MONSTER_SPRITES.ash_hound.idle,
     level: 2,
     maxHp: 84,
     maxMana: 30,
@@ -49,7 +41,7 @@ const RAW_ENEMY_TEMPLATES = {
   shrouded_orc: {
     id: 'shrouded_orc',
     name: 'Orc de la brume',
-    asset: ORC_ASSET,
+    asset: MONSTER_SPRITES.shrouded_orc.idle,
     level: 3,
     maxHp: 108,
     maxMana: 36,
@@ -84,7 +76,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'orc_throw',
-        name: 'Hache lancee',
+        name: 'Hache lancée',
         apCost: 3,
         manaCost: 0,
         effect: 'damage',
@@ -96,7 +88,7 @@ const RAW_ENEMY_TEMPLATES = {
   crypt_mage: {
     id: 'crypt_mage',
     name: 'Mage de crypte',
-    asset: SKELETON_MAGE_ASSET,
+    asset: MONSTER_SPRITES.crypt_mage.idle,
     level: 5,
     maxHp: 116,
     maxMana: 95,
@@ -111,7 +103,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'crypt_bolt',
-        name: 'Eclair mortuaire',
+        name: 'Éclair mortuaire',
         apCost: 3,
         manaCost: 8,
         effect: 'damage',
@@ -135,7 +127,7 @@ const RAW_ENEMY_TEMPLATES = {
   bone_guard: {
     id: 'bone_guard',
     name: 'Garde osseux',
-    asset: SKELETON_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.bone_guard.idle,
     level: 5,
     maxHp: 144,
     maxMana: 40,
@@ -180,7 +172,7 @@ const RAW_ENEMY_TEMPLATES = {
   obsidian_reaper: {
     id: 'obsidian_reaper',
     name: 'Faucheur d\'obsidienne',
-    asset: ORC_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.obsidian_reaper.idle,
     level: 8,
     maxHp: 168,
     maxMana: 64,
@@ -205,7 +197,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'reaper_cut',
-        name: 'Decoupe',
+        name: 'Découpe',
         apCost: 4,
         manaCost: 0,
         effect: 'damage',
@@ -217,7 +209,7 @@ const RAW_ENEMY_TEMPLATES = {
   whisper_thief: {
     id: 'whisper_thief',
     name: 'Voleur spectral',
-    asset: SKELETON_ROGUE_ASSET,
+    asset: MONSTER_SPRITES.whisper_thief.idle,
     level: 7,
     maxHp: 124,
     maxMana: 52,
@@ -232,7 +224,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'thief_sting',
-        name: 'Piqure',
+        name: 'Piqûre',
         apCost: 3,
         manaCost: 0,
         effect: 'damage',
@@ -256,7 +248,7 @@ const RAW_ENEMY_TEMPLATES = {
   ashen_spider: {
     id: 'ashen_spider',
     name: 'Araignée des cendres',
-    asset: '/assets/sprites/spider/spider-idle.png',
+    asset: MONSTER_SPRITES.ashen_spider.idle,
     level: 2,
     maxHp: 78,
     maxMana: 24,
@@ -295,7 +287,7 @@ const RAW_ENEMY_TEMPLATES = {
   crypt_spider: {
     id: 'crypt_spider',
     name: 'Araignée des cryptes',
-    asset: '/assets/sprites/spider/spider-idle.png',
+    asset: MONSTER_SPRITES.crypt_spider.idle,
     level: 5,
     maxHp: 134,
     maxMana: 38,
@@ -334,7 +326,7 @@ const RAW_ENEMY_TEMPLATES = {
   obsidian_spider: {
     id: 'obsidian_spider',
     name: 'Araignée d\'obsidienne',
-    asset: '/assets/sprites/spider/spider-idle.png',
+    asset: MONSTER_SPRITES.obsidian_spider.idle,
     level: 7,
     maxHp: 156,
     maxMana: 50,
@@ -373,7 +365,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_ash_colossus: {
     id: 'boss_ash_colossus',
     name: 'Colosse cendre-noire',
-    asset: ORC_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.boss_ash_colossus.idle,
     level: 6,
     maxHp: 320,
     maxMana: 90,
@@ -389,7 +381,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'colossus_crush',
-        name: 'Ecrasement',
+        name: 'Écrasement',
         apCost: 4,
         manaCost: 0,
         effect: 'damage',
@@ -419,7 +411,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_bone_emperor: {
     id: 'boss_bone_emperor',
     name: 'Empereur des os',
-    asset: SKELETON_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.boss_bone_emperor.idle,
     level: 9,
     maxHp: 390,
     maxMana: 130,
@@ -456,7 +448,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'emperor_guard',
-        name: 'Trone du neant',
+        name: 'Trône du néant',
         apCost: 3,
         manaCost: 0,
         effect: 'shield',
@@ -465,7 +457,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'emperor_regen',
-        name: 'Moelle regenerante',
+        name: 'Moelle régénérante',
         apCost: 4,
         manaCost: 22,
         effect: 'heal',
@@ -477,7 +469,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_obsidian_archon: {
     id: 'boss_obsidian_archon',
     name: 'Archonte d\'obsidienne',
-    asset: ORC_SHAMAN_ASSET,
+    asset: MONSTER_SPRITES.boss_obsidian_archon.idle,
     level: 12,
     maxHp: 460,
     maxMana: 190,
@@ -502,7 +494,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'archon_storm',
-        name: 'Tempete de schiste',
+        name: 'Tempête de schiste',
         apCost: 5,
         manaCost: 22,
         effect: 'dot',
@@ -527,8 +519,8 @@ const RAW_ENEMY_TEMPLATES = {
   },
   boss_mirror_eater: {
     id: 'boss_mirror_eater',
-    name: 'Devorant des miroirs',
-    asset: SKELETON_MAGE_ASSET,
+    name: 'Dévorant des miroirs',
+    asset: MONSTER_SPRITES.boss_mirror_eater.idle,
     level: 11,
     maxHp: 420,
     maxMana: 170,
@@ -544,7 +536,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'mirror_shard',
-        name: 'Eclat reflet',
+        name: 'Éclat reflet',
         apCost: 4,
         manaCost: 12,
         effect: 'damage',
@@ -553,7 +545,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'mirror_reflect',
-        name: 'Reflexion hostile',
+        name: 'Réflexion hostile',
         apCost: 3,
         manaCost: 0,
         effect: 'buff',
@@ -568,7 +560,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_cerberus: {
     id: 'boss_cerberus',
     name: 'Cerbère, gardien des Enfers',
-    asset: '/assets/sprites/cerberus/cerberus-idle.png',
+    asset: CERBERUS_FORMS[0].idle,
     giant: true,
     level: 12,
     maxHp: 300,
@@ -625,8 +617,8 @@ const RAW_ENEMY_TEMPLATES = {
   },
   tutorial_dummy: {
     id: 'tutorial_dummy',
-    name: 'Poupee d\'entrainement',
-    asset: ORC_ASSET,
+    name: 'Poupée d\'entraînement',
+    asset: MONSTER_SPRITES.tutorial_dummy.idle,
     level: 1,
     maxHp: 28,
     maxMana: 0,
@@ -653,7 +645,7 @@ const RAW_ENEMY_TEMPLATES = {
   tutorial_boss: {
     id: 'tutorial_boss',
     name: 'Gardien du sceau',
-    asset: ORC_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.tutorial_boss.idle,
     level: 1,
     maxHp: 60,
     maxMana: 0,
@@ -682,7 +674,7 @@ const RAW_ENEMY_TEMPLATES = {
   void_wraith: {
     id: 'void_wraith',
     name: 'Spectre du vide',
-    asset: SKELETON_MAGE_ASSET,
+    asset: MONSTER_SPRITES.void_wraith.idle,
     level: 14,
     maxHp: 148,
     maxMana: 80,
@@ -716,7 +708,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'wraith_phase',
-        name: 'Phase spectrале',
+        name: 'Phase spectrale',
         apCost: 3,
         manaCost: 0,
         effect: 'buff',
@@ -729,8 +721,8 @@ const RAW_ENEMY_TEMPLATES = {
   },
   crystal_golem: {
     id: 'crystal_golem',
-    name: 'Golem de cristal',
-    asset: ORC_WARRIOR_ASSET,
+    name: 'Golem de glace',
+    asset: MONSTER_SPRITES.crystal_golem.idle,
     level: 16,
     maxHp: 220,
     maxMana: 30,
@@ -745,7 +737,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'golem_slam',
-        name: 'Frappe de cristal',
+        name: 'Frappe de glace',
         apCost: 4,
         manaCost: 0,
         effect: 'damage',
@@ -754,7 +746,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'golem_shell',
-        name: 'Carapace cristalline',
+        name: 'Carapace de givre',
         apCost: 3,
         manaCost: 0,
         effect: 'shield',
@@ -763,7 +755,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'shard_barrage',
-        name: 'Pluie d\'éclats',
+        name: 'Pluie de grêlons',
         apCost: 3,
         manaCost: 0,
         effect: 'damage',
@@ -775,7 +767,7 @@ const RAW_ENEMY_TEMPLATES = {
   shadow_stalker: {
     id: 'shadow_stalker',
     name: 'Traqueur de l\'ombre',
-    asset: SKELETON_ROGUE_ASSET,
+    asset: MONSTER_SPRITES.shadow_stalker.idle,
     level: 17,
     maxHp: 158,
     maxMana: 60,
@@ -826,7 +818,7 @@ const RAW_ENEMY_TEMPLATES = {
   rune_sentinel: {
     id: 'rune_sentinel',
     name: 'Sentinelle runique',
-    asset: SKELETON_MAGE_ASSET,
+    asset: MONSTER_SPRITES.rune_sentinel.idle,
     level: 19,
     maxHp: 172,
     maxMana: 120,
@@ -841,7 +833,7 @@ const RAW_ENEMY_TEMPLATES = {
     skills: [
       {
         id: 'rune_bolt',
-        name: 'Eclair runique',
+        name: 'Éclair runique',
         apCost: 3,
         manaCost: 12,
         effect: 'damage',
@@ -872,7 +864,7 @@ const RAW_ENEMY_TEMPLATES = {
   abyss_crawler: {
     id: 'abyss_crawler',
     name: 'Rampeur des abysses',
-    asset: ORC_ROGUE_ASSET,
+    asset: MONSTER_SPRITES.abyss_crawler.idle,
     level: 15,
     maxHp: 162,
     maxMana: 40,
@@ -923,7 +915,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_crystal_sovereign: {
     id: 'boss_crystal_sovereign',
     name: 'Souverain de cristal',
-    asset: ORC_SHAMAN_ASSET,
+    asset: MONSTER_SPRITES.boss_crystal_sovereign.idle,
     level: 17,
     maxHp: 580,
     maxMana: 160,
@@ -970,7 +962,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'sovereign_crush',
-        name: 'Ecrasement de gemme',
+        name: 'Écrasement de gemme',
         apCost: 5,
         manaCost: 0,
         effect: 'damage',
@@ -982,7 +974,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_void_harbinger: {
     id: 'boss_void_harbinger',
     name: 'Précurseur du vide',
-    asset: SKELETON_MAGE_ASSET,
+    asset: MONSTER_SPRITES.boss_void_harbinger.idle,
     level: 20,
     maxHp: 650,
     maxMana: 220,
@@ -1042,7 +1034,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_colosseum_champion: {
     id: 'boss_colosseum_champion',
     name: 'Champion du Colisée',
-    asset: ORC_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.boss_colosseum_champion.idle,
     level: 22,
     maxHp: 720,
     maxMana: 100,
@@ -1101,7 +1093,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_shadow_monarch: {
     id: 'boss_shadow_monarch',
     name: 'Monarque de l\'ombre',
-    asset: SKELETON_ROGUE_ASSET,
+    asset: MONSTER_SPRITES.boss_shadow_monarch.idle,
     level: 23,
     maxHp: 760,
     maxMana: 200,
@@ -1150,7 +1142,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'monarch_eclipse',
-        name: 'Eclipse noire',
+        name: 'Éclipse noire',
         apCost: 5,
         manaCost: 28,
         effect: 'damage',
@@ -1162,7 +1154,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_nether_warlord: {
     id: 'boss_nether_warlord',
     name: 'Seigneur de guerre infernal',
-    asset: ORC_ASSET,
+    asset: MONSTER_SPRITES.boss_nether_warlord.idle,
     level: 25,
     maxHp: 860,
     maxMana: 180,
@@ -1201,7 +1193,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'warlord_crush',
-        name: 'Ecrasement infernal',
+        name: 'Écrasement infernal',
         apCost: 5,
         manaCost: 0,
         effect: 'damage',
@@ -1225,7 +1217,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_onyx_herald: {
     id: 'boss_onyx_herald',
     name: 'Héraut d\'Onyx',
-    asset: ORC_SHAMAN_ASSET,
+    asset: MONSTER_SPRITES.boss_onyx_herald.idle,
     level: 27,
     maxHp: 1020,
     maxMana: 280,
@@ -1250,7 +1242,7 @@ const RAW_ENEMY_TEMPLATES = {
       },
       {
         id: 'herald_eclipse',
-        name: 'Eclipse totale',
+        name: 'Éclipse totale',
         apCost: 5,
         manaCost: 35,
         effect: 'dot',
@@ -1293,8 +1285,8 @@ const RAW_ENEMY_TEMPLATES = {
   },
   boss_forge_titan: {
     id: 'boss_forge_titan',
-    name: 'Titan de la forge oubliee',
-    asset: ORC_ASSET,
+    name: 'Titan de la forge oubliée',
+    asset: MONSTER_SPRITES.boss_forge_titan.idle,
     level: 13,
     maxHp: 510,
     maxMana: 120,
@@ -1343,7 +1335,7 @@ const RAW_ENEMY_TEMPLATES = {
   cave_spider: {
     id: 'cave_spider',
     name: 'Araignée des cavernes',
-    asset: '/assets/sprites/spider/spider-idle.png',
+    asset: MONSTER_SPRITES.cave_spider.idle,
     level: 28,
     maxHp: 215,
     maxMana: 45,
@@ -1382,7 +1374,7 @@ const RAW_ENEMY_TEMPLATES = {
   crypt_revenant: {
     id: 'crypt_revenant',
     name: 'Revenant des cryptes',
-    asset: SKELETON_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.crypt_revenant.idle,
     level: 28,
     maxHp: 240,
     maxMana: 75,
@@ -1430,8 +1422,7 @@ const RAW_ENEMY_TEMPLATES = {
   broodmother_spider: {
     id: 'broodmother_spider',
     name: 'Mère couveuse',
-    asset: '/assets/sprites/spider/spider-idle.png',
-    spriteFilter: 'hue-rotate(255deg) saturate(1.5) brightness(1.05)',
+    asset: MONSTER_SPRITES.broodmother_spider.idle,
     level: 31,
     maxHp: 290,
     maxMana: 60,
@@ -1481,7 +1472,7 @@ const RAW_ENEMY_TEMPLATES = {
   webspun_revenant: {
     id: 'webspun_revenant',
     name: 'Revenant entoilé',
-    asset: SKELETON_MAGE_ASSET,
+    asset: MONSTER_SPRITES.webspun_revenant.idle,
     level: 34,
     maxHp: 320,
     maxMana: 140,
@@ -1530,7 +1521,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_crypt_warden: {
     id: 'boss_crypt_warden',
     name: 'Gardien des cryptes',
-    asset: SKELETON_WARRIOR_ASSET,
+    asset: MONSTER_SPRITES.boss_crypt_warden.idle,
     level: 29,
     maxHp: 1100,
     maxMana: 300,
@@ -1599,8 +1590,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_spider_matriarch: {
     id: 'boss_spider_matriarch',
     name: 'Matriarche arachnéenne',
-    asset: '/assets/sprites/spider/spider-idle.png',
-    spriteFilter: 'hue-rotate(220deg) saturate(1.6) brightness(1.05)',
+    asset: MONSTER_SPRITES.boss_spider_matriarch.idle,
     level: 32,
     maxHp: 1200,
     maxMana: 330,
@@ -1670,8 +1660,7 @@ const RAW_ENEMY_TEMPLATES = {
   boss_spider_queen: {
     id: 'boss_spider_queen',
     name: 'Reine-araignée',
-    asset: '/assets/sprites/spider/spider-idle.png',
-    spriteFilter: 'hue-rotate(330deg) saturate(1.6) brightness(1.1)',
+    asset: MONSTER_SPRITES.boss_spider_queen.idle,
     level: 36,
     maxHp: 1326,
     maxMana: 364,
@@ -1782,6 +1771,19 @@ function defaultEnemyCombatStats(template) {
   }
 }
 
+// Troisième geste des créatures qui n'en avaient que deux.
+// Il prend la priorité à mi-vie, sans changer l'ouverture de l'affrontement.
+const LAST_STAND = {
+ ash_hound:{id:'hound_ash',name:'Poussière brûlante',effect:'damage',power:1.1},
+ crypt_mage:{id:'crypt_siphon',name:'Siphon des caveaux',effect:'lifesteal',power:1.05,stealRatio:0.22},
+ obsidian_reaper:{id:'reaper_sweep',name:'Moisson noire',effect:'damage',power:1.25,armorPen:0.15},
+ whisper_thief:{id:'thief_shroud',name:'Voile furtif',effect:'buff',buffType:'dodge',buffValue:1,buffTurns:2},
+ ashen_spider:{id:'ash_silk',name:'Fil de braise',effect:'damage',power:1.12},
+ crypt_spider:{id:'crypt_cocoon',name:'Cocon funèbre',effect:'shield',shieldRatio:0.08},
+ obsidian_spider:{id:'obsidian_needles',name:'Aiguilles de verre',effect:'damage',power:1.32,armorPen:0.12},
+ cave_spider:{id:'cave_ambush',name:'Chute du plafond',effect:'damage',power:1.4},
+}
+
 export const ENEMY_TEMPLATES = Object.fromEntries(
   Object.entries(RAW_ENEMY_TEMPLATES).map(([templateId, template]) => {
     const combatDefaults = defaultEnemyCombatStats(template)
@@ -1790,7 +1792,11 @@ export const ENEMY_TEMPLATES = Object.fromEntries(
       {
         ...template,
         ...combatDefaults,
-        skills: [...(template.skills ?? []), ...(BOSS_PATTERNS[templateId]?.extraSkills ?? [])].map((skill) => ({
+        skills: [
+          ...(template.skills ?? []),
+          ...(BOSS_PATTERNS[templateId]?.extraSkills ?? []),
+          ...(LAST_STAND[templateId] ? [{ ...LAST_STAND[templateId], lastStand: true, apCost: 4, manaCost: 0, cooldown: 3 }] : []),
+        ].map((skill) => ({
           ...skill,
           ...ENEMY_SKILL_STATUS_AUGMENTS[skill.id],
         })),

@@ -193,6 +193,14 @@ export function testTools(engine) {
         { id: 'boss', label: 'Vaincre le boss', hint: 'Le boss de l’étage tombe, la sortie s’ouvre.' },
       ],
     },
+    {
+      title: 'Bestiaire',
+      tools: [
+        { id: 'zone:boss_bone_emperor', label: 'Empereur des os', hint: 'Recrée les Catacombes. Le Chœur des damnés ouvre le combat.' },
+        { id: 'zone:boss_crypt_warden', label: 'Gardien des cryptes', hint: 'Recrée les Cryptes. Le Dernier glas ouvre le combat.' },
+        { id: 'ice-golem', label: 'Golem de glace', hint: 'Recrée les Abysses de cristal et dévoile la carte avec un Golem de glace.' },
+      ],
+    },
   ]
 }
 
@@ -207,6 +215,27 @@ export function runTestTool(ctx, id) {
   if (run.combats?.length) return fail('Pas pendant un combat.')
   const [family, name] = String(id).split(':')
   const many = engine.isGroupCampaign(run)
+
+  if (family === 'zone') {
+    const mapId = name === 'boss_bone_emperor' ? 'whispering_catacombs' : name === 'boss_crypt_warden' ? 'crypts_descendantes' : null
+    if (!mapId) return fail('Boss inconnu.')
+    const match = enemy => enemy.templateId === name && enemy.alive
+    const state = rerollFloor(ctx, mapId, floor => floor.enemies.some(match))
+    if (!state) return fail('Ce boss est introuvable.')
+    const boss = state.enemies.find(match)
+    boss.step = 1
+    revealAll(ctx)
+    standNear(ctx, boss, 2)
+    return ok('Le boss prépare son attaque de zone dès le premier tour.')
+  }
+
+  if (id === 'ice-golem') {
+    const state = rerollFloor(ctx, 'crystal_abyss', floor =>
+      floor.enemies.some(enemy => enemy.templateId === 'crystal_golem' && enemy.alive))
+    if (!state) return fail('Aucun golem sur cet étage.')
+    revealAll(ctx)
+    return ok('Un Golem de glace rôde dans les Abysses de cristal.')
+  }
 
   if (family === 'mod') {
     const def = engine.FLOOR_MODIFIERS[name]

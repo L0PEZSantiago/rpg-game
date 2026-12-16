@@ -96,11 +96,12 @@ export function cinematicPlan({ kind = 'phase', panels = 1, calm = false } = {})
     { at: 80, sfx: 'cine-drone' },
     { at: 950, sfx: 'cine-heart' },
     { at: 1800, sfx: 'cine-heart' },
-    { at: wake + 40, sfx: 'cine-chains' },
+    { at: wake + 40, sfx: panels === 3 ? 'cine-inhale' : 'cine-chains' },
     // l'éclat du regard : à l'instant où l'œil est grand ouvert (quatrième image sur cinq pas)
     ...closeUpTimings(panels).map((eye) => ({ at: wake + eye.delay + Math.round(eye.duration * 0.8), sfx: 'cine-glint' })),
-    { at: at(CINEMATIC_SHOTS, 'roar') + 60, sfx: 'cine-roar' },
-    { at: at(CINEMATIC_SHOTS, 'roar') + 420, sfx: 'cine-erupt' },
+    { at: at(CINEMATIC_SHOTS, 'roar') + 620, sfx: panels === 3 ? 'cine-erupt' : 'cine-shatter' },
+    { at: at(CINEMATIC_SHOTS, 'roar') + 810, sfx: 'cine-roar' },
+    { at: at(CINEMATIC_SHOTS, 'roar') + 1250, sfx: panels === 3 ? 'cine-choir' : 'cine-pack' },
     { at: at(CINEMATIC_SHOTS, 'name') + 60, sfx: 'cine-toll' },
   ]
   return { shots: CINEMATIC_SHOTS, cues, total: CINEMATIC_TOTAL_MS }

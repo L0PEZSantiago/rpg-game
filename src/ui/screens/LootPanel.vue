@@ -19,7 +19,7 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
   <div class="loot">
     <header class="rpg-win-head">
       <h2 class="rpg-win-head__title">
-        <img src="/assets/world/treasure-chest.png" alt="" class="loot__chest" />
+        <img :src="loot.chestIcon ?? '/assets/world/treasure-chest-open.png'" alt="" class="loot__chest" :class="{ 'loot__chest--opening': loot.chestIcon }" />
         Butin
       </h2>
       <span class="rpg-win-head__sub">{{ loot.source }}</span>
@@ -72,10 +72,20 @@ const emit = defineEmits(['equip', 'recycle', 'sell', 'close'])
 }
 
 .loot .loot__chest {
+  image-rendering: pixelated;
   width: calc(var(--px-ui) * 16);
   height: calc(var(--px-ui) * 16);
   object-fit: cover;
   object-position: left center;
+}
+
+.loot .loot__chest--opening { object-position: right center; }
+@media (prefers-reduced-motion: no-preference) {
+  .loot .loot__chest--opening { animation: loot-lid 840ms steps(7) both; }
+}
+@keyframes loot-lid {
+  from { object-position: left center; }
+  to { object-position: right center; }
 }
 
 .loot__gains {

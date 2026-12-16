@@ -1,3 +1,4 @@
+import { MONSTER_SCORES } from '../fx/monsterScores.js'
 /**
  * Bruitages d'interface synthétisés (WebAudio) : rien à charger, rien à
  * licencier. Sons courts et feutrés — toc de bois, parchemin, cordes pincées.
@@ -9,6 +10,7 @@
  *
  * Un élément peut choisir son son avec data-sfx="confirm" (ou "none").
  */
+import { iceSamples } from './ice.js'
 import { reactive, watch } from 'vue'
 
 const STORAGE_KEY = 'voile-brise.audio'
@@ -112,7 +114,70 @@ function noise({ from, to = from, at = 0, dur = 0.1, gain = 0.06, q = 1.1 }) {
   source.stop(start + dur + 0.02)
 }
 
+const iceBuffers = new Map()
+function playIce(gesture) {
+  if (!iceBuffers.has(gesture)) {
+    const samples = iceSamples(gesture)
+    const buffer = ctx.createBuffer(1, samples.length, 44100)
+    buffer.copyToChannel(samples, 0)
+    iceBuffers.set(gesture, buffer)
+  }
+  const source = ctx.createBufferSource()
+  source.buffer = iceBuffers.get(gesture)
+  source.connect(out)
+  source.start()
+}
+
+// Le coup sans compétence suit la matière et le geste de la créature.
+export const MONSTER_STRIKES = Object.freeze({
+  ash_hound: 'fx-claw', shrouded_orc: 'fx-slash', crypt_mage: 'fx-dark',
+  bone_guard: 'fx-bones', obsidian_reaper: 'fx-slash', whisper_thief: 'fx-stab',
+  ashen_spider: 'fangs', crypt_spider: 'fangs', obsidian_spider: 'fangs',
+  cave_spider: 'fangs', broodmother_spider: 'fangs', abyss_crawler: 'fangs',
+  boss_spider_matriarch: 'heavy-fangs', boss_spider_queen: 'heavy-fangs',
+  boss_ash_colossus: 'stone-blow', boss_bone_emperor: 'fx-bones',
+  boss_obsidian_archon: 'fx-fire', boss_mirror_eater: 'mirror-crack',
+  boss_cerberus: 'heavy-fangs', tutorial_dummy: 'fx-bark', tutorial_boss: 'fx-clang',
+  void_wraith: 'fx-fade', crystal_golem: 'stone-blow', shadow_stalker: 'fx-rip',
+  rune_sentinel: 'stone-blow', boss_crystal_sovereign: 'mirror-crack',
+  boss_void_harbinger: 'fx-dark', boss_colosseum_champion: 'fx-slash',
+  boss_shadow_monarch: 'fx-dark', boss_nether_warlord: 'fx-slash',
+  boss_onyx_herald: 'fx-clang', boss_forge_titan: 'forge-blow',
+  boss_crypt_warden: 'fx-clang', crypt_revenant: 'fx-bones', webspun_revenant: 'fx-dark',
+})
+
+function bite(heavy) {
+  noise({ from: 450, to: 1850, dur: 0.29, gain: 0.15 })
+  for (const at of [0.31, 0.37]) {
+    noise({ from: 2700, to: 320, dur: 0.11, gain: 0.22, at })
+    tone({ type: 'triangle', from: heavy ? 142 : 320, to: heavy ? 53 : 110, dur: 0.13, gain: 0.15, at })
+  }
+  if (heavy) swell({ type: 'sawtooth', from: 107, to: 54, dur: 0.55, gain: 0.08, peak: 0.51 })
+}
+
 const RECIPES = {
+  'fangs': () => bite(false),
+  'heavy-fangs': () => bite(true),
+  'stone-blow': () => {
+    noise({ from: 170, to: 850, dur: 0.36, gain: 0.22 })
+    tone({ type: 'sine', from: 138, to: 41, at: 0.38, dur: 0.26, gain: 0.29 })
+    for (const at of [0.38, 0.414, 0.49]) noise({ from: 870, to: 175, at, dur: 0.15, gain: 0.24 })
+  },
+  'forge-blow': () => {
+    noise({ from: 390, to: 1750, dur: 0.38, gain: 0.18 })
+    noise({ from: 3600, to: 420, at: 0.39, dur: 0.19, gain: 0.22 })
+    tone({ type: 'sine', from: 108, to: 45, at: 0.39, dur: 0.31, gain: 0.26 })
+    for (const from of [420, 1153, 2410]) tone({ from, at: 0.4, dur: 0.4, gain: 0.056 })
+  },
+  'mirror-crack': () => {
+    noise({ from: 800, to: 2300, dur: 0.34, gain: 0.13 })
+    for (let i = 0; i < 12; i++) {
+      noise({ from: 3600 - i * 120, to: 980, q: 7, at: 0.31 + i * 0.017, dur: 0.11, gain: 0.14 })
+    }
+  },
+  'ice-slam': () => playIce('slam'),
+  'ice-shell': () => playIce('shell'),
+  'ice-hail': () => playIce('hail'),
   /** focus qui se déplace (manette, clavier) */
   move: () => tone({ from: 640, to: 560, dur: 0.035, gain: 0.05 }),
   /** case, médaillon */
@@ -293,6 +358,22 @@ const RECIPES = {
     tone({ from: 1320, to: 660, at: 0.5, dur: 0.2, gain: 0.07 })
   },
   /** boule de feu : le souffle, l'explosion, le crépitement */
+  'hell-furnace': () => {
+    swell({ from: 44, to: 136, dur: 0.62, gain: 0.16, peak: 0.6 })
+    noise({ from: 210, to: 1650, dur: 0.45, gain: 0.28 })
+    noise({ from: 2400, to: 105, at: 0.37, dur: 0.52, gain: 0.36 })
+  },
+  'hell-embers': () => {
+    for (let i = 0; i < 7; i++) {
+      noise({ from: 2200 + i * 300, to: 180, at: i * 0.09, dur: 0.18, gain: 0.13 })
+      tone({ type: 'sine', from: 125, to: 43, at: i * 0.09 + 0.12, dur: 0.14, gain: 0.12 })
+    }
+  },
+  'hell-jaws': () => {
+    swell({ type: 'sawtooth', from: 62, to: 36, dur: 0.52, gain: 0.08, peak: 0.6 })
+    noise({ from: 1450, to: 280, at: 0.31, dur: 0.19, q: 0.6, gain: 0.38 })
+    tone({ type: 'sine', from: 180, to: 47, at: 0.32, dur: 0.29, gain: 0.27 })
+  },
   'fx-fire': () => {
     noise({ from: 500, to: 1800, dur: 0.32, gain: 0.08, q: 0.8 })
     noise({ from: 2400, to: 300, at: 0.34, dur: 0.4, gain: 0.14, q: 0.6 })
@@ -549,7 +630,30 @@ const RECIPES = {
     tone({ type: 'sine', from: 3520, at: 0.02, dur: 0.35, gain: 0.02 })
     tone({ type: 'sine', from: 92, to: 44, dur: 0.5, gain: 0.26 })
   },
-  /** le rugissement des trois gueules, l'une après l'autre */
+  'cine-inhale': () => {
+    swell({ from: 44, to: 108, dur: 1.65, gain: 0.2, peak: 0.88 })
+    noise({ from: 180, to: 1450, dur: 1.72, gain: 0.08, q: 1.5 })
+  },
+  'cine-shatter': () => {
+    tone({ type: 'sine', from: 142, to: 32, dur: 0.65, gain: 0.37 })
+    noise({ from: 2700, to: 185, dur: 0.38, gain: 0.29, q: 0.8 })
+    for (const [j, hz] of [387, 672, 995, 1285, 561, 827].entries()) {
+      tone({ type: 'sine', at: j * 0.066, from: hz, to: hz * 0.97, dur: 0.49, gain: 0.08 })
+    }
+  },
+  'cine-pack': () => {
+    for (const [at, hz] of [[0, 173], [0.27, 207]]) {
+      swell({ from: hz, to: hz * 1.5, dur: 1.25, at, gain: 0.09, peak: 0.75 })
+      swell({ from: hz * 1.5, to: hz * 0.87, dur: 1.5, at: at + 1, gain: 0.08, peak: 0.15 })
+    }
+  },
+  'cine-choir': () => {
+    for (const hz of [73.42, 110, 146.83, 174.61, 220, 293.66]) {
+      swell({ type: 'triangle', from: hz * 0.987, to: hz, dur: 3.2, gain: 0.043, peak: 0.33 })
+      swell({ from: hz, to: hz * 1.009, dur: 3, gain: 0.031, peak: 0.4 })
+    }
+  },
+  /** le rugissement des trois gueules, l’une après l’autre */
   'cine-roar': () => {
     ;[[128, 60, 0], [152, 70, 0.12], [176, 82, 0.24]].forEach(([from, to, at]) => {
       swell({ type: 'sawtooth', from, to, at, dur: 1.5, gain: 0.09, peak: 0.25 })
@@ -617,10 +721,67 @@ const RECIPES = {
   },
 }
 
+// Une amorce de matière et un impact calé sur la gestuelle de chaque sort.
+const resonance = { coal:116,rust:153,ash:185,moss:285,lime:730,acid:810,purple:247,violet:194,night:93,teal:440,wine:182,blood:128,sand:310,silver:1720,ivory:540,ice:1260,gold:655 }
+for (const [id, {move,hue,icon,sound,count,signature}] of Object.entries(MONSTER_SCORES)) {
+ const base = RECIPES[sound]
+ if(!base) throw Error('Timbre manquant pour '+id)
+ RECIPES['monster-'+id]=()=>{
+   base()
+   const hz=resonance[hue]
+   const gain=signature?0.15:0.095
+   const impact=move==='rain'?.39:move==='dash'?.34:.32
+   if(signature) swell({from:45,to:92,dur:.68,gain:.14,peak:.5})
+   if(['slam','quake','rift','prison','dash'].includes(move)){
+    tone({type:'sine',from:115+hz*.06,to:43,at:impact,dur:.28,gain:gain*1.6})
+    noise({from:620+hz,to:135,at:impact,dur:.34,gain:gain*2})
+   }
+   if(icon==='bell'||icon==='anvil'||icon==='key'){
+    for(const ratio of [1,2.38,4.11])tone({type:'sine',from:(icon==='bell'?154:281)*ratio,at:impact,dur:.46,gain:gain/ratio})
+   }
+   if(['drain','heal','hex','eclipse','veil'].includes(move)){
+    const up=move==='heal'||move==='drain'
+    swell({type:'triangle',from:up?hz*.4:hz,to:up?hz:hz*.27,at:.1,dur:.64,gain,peak:.65})
+   }
+   if(icon==='net'||icon==='spider'||icon==='egg'){
+    for(let i=0;i<6;i++)noise({from:3100,to:800+i*120,at:.16+i*.06,dur:.07,q:4,gain})
+   }
+   for(let j=0;j<count;j++){
+    const at=impact+j*.32/count
+    const f=hz*(1+j*.14)
+    if(move==='bite'||move==='cut')noise({from:1800+f,to:305,at,dur:.085,q:1.6,gain:gain*1.5})
+    else if(move==='bolt')noise({from:3900,to:f*.4,at,dur:.09,q:2,gain:gain*1.6})
+    else noise({from:f*2.7,to:f*.62,at,dur:Math.min(.25,.68/count),q:1.9,gain:gain*1.5})
+   }
+ }
+}
+
 /** Les noms de tous les bruitages (pour vérifier qu'une animation en demande un qui existe). */
 export const SFX_NAMES = Object.freeze(Object.keys(RECIPES))
 
 const lastPlayed = new Map()
+
+/** Écoute isolée du bestiaire. Couper un essai ne modifie ni le réglage
+ * du joueur ni les autres sons déjà en cours. */
+export function previewSfx(name) {
+  const recipe = RECIPES[name]
+  if (!recipe || !audio()) return null
+  if (ctx.state === 'suspended') void ctx.resume()
+  const main = out
+  const channel = ctx.createGain()
+  channel.connect(main)
+  // Les recettes programment toutes leurs sources pendant cet appel.
+  try {
+    out = channel
+    recipe()
+  } finally {
+    out = main
+  }
+  return () => {
+    channel.gain.setTargetAtTime(0, ctx.currentTime, 0.003)
+    window.setTimeout(() => channel.disconnect(), 24)
+  }
+}
 
 export function playSfx(name) {
   const recipe = RECIPES[name]

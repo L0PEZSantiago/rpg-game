@@ -322,7 +322,6 @@ export function createCaveRenderer(canvas) {
       let grow = 1
       let alpha = 1
       let filter = null
-      let lift = 0
       let shift = 0
       if (cell.work && !scene.reducedMotion) {
         // la ressource qu'on vient de frapper tressaute
@@ -354,11 +353,10 @@ export function createCaveRenderer(canvas) {
         filter = SPRITE_FILTERS[classes.split(' ').pop()] ?? null
       } else if (classes.includes('opening')) {
         const t = (cell.chestFxFrame ?? 0) / 7
-        lift = t * tile * 0.25
-        alpha = 1 - t * 0.6
+        alpha = t > 0.8 ? 0.8 : 1
       }
       const size = tile * grow
-      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2 + shift, y: y + (tile - size) / 2 - lift, w: size, h: size }, { alpha, filter })
+      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2 + shift, y: y + (tile - size) / 2, w: size, h: size }, { alpha, filter })
     }
     gearSprites(list, scene, now)
   }
@@ -599,16 +597,18 @@ export function createCaveRenderer(canvas) {
         const frames = Math.max(1, actor.frames ?? 4)
         const frame = Math.floor(now / (actor.walking ? 50 : 240))
         // (un monstre géant — Cerbère — tient plus de deux cases)
-        const size = tile * 1.2 * (actor.scale ?? 1)
+        const custom = actor.src?.includes('/sprites/monsters/') || actor.src?.includes('/sprites/cerberus/')
+        const size = tile * (custom ? 1.78 : 1.2) * (actor.scale ?? 1)
+        const ground = top + tile - size * (custom ? 0.75 : 1)
         // un dormeur est assombri et ne s'anime pas
-        stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: top + tile - size, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : actor.mark === 'stealth' ? { filter: 'opacity(0.6) saturate(0.35) brightness(1.3)' } : {})
+        stripSprite(list, img, frames, actor.mark === 'asleep' ? 0 : frame, { x: cx - size / 2, y: ground, w: size, h: size }, actor.mark === 'asleep' ? { filter: 'brightness(0.62) saturate(0.6)' } : actor.mark === 'stealth' ? { filter: 'opacity(0.6) saturate(0.35) brightness(1.3)' } : {})
         // un dormeur qui se réveille (bruit, explosion) : un « ! » bondit au-dessus de lui
         const wake = wakes.get(actor.id) ?? { mark: actor.mark, since: -1e9 }
         if (wake.mark === 'asleep' && actor.mark !== 'asleep') wake.since = now
         wake.mark = actor.mark
         wakes.set(actor.id, wake)
         if (now - wake.since < WAKE_MS) list.push({ mark: 'alert', x: cx, y: top + tile - size, phase: 0, pop: (now - wake.since) / WAKE_MS })
-        else if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: top + tile - size, phase: actor.x * 3 + actor.y })
+        else if (actor.mark && ENEMY_MARKS[actor.mark]) list.push({ mark: actor.mark, x: cx, y: custom ? ground + size * 0.18 : ground, phase: actor.x * 3 + actor.y })
       }
     }
   }

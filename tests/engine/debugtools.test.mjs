@@ -138,6 +138,14 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           if (name === 'up') assert.deepEqual(levels, { tent: 1, forge: 2, apothecary: 2, workshop: 2, storage: 2 }, label)
           else assert.deepEqual(levels, { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 }, label)
           if (name === 'mats') assert.deepEqual([me.materials.wood >= 30, me.materials.saltpeter >= 30, me.materials.boss_shard >= 3], [true, true, true], label)
+        } else if (family === 'zone') {
+          const boss = state.enemies.find(e => e.alive && e.templateId === name)
+          const template = data.ENEMY_TEMPLATES[name]
+          const opening = template.pattern.phases[0].rotation[boss.step]
+          assert.ok(template.skills.some(skill => skill.id === opening && skill.area), label)
+        } else if (tool.id === 'ice-golem') {
+          assert.equal(me.mapId, 'crystal_abyss', label)
+          assert.ok(state.enemies.some(e => e.alive && e.templateId === 'crystal_golem'), label)
         } else if (tool.id === 'next') {
           assert.equal(me.mapId, data.MAP_ORDER[3], label)
         } else if (tool.id === 'clear') {

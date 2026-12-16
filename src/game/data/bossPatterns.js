@@ -1,3 +1,6 @@
+import { BOSS_TRIALS, trialSkill } from './bossTrials.js'
+import { CERBERUS_FORMS, MONSTER_SPRITES, UNMASKED_CHAMPION } from './monsterSprites.js'
+
 // Patterns de boss : chaque boss a sa propre rotation de compétences, ses phases (déclenchées
 // par un seuil de PV), une ou deux attaques ANNONCÉES (telegraph : le boss se prépare un tour,
 // puis frappe plus fort au tour suivant — un étourdissement l'interrompt) et parfois un
@@ -181,6 +184,8 @@ export const BOSS_PATTERNS = {
 
   // Colisée : champion en arène, cri de guerre, coups étourdissants.
   boss_colosseum_champion: {
+    phaseNames: ['Casqué', 'Sans casque'],
+    phaseAssets: [MONSTER_SPRITES.boss_colosseum_champion.idle, UNMASKED_CHAMPION.idle],
     extraSkills: [
       {
         id: 'champion_charge', name: 'Charge du champion', apCost: 5, manaCost: 0, effect: 'damage', power: 2.5, cooldown: 4,
@@ -372,7 +377,7 @@ export const BOSS_PATTERNS = {
     adaptive: true,
     gates: [0.3, 0.2],
     phaseNames: ['Le Gardien', 'La Meute enragée', 'Le Brasier des Enfers'],
-    phaseAssets: ['/assets/sprites/cerberus/cerberus-idle.png', '/assets/sprites/cerberus/cerberus-phase2.png', '/assets/sprites/cerberus/cerberus-phase3.png'],
+    phaseAssets: CERBERUS_FORMS.map(form => form.idle),
     // Ce que montre la cinématique à l'entrée de chaque phase (ui/components/BossCinematic.vue) : l'ancienne
     // allure qui chancelle, un gros plan sur une tête dont l'œil s'ouvre (`panels` : une tête, ou trois côte
     // à côte), la nouvelle allure qui rugit. Planches de six images ; `w` × `h` : une image, en points du dessin ;
@@ -465,4 +470,16 @@ export const BOSS_PATTERNS = {
     ],
     enrage: { turn: 36, text: 'Cerbère n’a plus de patience : les trois gueules mordent à l’unisson !', buff: { stat: 'attackPercent', value: 0.35 } },
   },
+}
+
+// Les épreuves complètent les rotations. Cerbère garde l'ouverture de chacun de ses paliers.
+for (const [id, trial] of Object.entries(BOSS_TRIALS)) {
+  const pattern = BOSS_PATTERNS[id]
+  const skill = trialSkill(trial)
+  pattern.extraSkills.push(skill)
+  for (const [index, phase] of pattern.phases.entries()) {
+    if (id === 'boss_cerberus' && index !== 2) continue
+    const at = id === 'boss_cerberus' ? phase.rotation.length : index === 0 ? 1 : 2
+    phase.rotation.splice(at, 0, skill.id)
+  }
 }

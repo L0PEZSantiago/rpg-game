@@ -108,14 +108,6 @@ export const PLAYER_ASSET = '/assets/Entities/Characters/Body_A/Animations/Idle_
 export const KNIGHT_ASSET = "/assets/Entities/Npc's/Knight/Idle/Idle-Sheet.png"
 export const ROGUE_ASSET = "/assets/Entities/Npc's/Rogue/Idle/Idle-Sheet.png"
 export const WIZZARD_ASSET = "/assets/Entities/Npc's/Wizzard/Idle/Idle-Sheet.png"
-export const ORC_ASSET = '/assets/Entities/Mobs/Orc Crew/Orc/Idle/Idle-Sheet.png'
-export const ORC_ROGUE_ASSET = '/assets/Entities/Mobs/Orc Crew/Orc - Rogue/Idle/Idle-Sheet.png'
-export const ORC_SHAMAN_ASSET = '/assets/Entities/Mobs/Orc Crew/Orc - Shaman/Idle/Idle-Sheet.png'
-export const ORC_WARRIOR_ASSET = '/assets/Entities/Mobs/Orc Crew/Orc - Warrior/Idle/Idle-Sheet.png'
-export const SKELETON_ASSET = '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Base/Idle/Idle-Sheet.png'
-export const SKELETON_MAGE_ASSET = '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Mage/Idle/Idle-Sheet.png'
-export const SKELETON_ROGUE_ASSET = '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Rogue/Idle/Idle-Sheet.png'
-export const SKELETON_WARRIOR_ASSET = '/assets/Entities/Mobs/Skeleton Crew/Skeleton - Warrior/Idle/Idle-Sheet.png'
 
 export const SOLDIER_WARRIOR_ASSET = '/assets/Entities/Characters/Soldier/Warrior-Idle.png'
 export const SOLDIER_ARCHER_ASSET = '/assets/Entities/Characters/Soldier/Archer-Idle.png'

@@ -2,6 +2,8 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ENEMY_TEMPLATES, MAPS } from '../../game/data'
 import { RpgButton, RpgCheckbox, RpgPanel, RpgSelect } from '../components'
+import { biomeFor } from './biomes'
+import { monsterSheet } from '../../game/data/monsterSprites'
 import CaveCanvas from './CaveCanvas.vue'
 
 /**
@@ -16,7 +18,6 @@ const PLAYER = {
 const PORTAL_BLUE = '/assets/world/PORTAL BLUE-Sheet.png'
 const PORTAL_RED = '/assets/world/PORTAL RED-Recovered-Recovered-Sheet.png'
 const RESOURCES = {
-  tree: { src: '/assets/Environment/Props/Static/tree.png', frames: 1, className: 'entity-resource' },
   ore: { src: '/assets/Environment/Props/Static/Rocks.png', frames: 1, crop: [96, 14, 32, 50], className: 'entity-resource' },
   herb: { src: '/assets/Environment/Props/Static/Vegetation.png', frames: 1, crop: [0, 0, 32, 32], className: 'entity-resource' },
 }
@@ -67,8 +68,8 @@ const cells = computed(() => {
       }
       if (cell.npc) cell.sprite = { src: cell.npc.portrait, frames: cell.npc.portrait?.endsWith('.svg') ? 1 : 4, className: 'entity-npc' }
       else if (cell.lever) cell.sprite = { src: '/assets/Icons/levier-non-actionne.png', frames: 1, className: 'entity-lever' }
-      else if (cell.resource) cell.sprite = RESOURCES[cell.resource.type] ?? RESOURCES.tree
-      else if (cell.chest) cell.sprite = { src: '/assets/world/treasure-chest.png', frames: 1, frame: 0, className: 'entity-chest' }
+      else if (cell.resource) cell.sprite = RESOURCES[cell.resource.type] ?? { src: '/assets/world/tree-' + biomeFor(def.id).name + '.png', frames: 1, className: 'entity-resource' }
+      else if (cell.chest) cell.sprite = { src: cell.chest.reward ? '/assets/world/reliquary.png' : '/assets/world/treasure-chest.png', frames: 1, frame: 0, className: 'entity-chest' }
       else if (cell.hasPortal) cell.sprite = { src: PORTAL_RED, frames: 8, className: 'entity-portal secret' }
       else if (cell.hasBackPortal) cell.sprite = { src: PORTAL_BLUE, frames: 8, className: 'entity-portal return' }
       else if (cell.isExit) cell.sprite = { src: PORTAL_BLUE, frames: 8, className: 'entity-portal exit' }
@@ -81,7 +82,11 @@ const cells = computed(() => {
 const enemies = computed(() =>
   (map.value.enemies ?? [])
     .filter((enemy) => revealAll.value || Math.max(Math.abs(enemy.x - hero.x), Math.abs(enemy.y - hero.y)) <= radius.value)
-    .map((enemy) => ({ id: enemy.id, src: ENEMY_TEMPLATES[enemy.templateId]?.asset ?? '', frames: 4, x: enemy.x, y: enemy.y, walking: false })),
+    .map((enemy) => {
+      const template = ENEMY_TEMPLATES[enemy.templateId]
+      const src = monsterSheet(template?.asset)?.set['map-idle'] ?? template?.asset
+      return { id: enemy.id, src, frames: monsterSheet(src)?.frames ?? 4, x: enemy.x, y: enemy.y, walking: false, scale: template?.giant ? 2.2 : 1 }
+    }),
 )
 
 function step(dx, dy) {
