@@ -20,6 +20,7 @@ import {
   RARITY_ORDER,
   UNIQUE_GEAR,
   UNIQUE_RARITY,
+  WALK_RULES,
   FIELD_SKILLS,
   FIELD_RULES,
   SUMMONS,
@@ -5388,6 +5389,7 @@ export function derivedStats(run, pid) {
     attackPercent: 0,
     defensePercent: 0,
     speedPercent: 0,
+    moveSpeedPercent: 0,
     spellPowerPercent: 0,
     lowHpDamagePercent: 0,
     manaCostReductionPercent: 0,
@@ -5428,6 +5430,8 @@ export function derivedStats(run, pid) {
   stats.attackPercent += allBonuses.attackPercent ?? 0
   stats.defensePercent += allBonuses.defensePercent ?? 0
   stats.speedPercent += allBonuses.speedPercent ?? 0
+  // vitesse de déplacement sur la carte (équipement, pierres d'esprit) : plafonnée, et sans effet en combat
+  stats.moveSpeedPercent = clamp(allBonuses.moveSpeedFlat ?? 0, 0, WALK_RULES.speedCap)
   stats.spellPowerPercent += allBonuses.spellPowerPercent ?? 0
   stats.lowHpDamagePercent += allBonuses.lowHpDamagePercent ?? 0
   stats.manaCostReductionPercent += allBonuses.manaCostReductionPercent ?? 0
@@ -9442,6 +9446,38 @@ function tickBombs(run, mapId, mapState, mapClock, now, events) {
   }
 }
 
+/** Le délai entre deux pas de ce joueur sur la carte, en millisecondes (vitesse de base, raccourcie par son équipement). */
+export function walkStepMs(run, pid) {
+  const bonus = clamp(derivedStats(run, pid).moveSpeedPercent ?? 0, 0, WALK_RULES.speedCap)
+  return Math.round(WALK_RULES.stepMs / (1 + bonus))
+}
+
+/**
+ * La cadence de marche, tenue par le moteur : rend 0 si ce joueur peut faire un pas maintenant (et
+ * le compte), sinon le temps qu'il lui reste à attendre. Un pas peut arriver un peu en avance
+ * (`WALK_RULES.tolerance` : battement de l'horloge, à-coups du réseau), mais le suivant attend
+ * d'autant : à la longue, personne ne fait plus d'un pas par délai, même en martelant.
+ * L'heure est celle du moteur (`run.clock.t`, donnée par tickWorld).
+ */
+function paceStep(run, pid) {
+  const clock = clockOf(run)
+  clock.walk ??= {}
+  const stepMs = walkStepMs(run, pid)
+  let next = clock.walk[pid] ?? 0
+  // (horloge repartie de zéro, vieille sauvegarde : une échéance impossible ne bloque personne)
+  if (next > clock.t + stepMs + WALK_RULES.tolerance) next = 0
+  if (clock.t < next - WALK_RULES.tolerance) {
+    return Math.ceil(next - WALK_RULES.tolerance - clock.t)
+  }
+  clock.walk[pid] = Math.max(next, clock.t) + stepMs
+  return 0
+}
+
+/**
+ * Un pas sur la carte. `options.paced` : le pas vient d'un joueur (écran de l'hôte ou invité) et
+ * passe par la cadence de marche — trop tôt, il est refusé sans rien changer (`tooSoon`, et `wait`
+ * millisecondes à patienter). L'hôte l'impose à tous les invités.
+ */
 export function attemptMove(run, pid, dx, dy, options = {}) {
   const me = playerOf(run, pid)
   if (run.gameOver) {
@@ -9455,6 +9491,12 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
   if (me.snared) {
     return snaredAnswer()
+  }
+  if (options.paced) {
+    const wait = paceStep(run, pid)
+    if (wait > 0) {
+      return { ok: false, tooSoon: true, wait }
+    }
   }
 
   const map = currentMap(run, pid)

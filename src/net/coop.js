@@ -166,7 +166,8 @@ function resolveArgs(engine, run, pid, name, args) {
     const dx = Math.sign(Number(args[0]) || 0)
     const dy = dx ? 0 : Math.sign(Number(args[1]) || 0)
     args.length = 0
-    args.push(dx, dy, { deferPortalTransition: true })
+    // (`paced` : la cadence de marche du moteur vaut pour chaque invité, quoi qu'envoie son écran)
+    args.push(dx, dy, { deferPortalTransition: true, paced: true })
   }
   if (name === 'proposeGroupTravel') {
     // deux destinations seulement : le campement, ou la carte suivante
@@ -194,10 +195,11 @@ const cleanName = (text, fallback = 'Aventurier') =>
  * Session d'hôte. `getRun()` rend la campagne vivante, `hostPid()` le personnage de l'hôte, `raw(objet)`
  * l'objet sans enveloppe réactive (Vue), pour comparer vite. Les rappels :
  *   onChange()                  la liste des invités a changé (pour l'affichage)
+ *   beforeGuestAction(pid, name)      une intention d'invité va être exécutée (donner l'heure au moteur)
  *   onGuestAction(pid, name, value)   une intention d'invité vient d'être exécutée (enregistrer…)
  *   describeCampaign()          { name, difficulty, … } montré à un invité qui arrive
  */
-export function createHostSession({ engine, getRun, raw = (value) => value, build, hostPid, describeCampaign, onChange = () => {}, onGuestAction = () => {} }) {
+export function createHostSession({ engine, getRun, raw = (value) => value, build, hostPid, describeCampaign, onChange = () => {}, beforeGuestAction = () => {}, onGuestAction = () => {} }) {
   const guests = new Map()
   let room = null
   let base = null
@@ -419,6 +421,7 @@ export function createHostSession({ engine, getRun, raw = (value) => value, buil
     const args = resolveArgs(engine, run, guest.pid, name, Array.isArray(message.args) ? copyValue(message.args.slice(0, 6)) : [])
     let value
     try {
+      beforeGuestAction(guest.pid, name)
       value = engine[name](run, guest.pid, ...args)
     } catch (error) {
       console.error('[coop] action refusée', name, error)

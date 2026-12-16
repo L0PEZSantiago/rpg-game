@@ -787,6 +787,11 @@ export const EQUIPMENT_BONUS_POOL = [
   // ne suit ni la rareté ni le niveau ; `gearOnly` : les pierres d'esprit ne le donnent pas (trois pièces, trois PA
   // au plus). Poids proposé par Claude : environ une pièce épique sur 22, une légendaire sur 16, une mythique sur 7.
   { id: 'bonus_ap', label: 'PA', key: 'apFlat', min: 1, max: 1, weight: 5, fixed: true, gearOnly: true },
+  // Vitesse de déplacement : on marche plus vite sur la carte, rien d'autre (l'utilisateur, le 2026-12-16).
+  // Proposé par Claude : +4 à +8 % sur une pièce épique, jusqu'à +10 % sur une pièce unique (l'échelle des
+  // raretés s'applique), poids de l'esquive ; le total est plafonné par WALK_RULES.speedCap. Les pierres
+  // d'esprit le donnent aussi.
+  { id: 'bonus_move_speed', label: 'Vitesse de déplacement', key: 'moveSpeedFlat', min: 0.04, max: 0.08, weight: 10, percent: true },
 ]
 
 export const LOOT_BASES = {

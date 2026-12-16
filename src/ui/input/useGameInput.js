@@ -13,6 +13,7 @@ import { moveFocus, topOverlay } from './spatialNav'
  * options :
  *   move(dx, dy)   — tente un pas sur la carte
  *   canMove()      — vrai si le héros peut marcher (pas de combat, pas de fenêtre)
+ *   stepMs()       — le délai entre deux pas du héros (vitesse de marche : la même en maintenant ou en martelant)
  *   actions        — { interact, dismiss, cycleTarget, inventory, skills, passives, stats, quests, menu }
  */
 const KEY_DIRECTIONS = {
@@ -36,7 +37,7 @@ function isTypingTarget(target) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable
 }
 
-export function useGameInput({ move, canMove, actions = {} }) {
+export function useGameInput({ move, canMove, stepMs = () => 190, actions = {} }) {
   const gamepadConnected = ref(false)
 
   const repeater = createMoveRepeater((dx, dy) => {
@@ -45,7 +46,7 @@ export function useGameInput({ move, canMove, actions = {} }) {
       return
     }
     move(dx, dy)
-  })
+  }, { interval: stepMs })
 
   /* ── Clavier ── */
   function onKeydown(event) {

@@ -283,7 +283,8 @@ export function createCaveRenderer(canvas) {
       hero.toY = y
       hero.start = now
     }
-    const t = clamp01((now - hero.start) / WALK_MS)
+    // (le glissement dure le temps d'un pas : plus court avec un bonus de vitesse de déplacement)
+    const t = clamp01((now - hero.start) / (scene.player.stepMs ?? WALK_MS))
     hero.x = hero.fromX + (hero.toX - hero.fromX) * t
     hero.y = hero.fromY + (hero.toY - hero.fromY) * t
   }
@@ -564,7 +565,7 @@ export function createCaveRenderer(canvas) {
     const actors = scene.enemies.map((enemy) => ({ ...enemy, hero: false }))
     // les autres joueurs : chacun le personnage de sa classe (teinté s'il y en a deux de la même)
     for (const ally of scene.allies ?? []) actors.push({ ...ally, hero: true, ally: true })
-    if (withHero) actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking })
+    if (withHero) actors.push({ hero: true, x: hero.x, y: hero.y, walking: scene.player.walking, stepMs: scene.player.stepMs })
     actors.sort((a, b) => a.y - b.y)
     for (const actor of actors) {
       const cx = (actor.x + 0.5) * tile
@@ -576,7 +577,8 @@ export function createCaveRenderer(canvas) {
         const img = image(src)
         if (!img) continue
         const frames = actor.walking ? 6 : 4
-        const frame = Math.floor(now / (actor.walking ? 90 : 170))
+        // (les images de la marche défilent au rythme des pas : plus vite avec un bonus de vitesse)
+        const frame = Math.floor(now / (actor.walking ? 90 * ((actor.stepMs ?? WALK_MS) / WALK_MS) : 170))
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
         const filter = actor.ally ? actor.filter : heroFilter

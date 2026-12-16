@@ -104,6 +104,18 @@ export const UNIQUE_RARITY = 'unique'
 /** Toutes les raretés, pour trier et comparer. */
 export const RARITY_RANKING = [...RARITY_ORDER, UNIQUE_RARITY]
 
+/**
+ * La marche sur la carte. Tout le monde marche à la même vitesse de base : un pas tous les `stepMs`,
+ * que l'on maintienne la direction ou que l'on martèle la touche (l'utilisateur, le 2026-12-16).
+ * Le bonus d'équipement « Vitesse de déplacement » raccourcit ce délai, jusqu'à `speedCap` au total
+ * (au-delà, la marche devient incontrôlable sur téléphone). Il ne change que la marche : ni le
+ * combat, ni la mèche des bombes, ni la récolte.
+ * `tolerance` : l'avance que le moteur laisse à un pas (battement de l'horloge, à-coups du réseau) ;
+ * elle n'accélère pas la marche, car le pas suivant attend d'autant.
+ * Valeurs proposées par Claude : 190 ms est la cadence qu'avait déjà la touche maintenue.
+ */
+export const WALK_RULES = Object.freeze({ stepMs: 190, speedCap: 0.3, tolerance: 120 })
+
 export const PLAYER_ASSET = '/assets/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Down-Sheet.png'
 export const KNIGHT_ASSET = "/assets/Entities/Npc's/Knight/Idle/Idle-Sheet.png"
 export const ROGUE_ASSET = "/assets/Entities/Npc's/Rogue/Idle/Idle-Sheet.png"

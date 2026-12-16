@@ -4,6 +4,7 @@ import {
   CLASS_DEFINITIONS,
   CONSUMABLES_SHOP,
   DIFFICULTY_CONFIG,
+  WALK_RULES,
   ENEMY_TEMPLATES,
   MAIN_LORE,
   MAPS,
@@ -94,6 +95,7 @@ import {
   nextLevelInfo,
   combatOf,
   tickWorld,
+  walkStepMs,
   rarityUpgradeCostInfo,
   socketInfoForItem,
   identifyXpCostForStone,
@@ -312,6 +314,8 @@ async function openRoom() {
     onChange: () => {
       coop.guests = session.guests()
     },
+    // avant d'exécuter ce qu'un invité demande, le moteur reçoit l'heure (la cadence de marche s'y mesure)
+    beforeGuestAction: () => beatWorld(),
     // ce qu'un invité fait change la campagne de l'hôte : elle est enregistrée
     onGuestAction: () => persistRun(),
   })
@@ -661,11 +665,14 @@ function animateAllyStep(pid, to) {
     return
   }
   const step = (visual.step ?? 0) + 1
-  Object.assign(visual, { walking: true, step })
+  // (son pas dure le temps de sa propre cadence de marche : plus court s'il porte un bonus de vitesse)
+  const stepMs = walkStepMs(run.value, pid)
+  const span = Math.min(180, stepMs)
+  Object.assign(visual, { walking: true, step, stepMs })
   const start = performance.now()
   const frame = (now) => {
     if (allyVisuals[pid] !== visual || visual.step !== step) return
-    const t = Math.min(1, (now - start) / 180)
+    const t = Math.min(1, (now - start) / span)
     visual.x = from.x + (to.x - from.x) * t
     visual.y = from.y + (to.y - from.y) * t
     if (t < 1) {
@@ -713,6 +720,7 @@ const caveAllies = computed(() => {
       x: allyVisuals[pid]?.x ?? player.position.x,
       y: allyVisuals[pid]?.y ?? player.position.y,
       walking: Boolean(allyVisuals[pid]?.walking),
+      stepMs: allyVisuals[pid]?.stepMs,
       fighting: Boolean(combatOf(run.value, pid)),
       dead: Boolean(player.dead),
       burning: Boolean(player.burning),
@@ -1458,6 +1466,7 @@ const characterStatRows = computed(() => {
     { id: 'crit', label: 'Critique', value: `${Math.round((stats.value.critChance ?? 0) * 100)}%` },
     { id: 'dodge', label: 'Esquive', value: `${Math.round((stats.value.dodgeChance ?? 0) * 100)}%` },
     { id: 'speed', label: 'Vitesse', value: stats.value.speed },
+    { id: 'move-speed', label: 'Marche', value: `+${Math.round((stats.value.moveSpeedPercent ?? 0) * 100)}%`, tip: 'Vitesse de déplacement sur la carte' },
   ]
   const magicPower = Math.max(1, Math.round(stats.value.attack * (1 + (stats.value.spellPowerPercent ?? 0))))
   list.push({ id: 'magic', label: 'Magie', value: magicPower, tip: 'Puissance magique' })
@@ -4580,11 +4589,15 @@ watch(
   { immediate: true },
 )
 
+/** Le délai entre deux pas du héros (vitesse de marche de base, raccourcie par son équipement). */
+const heroStepMs = computed(() => (run.value && hero.value ? walkStepMs(run.value, heroId.value) : WALK_RULES.stepMs))
+
 /** Héros tel que le dessine la grotte (CaveCanvas interpole le déplacement). */
 const cavePlayer = computed(() => ({
   x: mapPlayerVisual.x,
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
+  stepMs: heroStepMs.value,
   burning: Boolean(hero.value?.burning),
   swing: toolSwings[heroId.value] ?? null,
   ...fieldLookOf(hero.value),
@@ -5946,7 +5959,7 @@ function animateMapPlayerMove(from, to) {
   mapPlayerMotionTimer.value = window.setTimeout(() => {
     mapPlayerVisual.walking = false
     mapPlayerMotionTimer.value = null
-  }, 190)
+  }, heroStepMs.value)
 }
 
 function ensureMapAnimTicker() {
@@ -6877,7 +6890,17 @@ async function stepHero(dx, dy) {
     x: hero.value.position.x,
     y: hero.value.position.y,
   }
-  const result = await act('attemptMove', dx, dy, { deferPortalTransition: true })
+  // (le moteur reçoit l'heure juste avant le pas : c'est à son horloge que se mesure la cadence de marche)
+  if (coop.role !== 'guest') beatWorld()
+  let result = await act('attemptMove', dx, dy, { deferPortalTransition: true, paced: true })
+  if (result?.tooSoon) {
+    // pas arrivé un peu tôt chez le moteur (à-coup du réseau) : il attend le reste du délai, sans être perdu
+    await new Promise((resolve) => window.setTimeout(resolve, Math.min(400, (result.wait ?? 0) + 8)))
+    if (!run.value || heroCombat.value) return
+    if (coop.role !== 'guest') beatWorld()
+    result = await act('attemptMove', dx, dy, { deferPortalTransition: true, paced: true })
+    if (result?.tooSoon) return
+  }
   if (!result.ok) {
     // il bute : il se tourne au moins vers ce qui l'arrête (le bouton d'action prend d'abord ce qu'il regarde)
     if (Math.abs(dx) + Math.abs(dy) === 1) mapPlayerVisual.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up'
@@ -9148,6 +9171,7 @@ watch(
 
 const gameInput = useGameInput({
   move: (dx, dy) => handleMove(dx, dy),
+  stepMs: () => heroStepMs.value,
   canMove: () =>
     Boolean(run.value) &&
     !heroCombat.value &&

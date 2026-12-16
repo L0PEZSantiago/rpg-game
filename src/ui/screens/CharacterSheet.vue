@@ -217,7 +217,8 @@ const emit = defineEmits(['close', 'field'])
 
 .sheet.sheet .sheet__stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* neuf caractéristiques : trois rangées de trois (deux colonnes sur téléphone, la dernière sur toute la largeur) */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: calc(var(--px-ui) * 4);
   margin: 0;
 }
@@ -282,6 +283,10 @@ const emit = defineEmits(['close', 'field'])
 
   .sheet.sheet .sheet__stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sheet__stat:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
   }
 
   .sheet__stat img {

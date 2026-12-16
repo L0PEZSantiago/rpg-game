@@ -710,6 +710,27 @@ glyph(
   ],
   { w: '#cfe8ff', h: '#c98b54', m: '#8a5630', s: '#4a2c16' },
 )
+// (deux empreintes de pas : la vitesse de déplacement sur la carte)
+glyph(
+  'steps',
+  [
+    '..............',
+    '........mm....',
+    '.......mhhm...',
+    'ww.....mhhm...',
+    '.......mhhm...',
+    '.ww.....mm....',
+    '...mm.........',
+    '..mhhm..ss....',
+    '..mhhm..ss....',
+    '..mhhm........',
+    'ww.mm.........',
+    '..............',
+    '...ss.........',
+    '...ss.........',
+  ],
+  { w: '#cfe8ff', h: '#f3d9a4', m: '#c98b54', s: '#8a5630' },
+)
 glyph(
   'leaf',
   [

@@ -23,6 +23,7 @@ import scroll from '../theme/gen/gl-scroll.png'
 import shield from '../theme/gen/gl-shield.png'
 import skull from '../theme/gen/gl-skull.png'
 import star from '../theme/gen/gl-star.png'
+import steps from '../theme/gen/gl-steps.png'
 import target from '../theme/gen/gl-target.png'
 import taunt from '../theme/gen/gl-taunt.png'
 import up from '../theme/gen/gl-up.png'
@@ -110,6 +111,7 @@ const STAT_ICONS = {
   crit: eye,
   dodge: boot,
   speed: bolt,
+  'move-speed': steps,
   magic: flame,
 }
 

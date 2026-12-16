@@ -42,7 +42,7 @@ async function until(check, label, limit = 200) {
 }
 
 /** Un hôte avec sa campagne, sur un réseau en mémoire. */
-async function hostWith(run, network = transports.memoryNetwork()) {
+async function hostWith(run, network = transports.memoryNetwork(), extra = {}) {
   const holder = { run }
   const actions = []
   const host = net.createHostSession({
@@ -52,6 +52,7 @@ async function hostWith(run, network = transports.memoryNetwork()) {
     hostPid: () => holder.run.playerOrder[0],
     describeCampaign: () => ({ name: holder.run.players.p1.name, difficulty: holder.run.metadata.difficulty }),
     onGuestAction: (pid, name, value) => actions.push({ pid, name, value }),
+    ...extra,
   })
   const code = await host.open(network)
   return { host, code, network, holder, actions }
@@ -86,6 +87,46 @@ async function guestJoin(network, code, { device, name = 'Bo', build = BUILD, ch
   await guest.start()
   return { guest, mirror }
 }
+
+test('l’hôte donne l’heure au moteur avant chaque action d’invité : un invité qui marche au rythme n’est jamais refusé', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  // (l'onglet de l'hôte peut être en arrière-plan, son battement ralenti : l'heure est donnée à chaque message)
+  let wall = 0
+  let given = 0
+  const seen = []
+  const { code, network, holder } = await hostWith(run, transports.memoryNetwork(), {
+    beforeGuestAction: (pid, name) => {
+      seen.push([pid, name])
+      engine.tickWorld(holder.run, wall - given)
+      given = wall
+    },
+  })
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const state = holder.run.world.maps[me().mapId]
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  state.traps = []
+  const map = engine.currentMap(holder.run, 'p2')
+  const home = { ...me().position }
+  const free = [[1, 0], [-1, 0], [0, 1], [0, -1]].find(([dx, dy]) => data.mapIsWalkable(map, home.x + dx, home.y + dy, state.tiles))
+  assert.ok(free)
+  const stepMs = engine.walkStepMs(holder.run, 'p2')
+  for (let n = 0; n < 12; n += 1) {
+    const away = me().position.x === home.x && me().position.y === home.y
+    const moved = await guest.act('attemptMove', [away ? free[0] : -free[0], away ? free[1] : -free[1]])
+    assert.equal(moved.ok, true, `pas ${n} : ${JSON.stringify(moved)}`)
+    wall += stepMs
+  }
+  // au même instant, un pas de plus est refusé : c'est bien la cadence du moteur qui décide
+  wall -= stepMs
+  const extra = await guest.act('attemptMove', [free[0], free[1]])
+  assert.equal(extra.tooSoon, true, JSON.stringify(extra))
+  assert.ok(seen.length >= 13 && seen.every(([pid, name]) => pid === 'p2' && name === 'attemptMove'), JSON.stringify(seen.slice(0, 3)))
+  guest.close?.()
+})
 
 test('différences d’état : appliquer les changements redonne exactement la campagne', async () => {
   await modules()
@@ -176,6 +217,14 @@ test('l’invité agit par l’hôte, pour son seul personnage, et voit le résu
   assert.deepEqual(mirror.run.players.p2.position, me().position, 'la copie de l’invité est à jour quand le résultat arrive')
   assert.deepEqual(holder.run.players.p1.position, run.players.p1.position)
   assert.deepEqual(actions.map((entry) => [entry.pid, entry.name]), [['p2', 'attemptMove']])
+
+  // la cadence de marche vaut pour un invité, quoi qu'envoie son écran : un deuxième pas tout de suite est refusé…
+  const early = await guest.act('attemptMove', [-free[0], -free[1], { paced: false }])
+  assert.deepEqual([early.ok, early.tooSoon], [false, true], JSON.stringify(early))
+  assert.deepEqual(me().position, { x: before.x + free[0], y: before.y + free[1] }, 'il n’a pas bougé')
+  // … et passe une fois le délai écoulé à l'horloge de l'hôte
+  engine.tickWorld(holder.run, engine.walkStepMs(holder.run, 'p2'))
+  actions.length = 1
 
   // un pas, c'est une case : un invité qui en demande dix (vers la case d'où il vient) n'en fait qu'une
   const jump = await guest.act('attemptMove', [-free[0] * 10, -free[1] * 10])
