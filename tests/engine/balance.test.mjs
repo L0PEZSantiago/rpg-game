@@ -576,7 +576,8 @@ test('soins des compétences — 15 % de moins pour le druide, le barde et le gu
       battle.enemyHp = 1
       battle.actor = 'enemy'
       battle.enemyAp = mend.apCost
-      battle.enemyCooldowns = {}
+      // (le dernier geste « à mi-vie » de certaines créatures passerait avant : on le met en recharge)
+      battle.enemyCooldowns = Object.fromEntries(template.skills.filter((skill) => skill.lastStand).map((skill) => [skill.id, 9]))
       engine.runEnemyTurn(run, 'p1')
       const expected = Math.floor(battle.enemyStats.attack * mend.healRatio + battle.enemyStats.maxHp * 0.05)
       assert.ok(expected > 0)
