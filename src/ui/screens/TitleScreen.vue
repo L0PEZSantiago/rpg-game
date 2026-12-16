@@ -7,6 +7,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CampaignCard, RpgButton, RpgIconButton, RpgModal, RpgPanel, RpgSelect } from '../components'
 import { trimmedIcon } from '../icons/trimIcon'
+import { MENU_ICONS } from '../icons/generated-icons'
+import { passiveIcon } from '../icons/glyphs'
 
 const heroName = defineModel('name', { type: String, required: true })
 const classId = defineModel('classId', { type: String, required: true })
@@ -164,13 +166,13 @@ function onSwipeCancel() {
 
 /** Actions secondaires, en médaillons ; chacune porte son nom dessous (pas d'infobulle au doigt). */
 const moreActions = computed(() => [
-  { id: 'campaigns', icon: `${ICON}/firecamp.png`, label: 'Campagnes', short: 'Campagnes', badge: usedSlots.value, run: () => openCampaigns() },
-  { id: 'coop', icon: `${ICON}/coop.svg`, label: 'Jouer à plusieurs', short: 'Coop', badge: 0, run: () => emit('coop') },
-  { id: 'tutorial', icon: `${ICON}/ui/book_green.png`, label: 'Tutoriel', short: 'Tutoriel', badge: 0, run: () => emit('tutorial') },
-  { id: 'lore', icon: `${ICON}/ui/book.png`, label: 'Légende du Voile', short: 'Légende', badge: 0, run: () => (loreOpen.value = true) },
+  { id: 'campaigns', icon: MENU_ICONS.campaigns, label: 'Campagnes', short: 'Campagnes', badge: usedSlots.value, run: () => openCampaigns() },
+  { id: 'coop', icon: MENU_ICONS.party, label: 'Jouer à plusieurs', short: 'Coop', badge: 0, run: () => emit('coop') },
+  { id: 'tutorial', icon: MENU_ICONS.tutorial, label: 'Tutoriel', short: 'Tutoriel', badge: 0, run: () => emit('tutorial') },
+  { id: 'lore', icon: MENU_ICONS.lore, label: 'Légende du Voile', short: 'Légende', badge: 0, run: () => (loreOpen.value = true) },
   {
     id: 'history',
-    icon: `${ICON}/ui/scroll.png`,
+    icon: MENU_ICONS.chronicles,
     label: 'Chroniques des runs',
     short: 'Chroniques',
     badge: props.runHistory.length,
@@ -404,7 +406,7 @@ watch(preview, (now, before) => {
               aria-label="Passif inné de la classe"
               @click.stop="trait = 'innate'"
             >
-              <img :src="`${ICON}/skills.png`" alt="" />
+              <img :src="passiveIcon(innate)" alt="" />
             </button>
             <p class="title-trait__text title-trait__text--innate"><strong>{{ innate.name }}</strong> · {{ innate.description }}</p>
           </template>
@@ -423,10 +425,10 @@ watch(preview, (now, before) => {
         </div>
 
         <div class="title-actions" :class="{ 'has-save': latest }">
-          <RpgButton variant="gold" size="lg" block :icon="`${ICON}/sword.png`" class="title-actions__play" @click="requestStart">
+          <RpgButton variant="gold" size="lg" block :icon="MENU_ICONS.play" class="title-actions__play" @click="requestStart">
             Jouer
           </RpgButton>
-          <RpgButton block :icon="`${ICON}/ui/key.png`" :disabled="!latest" class="title-actions__resume" @click="emit('continue')">
+          <RpgButton block :icon="MENU_ICONS.continue" :disabled="!latest" class="title-actions__resume" @click="emit('continue')">
             Continuer
           </RpgButton>
           <p v-if="latest" class="title-actions__save">{{ latest.title }} · {{ dateLabel(latest.savedAt) }}</p>

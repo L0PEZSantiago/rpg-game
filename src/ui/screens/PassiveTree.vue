@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import RpgButton from '../components/RpgButton.vue'
 import { GLYPHS } from '../icons/glyphs'
+import { MENU_ICONS } from '../icons/generated-icons'
 
 /**
  * Arbre de talents : une chaîne de médaillons par branche, reliés par un fil
@@ -88,7 +89,7 @@ onMounted(() => {
 <template>
   <div ref="root" class="tree">
     <header class="rpg-win-head">
-      <h2 class="rpg-win-head__title"><img :src="GLYPHS.star" alt="" />Talents</h2>
+      <h2 class="rpg-win-head__title"><img :src="MENU_ICONS.talents" alt="" />Talents</h2>
       <span v-if="className" class="rpg-win-head__sub tree__class">{{ className }}</span>
       <span class="tree__spacer"></span>
       <span v-if="resetLimit" class="rpg-chip tree__resets" v-tip="'Réinitialisations restantes (auprès d’un maître des talents)'">
@@ -101,7 +102,7 @@ onMounted(() => {
     </header>
 
     <div v-if="innate" class="tree__innate rpg-well-dark">
-      <span class="rpg-node is-on tree__innate-node"><img :src="GLYPHS.star" alt="" /></span>
+      <span class="rpg-node is-on tree__innate-node"><img :src="innate.icon || GLYPHS.star" alt="" /></span>
       <p>
         <strong>{{ innate.name }}</strong>
         <span>{{ innate.description }}</span>
@@ -400,6 +401,27 @@ onMounted(() => {
 
 .tree .tree__step .rpg-node--major {
   --node: calc(var(--tree-node) * 1.3);
+}
+
+/*
+ * Chaque talent a son icône (motif, emblème en bas à droite, couronne des majeurs) : elle remplit
+ * davantage son médaillon, et le cadenas passe en haut à droite pour laisser l'emblème visible.
+ * Verrouillée, elle reste grise mais lisible.
+ */
+.tree .rpg-node > img:not(.rpg-node__mark) {
+  width: 78%;
+  height: 78%;
+}
+
+.tree .tree__step .rpg-node > .rpg-node__mark {
+  top: -10%;
+  bottom: auto;
+  width: 38%;
+  height: 38%;
+}
+
+.tree .tree__step .rpg-node:not(.is-on):not(.is-available) > img:not(.rpg-node__mark) {
+  filter: grayscale(0.9) brightness(0.72);
 }
 
 .tree__step-text {

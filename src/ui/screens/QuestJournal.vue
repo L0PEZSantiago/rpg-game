@@ -2,6 +2,7 @@
 import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
 import { GLYPHS } from '../icons/glyphs'
+import { MENU_ICONS } from '../icons/generated-icons'
 
 /**
  * Journal de quêtes (volet latéral) : quêtes en cours avec jauge et
@@ -22,7 +23,7 @@ const emit = defineEmits(['turn-in', 'close'])
 <template>
   <div class="quests">
     <header class="rpg-win-head">
-      <h2 class="rpg-win-head__title"><img :src="GLYPHS.scroll" alt="" />Quêtes</h2>
+      <h2 class="rpg-win-head__title"><img :src="MENU_ICONS.quests" alt="" />Quêtes</h2>
       <button type="button" class="rpg-modal__close" aria-label="Fermer" @click="emit('close')"></button>
     </header>
 

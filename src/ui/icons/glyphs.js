@@ -26,6 +26,7 @@ import star from '../theme/gen/gl-star.png'
 import target from '../theme/gen/gl-target.png'
 import taunt from '../theme/gen/gl-taunt.png'
 import up from '../theme/gen/gl-up.png'
+import { PASSIVE_ICON_IDS } from './generated-icons'
 
 const sword = '/assets/Icons/sword.png'
 const heart = '/assets/Icons/heart.png'
@@ -71,7 +72,7 @@ export function skillIcon(skill, classId = '') {
   return CLASS_WEAPON[classId] ?? sword
 }
 
-/** Première règle qui reconnaît une des clés de bonus du passif. */
+/** Repli : première règle qui reconnaît une des clés de bonus du passif. */
 const PASSIVE_RULES = [
   [/lifeSteal/i, blood],
   [/healing|lifeRegen/i, plus],
@@ -87,7 +88,13 @@ const PASSIVE_RULES = [
   [/attack|damage/i, sword],
 ]
 
+/**
+ * Icône d'un talent : chacun a la sienne, dessinée par scripts/gen-icons.mjs (motif de l'effet,
+ * emblème qui le précise, couronne des talents majeurs). Un talent ajouté sans dessin retombe
+ * sur un glyphe déduit de ses bonus.
+ */
 export function passiveIcon(passive) {
+  if (passive?.id && PASSIVE_ICON_IDS.has(passive.id)) return `/assets/Icons/passives/${passive.id}.png`
   const keys = Object.keys(passive?.bonuses ?? {})
   for (const [pattern, icon] of PASSIVE_RULES) {
     if (keys.some((key) => pattern.test(key))) return icon

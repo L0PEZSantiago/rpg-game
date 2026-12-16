@@ -4,6 +4,7 @@ import ItemSheet from '../components/ItemSheet.vue'
 import ItemSlot from '../components/ItemSlot.vue'
 import RpgButton from '../components/RpgButton.vue'
 import { trimmedIcon } from '../icons/trimIcon'
+import { MENU_ICONS } from '../icons/generated-icons'
 
 /**
  * Inventaire en grille d'icônes.
@@ -99,11 +100,11 @@ function primaryAction(item) {
   <div class="inv" :class="{ 'inv--embedded': embedded }">
     <header v-if="!embedded" class="inv__head">
       <h2 class="inv__title">
-        <img src="/assets/Icons/backpack.png" alt="" />
+        <img :src="MENU_ICONS.bag" alt="" />
         Inventaire
       </h2>
       <span class="inv__count" v-tip="'Objets dans le sac'">
-        <img src="/assets/Icons/backpack.png" alt="" />{{ total }}
+        <img :src="MENU_ICONS.bag" alt="" />{{ total }}
       </span>
       <button type="button" class="rpg-modal__close inv__close" aria-label="Fermer" @click="emit('close')"></button>
     </header>

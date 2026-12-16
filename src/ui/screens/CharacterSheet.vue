@@ -1,5 +1,6 @@
 <script setup>
 import ItemSlot from '../components/ItemSlot.vue'
+import { MENU_ICONS } from '../icons/generated-icons'
 import RpgBar from '../components/RpgBar.vue'
 
 /**
@@ -29,7 +30,7 @@ const emit = defineEmits(['close', 'field'])
 <template>
   <div class="sheet">
     <header v-if="!embedded" class="rpg-win-head">
-      <h2 class="rpg-win-head__title"><img src="/assets/Icons/armor.png" alt="" />Personnage</h2>
+      <h2 class="rpg-win-head__title"><img :src="MENU_ICONS.character" alt="" />Personnage</h2>
       <span class="sheet__spacer"></span>
       <button type="button" class="rpg-modal__close" aria-label="Fermer" @click="emit('close')"></button>
     </header>

@@ -21,7 +21,6 @@ import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, QuantityStepper, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
 import { useGameInput } from './ui/input/useGameInput'
 import { topOverlay } from './ui/input/spatialNav'
-import gearIcon from './ui/theme/gen/ic-gear.png'
 import CaveCanvas from './ui/cave/CaveCanvas.vue'
 import InventoryPanel from './ui/screens/InventoryPanel.vue'
 import LootPanel from './ui/screens/LootPanel.vue'
@@ -58,6 +57,7 @@ import ItemSlot from './ui/components/ItemSlot.vue'
 import SocketBench from './ui/components/SocketBench.vue'
 import WinFrame from './ui/components/WinFrame.vue'
 import { GLYPHS, passiveIcon, skillIcon, statIcon } from './ui/icons/glyphs'
+import { MENU_ICONS } from './ui/icons/generated-icons'
 import { trimmedIcon } from './ui/icons/trimIcon'
 import { audioPrefs, installUiSfx, playSfx } from './ui/audio/sfx'
 import { controlPrefs } from './ui/input/controlPrefs'
@@ -8333,8 +8333,8 @@ const CAMP_WORKS = { id: 'works', label: 'Travaux', icon: GLYPHS.up }
 /** Ce qu'on trouve dans chaque bâtiment, une section par onglet. */
 const CAMP_SECTIONS = {
   tent: [
-    { id: 'character', label: 'Héros', icon: '/assets/Icons/firecamp.png' },
-    { id: 'inventory', label: 'Sac', icon: '/assets/Icons/backpack.png' },
+    { id: 'character', label: 'Héros', icon: MENU_ICONS.character },
+    { id: 'inventory', label: 'Sac', icon: MENU_ICONS.bag },
     { id: 'craft', label: 'Provisions', icon: '/assets/Icons/torche-runique.png' },
   ],
   forge: [
@@ -9081,13 +9081,13 @@ const PAD_SIDES = [
 ]
 
 const KEY_HINTS = [
-  { key: 'E', icon: '/assets/Icons/use_action.svg', label: 'Interagir' },
-  { key: 'Tab', icon: '/assets/Icons/use_action.svg', label: 'Changer de cible' },
-  { key: 'I', icon: '/assets/Icons/backpack.png', label: 'Inventaire' },
-  { key: 'K', icon: '/assets/Icons/sword.png', label: 'Compétences' },
-  { key: 'P', icon: '/assets/Icons/skills.png', label: 'Passifs' },
-  { key: 'B', icon: '/assets/Icons/armor.png', label: 'Caractéristiques' },
-  { key: 'J', icon: '/assets/Icons/quest.png', label: 'Quêtes' },
+  { key: 'E', icon: MENU_ICONS.interact, label: 'Interagir' },
+  { key: 'Tab', icon: MENU_ICONS.targetCycle, label: 'Changer de cible' },
+  { key: 'I', icon: MENU_ICONS.bag, label: 'Inventaire' },
+  { key: 'K', icon: MENU_ICONS.skills, label: 'Compétences' },
+  { key: 'P', icon: MENU_ICONS.talents, label: 'Passifs' },
+  { key: 'B', icon: MENU_ICONS.character, label: 'Caractéristiques' },
+  { key: 'J', icon: MENU_ICONS.quests, label: 'Quêtes' },
 ]
 
 const INTERACTION_ICONS = {
@@ -9180,20 +9180,20 @@ function closeSystemMenu() {
 const dockActions = computed(() => [
   {
     id: 'inventory',
-    icon: '/assets/Icons/backpack.png',
+    icon: MENU_ICONS.bag,
     label: newUpgradeCount.value ? 'Inventaire (I) — mieux que ton équipement !' : newInventoryCount.value ? 'Inventaire (I) — nouvel objet' : 'Inventaire (I)',
     badge: newInventoryCount.value,
     badgeTone: newUpgradeCount.value ? 'up' : '',
     run: () => { inventoryModalOpen.value = true },
   },
-  { id: 'skills', icon: '/assets/Icons/sword.png', label: 'Compétences (K)', badge: 0, run: () => { skillsModalOpen.value = true } },
-  { id: 'passives', icon: '/assets/Icons/skills.png', label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
-  { id: 'stats', icon: '/assets/Icons/armor.png', label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
-  { id: 'quests', icon: '/assets/Icons/quest.png', label: 'Quêtes (J)', badge: activeQuestsList.value.filter((quest) => quest.isComplete).length, active: questPanelOpen.value, run: () => { questPanelOpen.value = !questPanelOpen.value } },
+  { id: 'skills', icon: MENU_ICONS.skills, label: 'Compétences (K)', badge: 0, run: () => { skillsModalOpen.value = true } },
+  { id: 'passives', icon: MENU_ICONS.talents, label: 'Passifs (P)', badge: passivePointBadge.value, run: () => { passivesModalOpen.value = true } },
+  { id: 'stats', icon: MENU_ICONS.character, label: 'Caractéristiques (B)', badge: 0, run: () => { characteristicsModalOpen.value = true } },
+  { id: 'quests', icon: MENU_ICONS.quests, label: 'Quêtes (J)', badge: activeQuestsList.value.filter((quest) => quest.isComplete).length, active: questPanelOpen.value, run: () => { questPanelOpen.value = !questPanelOpen.value } },
   ...(run.value?.metadata?.isTutorial
     ? []
-    : [{ id: 'coop', icon: '/assets/Icons/coop.svg', label: 'Jouer à plusieurs', badge: coop.role === 'host' ? coop.guests.length : 0, active: coop.roomOpen, run: () => { coop.roomOpen = true } }]),
-  { id: 'menu', icon: gearIcon, label: 'Menu (Échap)', badge: 0, run: openSystemMenu },
+    : [{ id: 'coop', icon: MENU_ICONS.party, label: 'Jouer à plusieurs', badge: coop.role === 'host' ? coop.guests.length : 0, active: coop.roomOpen, run: () => { coop.roomOpen = true } }]),
+  { id: 'menu', icon: MENU_ICONS.system, label: 'Menu (Échap)', badge: 0, run: openSystemMenu },
 ])
 
 /*
@@ -9207,7 +9207,7 @@ const mobileDock = computed(() => {
   const by = Object.fromEntries(dockActions.value.map((entry) => [entry.id, entry]))
   const gear = {
     id: 'gear',
-    icon: '/assets/Icons/dagger.png',
+    icon: MENU_ICONS.gear,
     label: 'Équipement et butin',
     short: 'Équipement et butin',
     hint: partyView.value.length ? 'Groupe, objets portés, matériaux' : 'Objets portés et matériaux',
@@ -10284,15 +10284,15 @@ onBeforeUnmount(() => {
           </section>
         </div>
         <template #actions>
-          <RpgButton variant="wood" size="sm" icon="/assets/Icons/ui/key.png" @click="openAdminTools">Outils de test</RpgButton>
+          <RpgButton variant="wood" size="sm" :icon="MENU_ICONS.testTools" @click="openAdminTools">Outils de test</RpgButton>
           <template v-if="coop.role !== 'guest'">
-            <RpgButton v-if="!abandonArmed" variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="abandonArmed = true">Abandonner</RpgButton>
-            <RpgButton v-else variant="red" size="sm" icon="/assets/Icons/ui/skull_red.png" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
+            <RpgButton v-if="!abandonArmed" variant="red" size="sm" :icon="MENU_ICONS.abandon" @click="abandonArmed = true">Abandonner</RpgButton>
+            <RpgButton v-else variant="red" size="sm" :icon="MENU_ICONS.abandon" @click="closeSystemMenu(); abandonAndDeleteSave()">Confirmer l’abandon</RpgButton>
           </template>
-          <RpgButton variant="slate" icon="/assets/Icons/ui/scroll.png" @click="closeSystemMenu(); run = null; npcOpen = false; closeMetaModals()">
+          <RpgButton variant="slate" :icon="MENU_ICONS.title" @click="closeSystemMenu(); run = null; npcOpen = false; closeMetaModals()">
             {{ coop.role === 'guest' ? 'Quitter la partie' : 'Écran-titre' }}
           </RpgButton>
-          <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="closeSystemMenu">Reprendre</RpgButton>
+          <RpgButton variant="gold" :icon="MENU_ICONS.resume" @click="closeSystemMenu">Reprendre</RpgButton>
         </template>
       </RpgModal>
 
@@ -10695,7 +10695,7 @@ onBeforeUnmount(() => {
                 class="rpg-choice"
                 @click="exitChoiceModal = { ...exitChoiceModal, group: true }"
               >
-                <img src="/assets/Icons/coop.svg" alt="" />
+                <img :src="MENU_ICONS.party" alt="" />
                 <strong>Partir avec le groupe</strong>
                 <small>{{ travelCompanions.map((player) => player.name).join(', ') }}</small>
               </button>
@@ -10760,7 +10760,7 @@ onBeforeUnmount(() => {
             :points="hero.passivePoints"
             :reset-remaining="passiveResetRemaining"
             :reset-limit="PASSIVE_RESET_RULES.limit"
-            :innate="currentClass?.innatePassive ?? null"
+            :innate="currentClass?.innatePassive ? { ...currentClass.innatePassive, icon: passiveIcon(currentClass.innatePassive) } : null"
             :branches="passiveTreeView"
             @unlock="unlockPassiveAction"
             @close="passivesModalOpen = false"
@@ -10824,7 +10824,7 @@ onBeforeUnmount(() => {
               <span class="rpg-gain" v-tip="'Morts'"><img class="rpg-gain__icon" :src="GLYPHS.skull" alt="" /><strong>{{ hero.deaths }}</strong></span>
             </div>
             <template #actions>
-              <RpgButton variant="gold" icon="/assets/Icons/ui/scroll.png" @click="run = null; npcOpen = false; closeMetaModals()">Retour au menu</RpgButton>
+              <RpgButton variant="gold" :icon="MENU_ICONS.title" @click="run = null; npcOpen = false; closeMetaModals()">Retour au menu</RpgButton>
             </template>
           </WinFrame>
         </article>

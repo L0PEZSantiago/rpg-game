@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { GLYPHS } from '../icons/glyphs'
+import { MENU_ICONS } from '../icons/generated-icons'
 import FieldSkillCard from '../components/FieldSkillCard.vue'
 
 /**
@@ -45,7 +46,7 @@ onMounted(() => {
 <template>
   <div ref="root" class="skills">
     <header class="rpg-win-head">
-      <h2 class="rpg-win-head__title"><img src="/assets/Icons/skills.png" alt="" />Compétences</h2>
+      <h2 class="rpg-win-head__title"><img :src="MENU_ICONS.skills" alt="" />Compétences</h2>
       <span v-if="className" class="rpg-win-head__sub">{{ className }}</span>
       <span class="skills__spacer"></span>
       <button type="button" class="rpg-modal__close" aria-label="Fermer" @click="emit('close')"></button>
