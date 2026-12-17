@@ -384,7 +384,7 @@ const FLIES = Array.from({ length: 7 }, (_, index) => ({
   .campsite > * { --art: min(45cqw, 30cqh); }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
   .campsite {
     height: 100%;
     min-height: 0;

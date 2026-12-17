@@ -144,7 +144,9 @@ import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
 import { CERBERUS_FORMS, MONSTER_SPRITES, monsterSheet, monsterSpritesForSource } from './game/data/monsterSprites.js'
-import { HERO_SPRITE_BODY, heroSprites, heroSpritesFromSource, isHeroSprite } from './game/data'
+import WarriorWardrobe from './ui/components/WarriorWardrobe.vue'
+import { wornSprites } from './ui/heroes/wornSprites'
+import { HERO_SPRITE_BODY, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { ARTISANS, BELT_MATERIALS, BUILDINGS, TOOLS, TOOL_IDS, TOOL_MAX_TIER, toolLabel } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -613,17 +615,28 @@ const ALLY_TINTS = ['hue-rotate(150deg) saturate(1.25)', 'hue-rotate(260deg) sat
  * Chaque classe a son personnage : deux joueurs se distinguent d'eux-mêmes. Une teinte ne sert plus
  * qu'à départager deux joueurs de la même classe — le premier arrivé garde ses couleurs.
  */
-function playerTint(pid) {
+function classRank(pid) {
   const players = run.value?.players ?? {}
   const classId = players[pid]?.classId
   const twins = (run.value?.playerOrder ?? []).filter((id) => players[id]?.classId === classId)
-  const rank = twins.indexOf(pid)
+  return Math.max(0, twins.indexOf(pid))
+}
+
+function playerTint(pid) {
+  if (run.value?.players?.[pid]?.classId === 'warrior') return ''
+  const rank = classRank(pid)
   return rank > 0 ? ALLY_TINTS[(rank - 1) % ALLY_TINTS.length] : ''
+}
+
+// La couleur du guerrier ne porte que sur le tissu, jamais sur la rareté des pièces.
+function sheetsFor(pid) {
+  const player = run.value?.players?.[pid]
+  return wornSprites(player, player?.classId === 'warrior' ? classRank(pid) : 0)
 }
 
 /** Le personnage d'un joueur sur la carte (de face) : { idleSrc, walkSrc }. */
 function mapSpritesOf(pid) {
-  const sprites = heroSprites(run.value?.players?.[pid]?.classId)
+  const sprites = sheetsFor(pid)
   return sprites
     ? { idleSrc: sprites.mapIdle, walkSrc: sprites.mapWalk, pushSrc: sprites.mapPush, pullSrc: sprites.mapPull, heaveSrc: sprites.mapHeave }
     : { idleSrc: MAP_PLAYER_SPRITES.idle, walkSrc: MAP_PLAYER_SPRITES.walk }
@@ -894,12 +907,9 @@ const currentClass = computed(() => {
   return CLASS_DEFINITIONS.find((entry) => entry.id === hero.value.classId) ?? null
 })
 const playerPortrait = computed(() => currentClass.value?.portrait ?? CLASS_DEFINITIONS[0]?.portrait ?? '')
-/** Son visage, de face : pour le bandeau du haut. */
-const playerFacePortrait = computed(() => heroSprites(currentClass.value?.id)?.mapIdle ?? playerPortrait.value)
-const playerIdleSprite = computed(() => {
-  const source = playerPortrait.value
-  return spriteSetForSource(source).idle || source
-})
+const playerSheets = computed(() => sheetsFor(heroId.value))
+const playerFacePortrait = computed(() => playerSheets.value?.mapIdle ?? playerPortrait.value)
+const playerIdleSprite = computed(() => playerSheets.value?.idle ?? playerPortrait.value)
 const skillCatalog = computed(() => currentClass.value?.skills ?? [])
 const passiveCatalog = computed(() => currentClass.value?.passives ?? [])
 const passiveBranches = computed(() => currentClass.value?.passiveTree ?? [])
@@ -1184,6 +1194,7 @@ const leverJustReset = reactive(new Set())
  * passe, avec un bouton par fonctionnalité. Une fois ouverte, elle le reste jusqu'à la fermeture de l'onglet.
  */
 const ADMIN_KEY = 'rpg.outils-de-test'
+const wardrobeOpen = ref(false)
 const adminOpen = ref(false)
 const adminUnlocked = ref(typeof sessionStorage !== 'undefined' && sessionStorage.getItem(ADMIN_KEY) === '1')
 const adminLogin = reactive({ id: '', password: '', error: '' })
@@ -1227,6 +1238,11 @@ function useTestTool(tool) {
     return
   }
   const result = runTestTool({ engine: gameEngine, run: run.value, pid: heroId.value }, tool.id)
+  if (result.openWardrobe) {
+    adminOpen.value = false
+    wardrobeOpen.value = true
+    return
+  }
   if (result.openAtlas) {
     adminOpen.value = false
     atlasOpen.value = true
@@ -2538,7 +2554,7 @@ function playFeedSkillFx(view, entry) {
     const healed = (entry.effects ?? []).filter((effect) => effect.delta > 0 && effect.on === (side === 'player' ? 'member' : 'foe'))
     if (healed.length) to = healed.map((effect) => `${effect.on}:${effect.id}`)
   }
-  if (side === 'enemy') markOf(actor).pose = spec.stance
+  markOf(actor).pose = spec.stance
   emitCombatFx(spec, actor, to)
   return true
 }
@@ -2729,7 +2745,7 @@ function showFeedEntry(entry) {
   const actingKey = entry.side === 'player' ? `member:${entry.pid}` : entry.side === 'enemy' ? `foe:${entry.foe?.id}` : ''
   if (actingKey) {
     const mark = markOf(actingKey)
-    mark.pose = 'attack'
+    mark.pose = entry.side === 'player' && entry.kind !== 'attack' ? null : 'attack'
     mark.acting = true
     mark.actionSeq = entry.seq
     feedTimer(() => { if (mark.actionSeq === entry.seq) mark.acting = false }, 800)
@@ -2849,12 +2865,6 @@ watch(
   },
 )
 
-/** La planche « au repos » d'une classe : celle qu'on dessine dans la scène pour chaque joueur. */
-function classIdleSprite(classId) {
-  const source = CLASS_DEFINITIONS.find((entry) => entry.id === classId)?.portrait ?? CLASS_DEFINITIONS[0]?.portrait ?? ''
-  return spriteSetForSource(source).idle || source
-}
-
 /** Combat à plusieurs : la phase en cours et les combattants de la scène. */
 const combatGroupView = computed(() => {
   const view = heroCombat.value
@@ -2894,12 +2904,17 @@ const combatGroupView = computed(() => {
   const fighters = [me, ...ordered.filter((pid) => pid !== me)].map((pid) => {
     const player = run.value.players[pid]
     const state = stateOf(pid)
+    const sprites = sheetsFor(pid)
+    const mark = combatMarks['member:' + pid]
+    const gesture = player?.classId === 'warrior' && mark?.acting ? mark.pose : null
     return {
       pid,
       me: pid === me,
       name: player?.name ?? '?',
       icon: `/assets/Icons/class_${player?.classId}.svg`,
-      sprite: classIdleSprite(player?.classId),
+      sprite: sprites?.idle,
+      action: gesture ? sprites[gesture] : null,
+      poseKey: mark?.actionSeq,
       // un allié garde dans la scène la teinte qu'il a sur la carte
       filter: playerTint(pid),
       hp: player?.hp ?? 0,
@@ -3400,9 +3415,9 @@ const playerEffectPills = computed(() => effectPills(heroCombat.value?.playerEff
 const enemyEffectPills = computed(() => effectPills(heroCombat.value?.enemyEffects))
 const combatSpriteScale = computed(() => {
   const playerIdle = combatSpriteSet.player.idle ?? ''
-  const playerScale = playerIdle.includes('/Body_A/Animations/') || isHeroSprite(playerIdle) ? 1.34 : 1
+  const playerScale = playerIdle.includes('/Body_A/Animations/') || isHeroSprite(playerPortrait.value) ? 1.34 : 1
   // (un héros se mesure sans son chapeau ni sa ramure : un mage ne doit pas faire grandir les monstres)
-  const playerOccupied = isHeroSprite(playerIdle)
+  const playerOccupied = isHeroSprite(playerPortrait.value)
     ? HERO_SPRITE_BODY.height * (Math.max(1, combatSpriteMeta.player.frameHeight) / HERO_SPRITE_BODY.frame)
     : Math.max(1, combatSpriteMeta.player.occupiedHeight)
   const enemyOccupied = Math.max(1, combatSpriteMeta.enemy.occupiedHeight)
@@ -3669,7 +3684,7 @@ function spriteSourceForSide(side) {
 }
 
 function setCombatSpriteSet(side, source) {
-  const set = spriteSetForSource(source)
+  const set = side === 'player' && playerSheets.value ? playerSheets.value : spriteSetForSource(source)
   if (monsterSheet(source)) for (const pose of [set.attack, set.cast, set.hit, set.death]) loadSpriteMeta(pose)
   combatSpriteSet[side].idle = set.idle
   combatSpriteSet[side].attack = set.attack
@@ -3690,7 +3705,7 @@ function spriteTickRate(side) {
     if (state === 'hit') return 52
     if (state === 'death') return 80
   }
-  if (side === 'player' && (state === 'attack' || state === 'cast') && isHeroSprite(combatSpriteSet.player.idle)) {
+  if (side === 'player' && (state === 'attack' || state === 'cast') && isHeroSprite(playerPortrait.value)) {
     return HERO_ACTION_TICK_MS
   }
   if (state === 'attack' || state === 'cast' || state === 'hit') {
@@ -4113,7 +4128,7 @@ function animateCombatAction(side, style = 'physical', delayMs = 0) {
   const targetSide = side === 'player' ? 'enemy' : 'player'
   queueCombatFx(() => {
     // un héros a deux planches : son attaque (arme ou trait lancé), et son invocation pour les sorts
-    const heroActs = side === 'player' && isHeroSprite(combatSpriteSet.player.idle)
+    const heroActs = side === 'player' && isHeroSprite(playerPortrait.value)
     if (heroActs) setActorState(side, style === 'magic' ? 'cast' : 'attack', HERO_ACTION_MS)
     else setActorState(side, 'attack', style === 'magic' ? 360 : 320)
 
@@ -4381,9 +4396,9 @@ watch(
 )
 
 watch(
-  () => playerPortrait.value,
-  (source) => {
-    setCombatSpriteSet('player', source)
+  playerSheets,
+  () => {
+    setCombatSpriteSet('player', playerPortrait.value)
   },
   { immediate: true },
 )
@@ -8448,7 +8463,7 @@ const campPartyView = computed(() => {
   if (!run.value || !hero.value) return []
   return [
     { pid: heroId.value, name: hero.value.name, sprite: playerIdleSprite.value },
-    ...partyView.value.filter((ally) => ally.state === 'camp').map((ally) => ({ pid: ally.pid, name: ally.name, sprite: classIdleSprite(ally.classId) })),
+    ...partyView.value.filter((ally) => ally.state === 'camp').map((ally) => ({ pid: ally.pid, name: ally.name, sprite: sheetsFor(ally.pid)?.idle })),
   ]
 })
 
@@ -10336,6 +10351,7 @@ onBeforeUnmount(() => {
       </RpgModal>
 
       <!-- Outils de test : réservés (identifiant et mot de passe), un bouton par fonctionnalité -->
+      <WarriorWardrobe v-if="wardrobeOpen" @close="wardrobeOpen = false" />
       <RpgModal :open="adminOpen" title="Outils de test" width="760px" @close="adminOpen = false">
         <form v-if="!adminUnlocked" class="admin-login" @submit.prevent="submitAdminLogin">
           <p class="admin-note">Ce menu est réservé. Identifie-toi pour l’ouvrir.</p>

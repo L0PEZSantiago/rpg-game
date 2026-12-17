@@ -237,7 +237,7 @@ const emit = defineEmits(['tab', 'depart', 'back'])
   .camp__chevron { animation: none; }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
   .camp {
     gap: calc(var(--px-ui) * 4);
     padding-top: 0;
@@ -304,7 +304,7 @@ const emit = defineEmits(['tab', 'depart', 'back'])
  * L'en-tête se resserre (titre et bourse sur une ligne, le départ dessous), le cadre de l'onglet
  * prend ce qui reste ; chaque onglet s'y range (voir aussi les règles de chacun).
  */
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-height: 520px) and (orientation: landscape) {
   .layout.layout:has(> .camp) {
     height: 100dvh;
     min-height: 0;

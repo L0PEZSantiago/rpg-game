@@ -466,7 +466,8 @@ watch(itemCount, (count) => {
             </span>
             <span class="ps__sprite-box" :data-fx="`member:${fighter.pid}`" :data-auras="(fighter.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(fighter.sprite, false)">
-                <img :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
+                <img v-if="fighter.action" :key="'pose-' + fighter.poseKey" :src="fighter.action" class="ps__warrior-action" alt="" :style="{ filter: fighter.filter }" />
+                <img v-else :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
               </span>
               <StatusAuras :kinds="fighter.auras ?? []" facing="right" />
               <SummonBadge v-if="fighter.summon && fighter.state !== 'down'" class="ps__pet" :summon="fighter.summon" />
@@ -511,7 +512,7 @@ watch(itemCount, (count) => {
             </span>
             <span class="ps__sprite-box" :data-fx="`foe:${foe.id}`" :data-auras="(foe.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(foe.framing || foe.sprite, true)">
-                <img v-if="foe.action" :key="foe.poseKey" :src="foe.action" alt="" class="ps__pose" :class="{ 'ps__pose--hit': foe.flash === 'hit' && !foe.acting }" />
+                <img v-if="foe.action" :key="'pose-' + foe.poseKey" :src="foe.action" alt="" class="ps__pose" :class="{ 'ps__pose--hit': foe.flash === 'hit' && !foe.acting }" />
                 <img v-else :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
               </span>
               <StatusAuras :kinds="foe.auras ?? []" facing="left" />
@@ -3293,6 +3294,11 @@ watch(itemCount, (count) => {
     }
   }
 
+  /* Le plumet dépasse le casque. La plaque reste dorée même sans étiquette. */
+  .ps__side--allies .ps__you {
+    top: -1.25rem;
+  }
+
   /* le camp du groupe manque de hauteur : la plaque perd sa ligne d'état, le sprite la récupère */
   @container (max-height: 128px) {
     .ps .ps__side--allies .ps__actor {
@@ -3325,6 +3331,10 @@ watch(itemCount, (count) => {
 
   .ps__actor.is-acting .ps__sprite-box {
     animation-name: ps-lunge-up;
+  }
+
+  .ps__actor.is-acting .ps__sprite-box:has(.ps__warrior-action) {
+    animation-name: ps-warrior-lunge;
   }
 
   .ps__actor--foe.is-acting .ps__sprite-box {
@@ -3664,6 +3674,15 @@ watch(itemCount, (count) => {
 
 }
 
+@media (max-height: 520px) and (min-width: 600px) {
+  .ps__side--allies:is([data-count='3'], [data-count='4']) .ps__you { display: none; }
+}
+
+@keyframes ps-warrior-lunge {
+  0%, 100% { transform: none; }
+  45% { transform: translate(-4%, -8%); }
+}
+
 @keyframes ps-lunge-up {
   0%, 100% { transform: none; }
   45% { transform: translate(12%, -34%) scale(1.08); }
@@ -3698,6 +3717,10 @@ watch(itemCount, (count) => {
   }
 }
 
+.ps__warrior-action { width: 800%; animation: ps-warrior 504ms steps(7) forwards; }
+@keyframes ps-warrior {
+  to { transform: translateX(-87.5%); }
+}
 .ps__pose { width: 1000%; animation: ps-pose 800ms steps(10); }
 .ps__pose--hit { width: 500%; animation: ps-pose 260ms steps(5); }
 @keyframes ps-ice-strike {
