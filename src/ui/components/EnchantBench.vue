@@ -698,6 +698,64 @@ onBeforeUnmount(() => {
   }
 }
 
+/* Téléphone couché : peu de hauteur. Les pierres et le geste passent dans une colonne à droite des bonus,
+   pour rester sous les yeux sans faire défiler le cadre. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .ench {
+    --slot: 40px;
+    --altar: 72px;
+    grid-template-columns: minmax(0, 0.5fr) minmax(0, 2fr);
+    gap: calc(var(--px-ui) * 4);
+  }
+
+  .ench__items {
+    max-height: calc(var(--slot) * 3 + var(--px-ui) * 16);
+    min-height: 0;
+  }
+
+  .ench__work {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    gap: calc(var(--px-ui) * 4);
+  }
+
+  .ench__top {
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  .ench__sheet,
+  .ench.ench .ench__lines {
+    gap: calc(var(--px-ui) * 1);
+  }
+
+  .ench__name {
+    font-size: 1rem;
+  }
+
+  .ench__line {
+    min-height: calc(var(--px-ui) * 12);
+    padding-block: 0;
+  }
+
+  .ench__cast {
+    flex-direction: column;
+    align-items: stretch;
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  .ench__stones {
+    display: grid;
+    grid-template-columns: repeat(2, auto);
+    justify-content: center;
+    gap: calc(var(--px-ui) * 3);
+  }
+
+  .ench .ench__stone {
+    width: calc(var(--px-ui) * 22);
+    height: calc(var(--px-ui) * 19);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ench__ring,
   .ench__glow,
