@@ -135,6 +135,11 @@ onMounted(() => {
   flex: 1;
 }
 
+.skills .rpg-node > img:first-child {
+  width: 68%;
+  height: 68%;
+}
+
 .skills.skills .skills__track {
   display: flex;
   align-items: flex-start;
@@ -315,6 +320,19 @@ onMounted(() => {
   .skills__card .skills__card-node {
     --node: 48px;
   }
+}
+
+/* Laisser la fermeture accessible même pour les noms de classe longs. */
+@media (max-width: 480px) {
+  .skills .rpg-win-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+  .skills .rpg-win-head__title { font-size: clamp(1.05rem, 5.7vw, 1.45rem); }
+  .skills .rpg-win-head__sub { margin-left: calc(var(--px-ui) * 16); }
+  .skills .skills__spacer { display: none; }
+  .skills .rpg-modal__close { grid-area: 1 / 2 / 3 / 3; }
 }
 
 @media (max-height: 520px) and (min-width: 761px) {

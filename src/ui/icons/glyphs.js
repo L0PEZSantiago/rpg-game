@@ -1,7 +1,7 @@
 /**
  * Glyphes pixel-art maison (générés par scripts/gen-ui-assets.mjs) et règles
  * qui associent une icône à une compétence, un passif ou une caractéristique.
- * Les données de jeu n'ont pas d'icône propre : on la déduit de leur effet.
+ * Les compétences ont chacune un dessin par identifiant. Les effets servent de repli.
  */
 import blood from '../theme/gen/gl-blood.png'
 import bolt from '../theme/gen/gl-bolt.png'
@@ -38,6 +38,9 @@ export const GLYPHS = {
   cooldown: hourglass,
 }
 
+// Dessins produits par scripts/gen-skill-icons.mjs. Les sorts de terrain ont leur propre dossier.
+const skillArt = import.meta.glob('/assets/Icons/skills/*.png', { eager: true, import: 'default' })
+
 /** Arme emblématique de chaque classe (icône des attaques physiques). */
 const CLASS_WEAPON = {
   mage: '/assets/Icons/staff.png',
@@ -68,6 +71,8 @@ const SKILL_EFFECT_ICONS = {
 
 export function skillIcon(skill, classId = '') {
   if (!skill) return star
+  const icon = skillArt[`/assets/Icons/skills/${skill.id}.png`]
+  if (icon) return icon
   if (SKILL_EFFECT_ICONS[skill.effect]) return SKILL_EFFECT_ICONS[skill.effect]
   if (skill.isMagic) return flame
   return CLASS_WEAPON[classId] ?? sword

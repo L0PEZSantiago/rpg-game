@@ -1,6 +1,8 @@
 <script setup>
 import RpgBar from './RpgBar.vue'
 
+defineEmits(['character'])
+
 /**
  * Bandeau d'état du héros : portrait animé, jauges PV / mana / XP, bourse.
  * Le slot par défaut accueille les médaillons d'action (sac, compétences…).
@@ -29,12 +31,16 @@ const ICON = '/assets/Icons'
 
 <template>
   <header class="rpg-hud" :class="{ 'is-low': low }">
-    <div class="rpg-hud__portrait" aria-hidden="true">
-      <div class="rpg-hud__sprite">
-        <div><img :src="portrait" alt="" :style="spriteStyle(portrait, 4, 1)" /></div>
-      </div>
+    <button
+      type="button" class="rpg-hud__portrait"
+      :aria-label="`Fiche de ${name}, ${className}, niveau ${level}`"
+      v-tip="'Caractéristiques'" @click="$emit('character')"
+    >
+      <span class="rpg-hud__sprite">
+        <span><img :src="portrait" alt="" :style="spriteStyle(portrait, 4, 1)" /></span>
+      </span>
       <span class="rpg-hud__level">{{ level }}</span>
-    </div>
+    </button>
 
     <div class="rpg-hud__identity">
       <h1 class="rpg-hud__name">{{ name }}</h1>
@@ -81,15 +87,24 @@ const ICON = '/assets/Icons'
   isolation: isolate;
 }
 
-.rpg-hud__portrait {
+.rpg-hud button.rpg-hud__portrait {
   grid-area: portrait;
   position: relative;
+  width: var(--medal);
   height: var(--medal);
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  touch-action: manipulation;
   z-index: 1;
   background: var(--rim);
   border-radius: 50%;
   box-shadow: 0 0 0 2px #190e0c, inset 0 0 0 1px #ffda7c, inset 0 0 0 3px #502815, 0 4px 8px #000b;
 }
+
+.rpg-hud__portrait:focus-visible { outline: 3px solid #fff3ae; outline-offset: 3px; }
+.rpg-hud__portrait:hover, .rpg-hud__portrait:active { filter: brightness(1.18); }
 
 .rpg-hud__sprite {
   position: absolute;
@@ -101,7 +116,7 @@ const ICON = '/assets/Icons'
 }
 
 /* Planche de face 64 × 64. Le médaillon cadre la tête et les épaules. */
-.rpg-hud__sprite > div { position: absolute; inset: -67% -97% -127%; }
+.rpg-hud__sprite > span { position: absolute; inset: -67% -97% -127%; }
 .rpg-hud__sprite img { display: block; height: 100%; max-width: none; image-rendering: pixelated; }
 
 .rpg-hud__level {

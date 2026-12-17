@@ -17,7 +17,7 @@
  *   text    : l'explication complète — ce qu'il fait, sur qui, combien de temps (fiche du sort, compétences)
  */
 
-const icon = (classId) => `/assets/Icons/field/${classId}.png`
+const icon = (classId) => `/assets/Icons/skills/field/${classId}.png`
 const pct = (ratio) => `${Math.round(ratio * 100)} %`
 
 export const FIELD_RULES = Object.freeze({
@@ -97,7 +97,7 @@ export const FIELD_SKILLS = Object.freeze({
     classId: 'mage',
     kind: 'telekinesis',
     name: 'Télékinésie',
-    icon: icon('telekinesis'),
+    icon: icon('mage'),
     summary: 'Saisit à distance un objet léger et le déplace.',
     text: `Saisit un objet léger jusqu’à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue : tire un levier hors d’atteinte, ramène contre toi un coffre, une bourse ou une ressource coincée, porte un tonneau de poudre ou une bombe allumée contre un mur fissuré, repousse un monstre de ${FIELD_RULES.telekinesisShove} cases (un dormeur, tu l’attires hors de son groupe). Rien de lourd : ni rocher, ni ce qu’un défi à plusieurs ou un mur à faire sauter enferme.`,
   }),

@@ -9723,6 +9723,7 @@ onBeforeUnmount(() => {
         :torch-steps="torchStepsLeft(run, heroId)"
         :portrait="playerFacePortrait"
         :sprite-style="animatedSpriteStripStyle"
+        @character="characteristicsModalOpen = true"
       >
         <RpgIconButton
           v-for="entry in dockActions"
