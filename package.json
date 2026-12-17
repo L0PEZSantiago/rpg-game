@@ -18,6 +18,7 @@
     "gen:enfers": "node scripts/gen-enfers.mjs",
     "gen:bestiaire": "node scripts/gen-bestiaire.mjs",
     "gen:camp": "node scripts/gen-camp-assets.mjs",
+    "gen:effort": "node scripts/gen-hero-effort.mjs",
     "test:engine": "node tests/engine/run.mjs",
     "sim:balance": "node tests/engine/sim/balance.mjs",
     "lint": "run-s lint:*",

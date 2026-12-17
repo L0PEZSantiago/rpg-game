@@ -76,9 +76,16 @@ const ENEMY_MARKS = {
 }
 
 /** Les obstacles : durée de leurs animations, en millisecondes (pont-levis qui s'abaisse, herse qui se lève…). */
-const GEAR_MS = { drawbridge: 900, slab: 760, rune: 1200, light: 1100, snap: 900, push: 280, rise: 700, burn: 900, build: 600, lift: 1000 }
+const GEAR_MS = { drawbridge: 900, slab: 760, rune: 1200, light: 1100, snap: 900, push: 280, rise: 700, burn: 900, build: 600, lift: 1000, sink: 950, chest: 900, reset: 640, flash: 700 }
 /** Ceux qui se dessinent au sol, sous les personnages (les autres se tiennent debout). */
-const FLOOR_GEARS = new Set(['bridge', 'drawbridge', 'rope', 'ford', 'plate'])
+const FLOOR_GEARS = new Set(['bridge', 'drawbridge', 'rope', 'ford', 'plate', 'sill'])
+/** Les énigmes de blocs : le dallage où ils glissent, la rune qui les ramène, les blocs eux-mêmes (au repos, assis sur une plaque). */
+const PUZZLE_ART = {
+  paving: '/assets/sprites/obstacles/paving.svg',
+  rune: '/assets/sprites/obstacles/rune.svg',
+  stone: '/assets/sprites/obstacles/block_stone.svg',
+  crate: '/assets/sprites/obstacles/block_crate.svg',
+}
 
 /** Outils et bombes : durée d'un coup d'outil, du sursaut d'une ressource frappée, d'une boule de feu, du « ! » d'un réveil. */
 const SWING_MS = 260
@@ -403,7 +410,26 @@ export function createCaveRenderer(canvas) {
         alpha = t > 0.8 ? 0.8 : 1
       }
       const size = tile * grow
-      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2 + shift, y: y + (tile - size) / 2, w: size, h: size }, { alpha, filter })
+      // une bombe, un tonneau qu'on vient de pousser du pied : il roule de sa case à la suivante
+      let ox = 0
+      let oy = 0
+      const shoved = scene.reducedMotion ? null : gearMoment(cell.x, cell.y, ['shove'], scene.player.stepMs ?? WALK_MS)
+      if (shoved?.fx.from) {
+        ox = (shoved.fx.from[0] - cell.x) * tile * (1 - shoved.t)
+        oy = (shoved.fx.from[1] - cell.y) * tile * (1 - shoved.t)
+      }
+      stripSprite(list, img, frames, frame, { x: x + (tile - size) / 2 + shift + ox, y: y + (tile - size) / 2 + oy, w: size, h: size }, { alpha, filter })
+      // un coffre qui sort du sol : on n'en voit d'abord que le couvercle, puis il monte en tremblant
+      const rising = cell.chest && !scene.reducedMotion ? gearMoment(cell.x, cell.y, ['rise'], GEAR_MS.chest) : null
+      if (rising) {
+        const item = list.at(-1)
+        const shown = Math.max(0.04, rising.t)
+        const full = item.dh
+        item.sh *= shown
+        item.dh = full * shown
+        item.dy += full * (1 - shown)
+        item.dx += Math.round(Math.sin(now / 24) * tile * 0.03 * (1 - rising.t))
+      }
     }
     gearSprites(list, scene, now)
   }
@@ -432,12 +458,43 @@ export function createCaveRenderer(canvas) {
   /** Au sol, sous les personnages : ponts (à bâtir, levis, de cordes), gué comblé, dalle. */
   function drawGearFloor(scene, now) {
     for (const cell of scene.cells) {
-      if (!cell.discovered || !cell.gears?.length) continue
-      for (const gear of cell.gears) {
+      if (!cell.discovered) continue
+      // le dallage d'une énigme : c'est là, et là seulement, que ses blocs glissent
+      if (cell.paved) {
+        const paving = image(PUZZLE_ART.paving)
+        if (paving) drawFrame(paving, 1, 0, cell.x, cell.y)
+      }
+      // sa rune : éteinte tant que tout est en place ; elle bat dès qu'un bloc a bougé, et éclate quand on la touche
+      if (cell.rune) {
+        const rune = image(PUZZLE_ART.rune)
+        const flash = gearMoment(cell.x, cell.y, ['rune'], GEAR_MS.flash)
+        const frame = flash && !scene.reducedMotion ? 3 : cell.rune === 'warm' ? (scene.reducedMotion || Math.floor(now / 420) % 2 ? 1 : 2) : 0
+        if (rune) drawFrame(rune, 4, frame, cell.x, cell.y)
+      }
+      for (const gear of cell.gears ?? []) {
         if (!FLOOR_GEARS.has(gear.kind)) continue
         const img = image(gear.src)
         if (!img) continue
         let frame = 0
+        if (gear.kind === 'sill') {
+          // le mur à mécanisme, ouvert : son sommet affleure le sol ; il vient de s'y enfoncer, d'un bloc
+          drawFrame(img, gear.frames, 0, cell.x, cell.y)
+          const sinking = scene.reducedMotion ? null : gearMoment(cell.x, cell.y, ['open'], GEAR_MS.sink, 'secret_wall')
+          if (sinking) {
+            const biome = biomeFor(scene.mapId)
+            const tone = (rgb) => `rgb(${rgb.map((value) => Math.max(0, Math.min(255, Math.round(value)))).join(',')})`
+            const x = Math.round(cell.x * tile) + Math.round(Math.sin(now / 21) * tile * 0.02)
+            const top = Math.round(cell.y * tile + sinking.t * tile)
+            const height = Math.round(cell.y * tile + tile) - top
+            ctx.fillStyle = tone(biome.top[0])
+            ctx.fillRect(x, top, tile, height)
+            ctx.fillStyle = tone(biome.face[1])
+            ctx.fillRect(x, top + Math.round(height * 0.55), tile, height - Math.round(height * 0.55))
+            ctx.fillStyle = tone(biome.rim)
+            ctx.fillRect(x, top, tile, Math.max(1, Math.round(tile / ART)))
+          }
+          continue
+        }
         if (gear.kind === 'bridge') {
           // les planches déjà posées ; le pont fini se pose d'un coup, avec un petit rebond
           frame = gear.open ? 3 : gear.stage
@@ -501,6 +558,23 @@ export function createCaveRenderer(canvas) {
         }
         const size = tile * grow
         stripSprite(list, img, gear.frames, frame, { x: x + (tile - size) / 2 + dx, y: y + tile - size + dy, w: size, h: size }, { alpha })
+      }
+      // un bloc : il glisse d'une case à l'autre au pas de celui qui le pousse ou le tire ; la rune le
+      // ramène d'un bond. Assis sur une plaque, son signe s'allume.
+      if (cell.block) {
+        const img = image(PUZZLE_ART[cell.block.kind] ?? PUZZLE_ART.stone)
+        if (img) {
+          let dx = 0
+          let dy = 0
+          const moving = scene.reducedMotion ? null : gearMoment(cell.x, cell.y, ['slide'], GEAR_MS.reset)
+          if (moving?.fx.from) {
+            const back = moving.fx.how === 'reset'
+            const t = back ? moving.t * moving.t * (3 - 2 * moving.t) : Math.min(1, (moving.t * GEAR_MS.reset) / (scene.player.stepMs ?? WALK_MS))
+            dx = (moving.fx.from[0] - cell.x) * tile * (1 - t)
+            dy = (moving.fx.from[1] - cell.y) * tile * (1 - t) - (back ? Math.sin(t * Math.PI) * tile * 0.45 : 0)
+          }
+          stripSprite(list, img, 2, cell.block.seated ? 1 : 0, { x: x + dx, y: y + dy, w: tile, h: tile }, {})
+        }
       }
       // ce qui vient de céder : la grille remonte et s'efface, les ronces et la toile flambent
       if (scene.reducedMotion) continue
@@ -573,7 +647,7 @@ export function createCaveRenderer(canvas) {
         } else if (entry.how === 'lever') chipBurst(x, y, [176, 110, 70], 12)
       } else if (entry.kind === 'open') {
         if (entry.type === 'bridge') chipBurst(x, y, [201, 143, 78], 16, true)
-        else if (entry.type === 'drawbridge' || entry.type === 'slab') {
+        else if (entry.type === 'drawbridge' || entry.type === 'slab' || entry.type === 'secret_wall') {
           shake = { start: now + (entry.type === 'drawbridge' ? GEAR_MS.drawbridge * 0.8 : 0), power: tile * 0.08 }
           rubbleBurst(x, y)
         } else if (entry.type === 'rune_door') rise(30, [255, 214, 90], 1.4)
@@ -583,6 +657,33 @@ export function createCaveRenderer(canvas) {
       else if (entry.kind === 'key') rise(24, [255, 226, 120], 1)
       else if (entry.kind === 'push' && entry.from) {
         for (let n = 0; n < 10; n += 1) puff(entry.from[0] + 0.5 + (Math.random() - 0.5) * 0.8, entry.from[1] + 0.85, { vx: (Math.random() - 0.5) * 1.4, vy: -0.3 - Math.random() * 0.4, span: 0.5, color: [190, 178, 156], size: 2, gravity: 0.6 })
+      } else if (entry.kind === 'slide' && entry.from) {
+        const [fx0, fy0] = entry.from
+        if (entry.how === 'reset') {
+          // la rune le ramène : une traînée de lumière froide de là où il était à sa place
+          for (let n = 0; n < 22; n += 1) {
+            const t = n / 21
+            puff(fx0 + (x - fx0) * t + 0.3 + Math.random() * 0.4, fy0 + (y - fy0) * t + 0.3 + Math.random() * 0.4, { vx: (Math.random() - 0.5) * 0.5, vy: -0.4 - Math.random() * 0.6, span: 0.4 + t * 0.5, color: n % 3 ? [127, 214, 232] : [232, 253, 255], size: n % 4 ? 1 : 2 })
+          }
+        } else {
+          // la pierre frotte le dallage : de la poussière là d'où il part
+          for (let n = 0; n < 9; n += 1) puff(fx0 + 0.5 + (Math.random() - 0.5) * 0.8, fy0 + 0.9, { vx: (fx0 - x) * (0.4 + Math.random()) + (Math.random() - 0.5) * 0.6, vy: -0.2 - Math.random() * 0.4, span: 0.45, color: [190, 178, 156], size: n % 3 ? 1 : 2, gravity: 0.6 })
+        }
+      } else if (entry.kind === 'shove' && entry.from) {
+        for (let n = 0; n < 5; n += 1) puff(entry.from[0] + 0.5 + (Math.random() - 0.5) * 0.6, entry.from[1] + 0.9, { vx: (Math.random() - 0.5) * 1.2, vy: -0.2 - Math.random() * 0.3, span: 0.4, color: [190, 178, 156], size: 1, gravity: 0.6 })
+      } else if (entry.kind === 'press') {
+        // la plaque s'enfonce (ou remonte) : un souffle de poussière sur son pourtour
+        for (let n = 0; n < (entry.down ? 12 : 5); n += 1) {
+          const angle = (n / (entry.down ? 12 : 5)) * Math.PI * 2
+          puff(x + 0.5 + Math.cos(angle) * 0.36, y + 0.55 + Math.sin(angle) * 0.28, { vx: Math.cos(angle) * 0.9, vy: Math.sin(angle) * 0.5 - 0.2, span: 0.4, color: [205, 194, 172], size: n % 2 ? 1 : 2 })
+        }
+      } else if (entry.kind === 'rise') {
+        // un coffre sort du sol : la terre vole, des étincelles montent
+        chipBurst(x, y, [134, 96, 60], 22, true)
+        rise(16, [255, 226, 120])
+        shake = { start: now, power: tile * 0.05 }
+      } else if (entry.kind === 'rune') {
+        rise(30, [127, 214, 232], 1.3)
       } else if (entry.kind === 'lift') {
         // l'objet flotte d'une case à l'autre : des étincelles violettes tout le long du trajet
         const [fx0, fy0] = entry.from ?? [x, y]
@@ -595,6 +696,28 @@ export function createCaveRenderer(canvas) {
         for (let n = 0; n < 16; n += 1) puff(x + 0.5 + (Math.random() - 0.5) * 0.6, y + 0.6, { vx: (Math.random() - 0.5) * 2.4, vy: -1.4 - Math.random() * 1.6, span: 0.5 + Math.random() * 0.3, color: [170, 214, 240], size: n % 2 ? 1 : 2, gravity: 5 })
       }
     }
+  }
+
+  /**
+   * L'effort d'un héros : il vient de pousser ou de tirer un bloc (le temps d'un pas), ou il en tient un.
+   * Rend { kind: 'push' | 'pull', dx, dy, still } — (dx, dy) : de quel côté est le bloc — ou null.
+   */
+  function effortOf(actor, scene, now) {
+    const pid = actor.ally ? actor.id : scene.player.id
+    const span = (actor.stepMs ?? scene.player.stepMs ?? WALK_MS) * 1.15
+    let last = null
+    for (const entry of gearFx.values()) {
+      if (entry.kind !== 'slide' || !entry.from || !pid || entry.pid !== pid || now - entry.start > span) continue
+      if (!last || entry.start > last.start) last = entry
+    }
+    if (last) {
+      const dx = Math.sign(last.x - last.from[0])
+      const dy = Math.sign(last.y - last.from[1])
+      // (celui qui tire recule : le bloc le suit, il lui fait face)
+      return last.how === 'pull' ? { kind: 'pull', dx: -dx, dy: -dy } : { kind: 'push', dx, dy }
+    }
+    const grab = actor.ally ? actor.grab : scene.player.grab
+    return grab ? { kind: 'pull', dx: grab.dx, dy: grab.dy, still: true } : null
   }
 
   function actorSprites(list, scene, now, withHero = true, heroFilter = null) {
@@ -610,11 +733,21 @@ export function createCaveRenderer(canvas) {
       list.push({ shadow: true, x: cx, y: top + tile * 0.88, rx: tile * (actor.hero ? 0.26 : 0.3), ry: tile * 0.1 })
       if (actor.hero) {
         const src = actor.walking ? (actor.walkSrc ?? scene.player.walkSrc) : (actor.idleSrc ?? scene.player.idleSrc)
-        const img = image(src)
+        let img = image(src)
         if (!img) continue
-        const frames = actor.walking ? 6 : 4
+        let frames = actor.walking ? 6 : 4
         // (les images de la marche défilent au rythme des pas : plus vite avec un bonus de vitesse)
-        const frame = Math.floor(now / (actor.walking ? (actor.stepMs ?? WALK_MS) * WALK_FRAME_SHARE : 170))
+        let frame = Math.floor(now / (actor.walking ? (actor.stepMs ?? WALK_MS) * WALK_FRAME_SHARE : 170))
+        // il pousse ou tire un bloc : de profil s'il est à côté (l'image est retournée vers la gauche), de face sinon
+        const effort = effortOf(actor, scene, now)
+        const sheets = actor.ally ? actor : scene.player
+        const strain = effort ? image(effort.dx ? (effort.kind === 'pull' ? sheets.pullSrc : sheets.pushSrc) : sheets.heaveSrc) : null
+        if (strain) {
+          img = strain
+          frames = 6
+          frame = effort.still || scene.reducedMotion ? 0 : Math.floor(now / 90)
+        }
+        const flip = Boolean(strain) && effort.dx < 0
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
         const filter = actor.ally ? actor.filter : heroFilter
@@ -629,7 +762,7 @@ export function createCaveRenderer(canvas) {
           if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / (actor.walking ? 110 : 220)), { x: cx - tile * 1.02, y: top + tile - petSize - hop, w: petSize, h: petSize }, {})
         }
         // furtif : on le voit à peine
-        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, { ...(filter ? { filter } : {}), ...(look.stealth ? { alpha: 0.42 } : {}) })
+        stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, { ...(filter ? { filter } : {}), ...(look.stealth ? { alpha: 0.42 } : {}), ...(flip ? { flip: true } : {}) })
         if (look.auras?.length) list.push({ aura: look.auras, x: cx, y: top, phase: actor.x * 3 + actor.y })
         // il a pris feu dans un jet de flammes : des flammes dansent sur lui tant que la brûlure le suit
         if (actor.ally ? actor.burning : scene.player.burning) list.push({ burn: true, x: cx, y: top + tile * 0.98, phase: actor.x * 3 + actor.y })
@@ -763,7 +896,14 @@ export function createCaveRenderer(canvas) {
       }
       ctx.globalAlpha = (item.alpha ?? 1) * alphaScale
       if (item.filter && supportsFilter) ctx.filter = item.filter
-      ctx.drawImage(item.img, item.sx, item.sy, item.sw, item.sh, Math.round(item.dx), Math.round(item.dy), Math.round(item.dw), Math.round(item.dh))
+      if (item.flip) {
+        // (retournée de gauche à droite, à la même place)
+        ctx.save()
+        ctx.translate(Math.round(item.dx) + Math.round(item.dw), 0)
+        ctx.scale(-1, 1)
+        ctx.drawImage(item.img, item.sx, item.sy, item.sw, item.sh, 0, Math.round(item.dy), Math.round(item.dw), Math.round(item.dh))
+        ctx.restore()
+      } else ctx.drawImage(item.img, item.sx, item.sy, item.sw, item.sh, Math.round(item.dx), Math.round(item.dy), Math.round(item.dw), Math.round(item.dh))
       if (item.filter && supportsFilter) ctx.filter = 'none'
     }
     ctx.globalAlpha = 1

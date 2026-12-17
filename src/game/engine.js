@@ -64,6 +64,9 @@ import {
   OBSTACLE_TILE,
   OBSTACLES,
   OBSTACLE_RULES,
+  BLOCK_KINDS,
+  PUZZLE_RULES,
+  PUZZLE_PATTERNS,
   WORK_TABLE,
   PASSAGE_RULES,
   MOUND_RULES,
@@ -2853,10 +2856,23 @@ function leversOf(map, mapState) {
   return [...(map?.levers ?? []), ...(mapState?.cacheLevers ?? []), ...(mapState?.coop?.levers ?? []), ...(mapState?.obstacleLevers ?? [])]
 }
 
-/** Les cases que tient le défi à plusieurs d'une carte : sa herse, sa réserve, sa dalle (ses leviers sont dans leversOf). */
+/**
+ * Les cases que tient un mécanisme de la carte, où rien d'autre ne se pose et où les monstres ne
+ * vont pas : la herse, la réserve et la dalle du défi à plusieurs (ses leviers sont dans leversOf),
+ * et, pour chaque énigme de blocs, son dallage, sa rune et la place de son coffre.
+ */
 function coopCells(mapState) {
   const coop = mapState?.coop
-  return coop ? [coop.gate, coop.vault, coop.plate].filter(Boolean) : []
+  return [...(coop ? [coop.gate, coop.vault, coop.plate].filter(Boolean) : []), ...puzzleCells(mapState)]
+}
+
+/** Les cases des énigmes de blocs d'une carte : dallages, runes, coffres à venir ({ x, y }). */
+function puzzleCells(mapState) {
+  const cells = []
+  for (const puzzle of mapState?.puzzles ?? []) {
+    for (const [x, y] of [...(puzzle.area ?? []), ...(puzzle.chests ?? []), ...(puzzle.rune ? [puzzle.rune] : [])]) cells.push({ x, y })
+  }
+  return cells
 }
 
 /**
@@ -3033,7 +3049,7 @@ function assembleFloor(arenaAt = null, { mapIndex = null, several = false, start
 const ZONE_FLIPS = ['none', 'flip_x', 'flip_y', 'flip_xy']
 
 /** La case que laisse sur la carte chaque marque d'une zone (voir ZONES) ; toute autre marque : du sol. */
-const ZONE_TILES = { R: OBSTACLE_TILE, B: OBSTACLE_TILE, W: OBSTACLE_TILE, G: OBSTACLE_TILE, N: OBSTACLE_TILE, K: OBSTACLE_TILE, H: OBSTACLE_TILE, O: OBSTACLE_TILE, C: '#', P: '~', Q: '~', D: '~' }
+const ZONE_TILES = { R: OBSTACLE_TILE, B: OBSTACLE_TILE, W: OBSTACLE_TILE, G: OBSTACLE_TILE, N: OBSTACLE_TILE, K: OBSTACLE_TILE, H: OBSTACLE_TILE, O: OBSTACLE_TILE, C: '#', P: '~', Q: '~', D: '~', X: OBSTACLE_TILE, Y: OBSTACLE_TILE, E: '~', S: '#' }
 
 /** La ressource rare de la région de la carte de rang `mapIndex` (celle de son palier), ou une veine. */
 function regionalRareType(mapIndex) {
@@ -3084,7 +3100,10 @@ function buildZoneFeatures(map, mapIndex, features, into, dx = 0) {
     else if (feature.mark === 'T') gear('brazier', cell, { open: true })
     else if (feature.mark === 'K') gear('rune_door', cell)
     else if (feature.mark === 'H') made.set(feature, gear('slab', cell))
+    else if (feature.mark === 'E') made.set(feature, gear('drawbridge', cell))
+    else if (feature.mark === 'S') made.set(feature, gear('secret_wall', cell))
     else if (feature.mark === '_') made.set(feature, gear('plate', cell, { open: true }))
+    else if (feature.mark === 'U') made.set(feature, gear('plate', cell, { open: true, heavy: true }))
     else if (feature.mark === 'c') chest()
     else if (feature.mark === '$') chest({ purse: true, rarityBias: null })
     else if (feature.mark === 'v') into.resources.push({ id: uid('resource'), type: 'ore', x: cell.x, y: cell.y, charges: CRACK_RULES.veinCharges, zone: true })
@@ -3113,7 +3132,49 @@ function buildZoneFeatures(map, mapIndex, features, into, dx = 0) {
     const slab = inRoom(feature, ['H']).map((entry) => made.get(entry))[0]
     gear('rock', { x: feature.x + dx, y: feature.y }, { lane, at: 0, opens: slab?.id ?? null, set: false })
   }
+  // les blocs d'une zone : son énigme — leur dallage, ses plaques, sa rune, et ce qu'elle ouvre
+  for (const quarter of new Set(features.filter((entry) => 'XY'.includes(entry.mark)).map((entry) => entry.quarter))) {
+    const room = features.filter((entry) => entry.quarter === quarter)
+    const cellOf = (entry) => ({ x: entry.x + dx, y: entry.y })
+    const rune = room.find((entry) => entry.mark === '*')
+    makePuzzle(into, {
+      blocks: room.filter((entry) => 'XY'.includes(entry.mark)).map((entry) => ({ ...cellOf(entry), kind: entry.mark === 'Y' ? 'crate' : 'stone' })),
+      plates: room.filter((entry) => '_U'.includes(entry.mark)).map((entry) => made.get(entry)),
+      // (un éboulis, des ronces, une toile en travers du dallage : une fois dégagés, le bloc y passe)
+      area: room.filter((entry) => ':XY_URBW'.includes(entry.mark)).map(cellOf),
+      rune: rune ? cellOf(rune) : null,
+      opens: room.filter((entry) => 'HES'.includes(entry.mark)).map((entry) => made.get(entry)),
+      chests: room.filter((entry) => entry.mark === 'e').map(cellOf),
+    })
+  }
   return features.map((feature) => toKey(feature.x + dx, feature.y))
+}
+
+/**
+ * Pose une énigme de blocs sur un étage (`into` : ses listes — obstacles, blocs, énigmes). `blocks` :
+ * [{ x, y, kind }] ; `plates` : les dalles déjà posées (obstacles de nature 'plate') ; `area` : le
+ * dallage où glissent les blocs ; `rune` : la case de la rune ; `opens` : les obstacles que l'énigme
+ * ouvre ; `chests` : les cases où un coffre sortira du sol. Rend l'énigme.
+ */
+function makePuzzle(into, { blocks, plates, area, rune = null, opens = [], chests = [] }) {
+  const puzzle = {
+    id: uid('puzzle'),
+    area: area.map((cell) => [cell.x, cell.y]),
+    rune: rune ? [rune.x, rune.y] : null,
+    plates: plates.filter(Boolean).map((plate) => plate.id),
+    opens: opens.filter(Boolean).map((obstacle) => obstacle.id),
+    chests: chests.map((cell) => [cell.x, cell.y]),
+    solved: false,
+  }
+  for (const plate of plates.filter(Boolean)) plate.puzzle = puzzle.id
+  for (const obstacle of opens.filter(Boolean)) obstacle.puzzle = puzzle.id
+  into.blocks ??= []
+  into.puzzles ??= []
+  for (const block of blocks) {
+    into.blocks.push({ id: uid('block'), kind: BLOCK_KINDS[block.kind] ? block.kind : 'stone', x: block.x, y: block.y, home: [block.x, block.y], puzzle: puzzle.id })
+  }
+  into.puzzles.push(puzzle)
+  return puzzle
 }
 
 function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifier: 0 }, { shrineWanted = true, artisans = [], several = false } = {}) {
@@ -3191,6 +3252,13 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     }
   }
 
+  // les obstacles à mécanisme, les blocs qu'on pousse et leurs énigmes (voir plus bas, et PUZZLE_RULES)
+  const obstacles = []
+  const blocks = []
+  const puzzles = []
+  // la première carte : sa leçon de blocs, posée avant tout le reste — toujours là, toujours au plus
+  // près du départ, et sans rien tirer au sort (le reste de l'étage se tire comme avant)
+  if (MAP_ORDER.indexOf(mapId) === 0 && !assembly) placePavedPuzzle(map, 0, tiles, blocked, start, { obstacles, blocks, puzzles })
   markNoSpawnZones(map, tiles, blocked, noSpawnZones)
 
   const pool = walkablePool(map, tiles, blocked)
@@ -3451,12 +3519,11 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
 
   // ── les obstacles, en tout dernier : ce que dessinent les zones de l'étage, les coffres enfouis,
   // un recoin scellé, puis le passage clé — qui doit voir tout ce qui est déjà posé ──
-  const obstacles = []
   const obstacleLevers = []
   let passage = null
   const drawnResources = resources.length
   if (assembly?.features.length) {
-    buildZoneFeatures(map, mapIndex, assembly.features, { resources, chests, barrels, cracks, traps, enemies, obstacles, obstacleLevers })
+    buildZoneFeatures(map, mapIndex, assembly.features, { resources, chests, barrels, cracks, traps, enemies, obstacles, obstacleLevers, blocks, puzzles })
   }
   if (livingTraps && mapIndex >= 0) {
     // le seuil d'une fissure, d'une niche ou d'un mur à levier reste libre : rien ne s'y pose plus
@@ -3473,6 +3540,9 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     }
     resources.push(...placeMounds(map, tiles, pool, blocked, start))
     placeNook(map, mapIndex, tiles, blocked, start, { resources, chests })
+    // un dallage à énigme, sur les cartes qui suivent leur plan (les étages assemblés ont leurs zones ;
+    // la première carte a déjà sa leçon)
+    if (!assembly && mapIndex > 0) placePavedPuzzle(map, mapIndex, tiles, blocked, start, { obstacles, blocks, puzzles })
     // (le filon riche vaut aussi pour les filons des zones et des recoins)
     if (modifiers.includes('rich_vein')) {
       for (const resource of resources.slice(drawnResources)) {
@@ -3481,7 +3551,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     }
     const kept = { tiles: [...tiles], resources: resources.length, barrels: barrels.length, obstacles: obstacles.length, obstacleLevers: obstacleLevers.length }
     const walls = [...leversOf(map, { cacheLevers }).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]
-    passage = placeKeyPassage(map, mapIndex, tiles, start, exit, blocked, { resources, barrels, obstacles, obstacleLevers }, { traps, modifiers, event, cracks, walls })
+    passage = placeKeyPassage(map, mapIndex, tiles, start, exit, blocked, { resources, barrels, obstacles, obstacleLevers, blocks }, { traps, modifiers, event, cracks, walls })
     // (la règle des passages clés : on ne reste jamais bloqué — s'il ne s'ouvrait pas avec les outils de
     // départ, on le retire : l'étage se joue sans passage clé)
     if (passage && !floorOpens(map, { tiles, resources, obstacles, obstacleLevers }, start, exit)) {
@@ -3534,6 +3604,9 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     // et les derniers effets à montrer sur chaque écran (voir pushFx)
     obstacles,
     obstacleLevers,
+    // les blocs qu'on pousse et qu'on tire, et leurs énigmes de plaques (voir PUZZLE_RULES)
+    blocks,
+    puzzles,
     fx: [],
     fxSeq: 0,
     ...(passage ? { passage } : {}),
@@ -3597,7 +3670,20 @@ function retireFallingWall(state, wall) {
   for (const lever of gone) if (state.levers) delete state.levers[lever.id]
 }
 
+/**
+ * Ajoute une partie à la carte. Le tracé tiré au sort peut ne laisser aucun endroit où percer (ses zones
+ * fermées contre le mur commun, en face de celles de la carte) : on en tire alors un autre, quelques fois.
+ */
 function addMapPart(run, mapId) {
+  for (let attempt = 0; attempt < MAP_PART_TRIES; attempt += 1) {
+    if (drawMapPart(run, mapId)) return true
+  }
+  return false
+}
+
+const MAP_PART_TRIES = 6
+
+function drawMapPart(run, mapId) {
   const map = currentMapById(mapId)
   const state = run.world?.maps?.[mapId]
   if (!state || !canWiden(mapId, map) || state.tiles?.length !== map.height || mapParts(state, map) >= MAX_PLAYERS) {
@@ -3629,6 +3715,8 @@ function addMapPart(run, mapId) {
   }
   // … ni ne perce une case du passage clé (l'eau d'une rivière sans pont ni gué y comprise)
   for (const [x, y] of state.passage?.cells ?? []) occupied.add(toKey(x, y))
+  // … ni ne débouche sur une énigme de blocs, ni ne la longe : on arriverait derrière un bloc qu'il faut tirer
+  const paved = new Set([...puzzleCells(state), ...(state.blocks ?? [])].map((cell) => toKey(cell.x, cell.y)))
   // les murs qu'on fait tomber (une cache à levier, un mur fissuré) : n'ouvrant que sur leur niche, ils
   // ouvriraient aussi sur le couloir percé contre eux — un raccourci, si la niche est de l'autre côté.
   // Ceux de l'étage tiré au hasard (cache à levier, fissure hors zone) peuvent redevenir de simples murs
@@ -3642,7 +3730,7 @@ function addMapPart(run, mapId) {
     while (left > base - part && grid[y][left] !== '.') left -= 1
     let right = base
     while (right < base + part - 1 && grid[y][right] !== '.') right += 1
-    if (left <= base - part || right >= base + part - 1 || !reachable.has(toKey(left, y))) {
+    if (left <= base - part || right >= base + part - 1 || !reachable.has(toKey(left, y)) || paved.has(toKey(left, y))) {
       continue
     }
     // une case percée ne doit toucher aucune zone encore fermée de la première partie, ni rien de
@@ -3656,6 +3744,7 @@ function addMapPart(run, mapId) {
           if (shortcut && retiring.has(toKey(x, ny))) risky.push({ x, y: ny })
           else if (shortcut) opensClosedArea = true
         }
+        if (paved.has(toKey(x, ny))) opensClosedArea = true
         if (grid[ny]?.[x] !== '.') continue
         if (!reachable.has(toKey(x, ny)) || near.has(toKey(x, ny)) !== near.has(toKey(left, y))) opensClosedArea = true
       }
@@ -3931,6 +4020,11 @@ function heldCells(run, mapId) {
   for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? []), ...standingCracks(state), ...standingObstacles(state)]) {
     hold(wall)
     for (const [nx, ny] of mapNeighbors(wall.x, wall.y)) hold({ x: nx, y: ny })
+  }
+  // (une énigme de blocs : ni sur son dallage, sa rune ou son coffre, ni contre — un bloc qu'on déplace libère sa case)
+  for (const cell of [...puzzleCells(state), ...(state.blocks ?? [])]) {
+    hold(cell)
+    for (const [nx, ny] of mapNeighbors(cell.x, cell.y)) hold({ x: nx, y: ny })
   }
   markNoSpawnZones(wide, state.tiles, taken, state.noSpawnZones ?? [])
   return taken
@@ -5232,6 +5326,37 @@ export function hydrateRun(rawSnapshot) {
       state.levers ??= {}
       state.levers[lever.id] = Boolean(state.levers[lever.id])
     }
+    // étages d'avant les blocs : aucun ; une énigme abîmée est retirée avec ses blocs, qui redeviennent du sol
+    const cellOf = (pair) => Array.isArray(pair) && Number.isInteger(pair[0]) && Number.isInteger(pair[1]) && typeof state.tiles?.[pair[1]]?.[pair[0]] === 'string'
+    state.puzzles = (Array.isArray(state.puzzles) ? state.puzzles : []).filter((puzzle) => puzzle && typeof puzzle.id === 'string' &&
+      Array.isArray(puzzle.area) && puzzle.area.every(cellOf) && (puzzle.rune == null || cellOf(puzzle.rune)))
+    const lame = new Set()
+    for (const puzzle of state.puzzles) {
+      const plates = Array.isArray(puzzle.plates) ? puzzle.plates : []
+      puzzle.plates = plates.filter((id) => state.obstacles.some((entry) => entry.id === id && entry.kind === 'plate'))
+      puzzle.opens = (Array.isArray(puzzle.opens) ? puzzle.opens : []).filter((id) => state.obstacles.some((entry) => entry.id === id))
+      puzzle.chests = (Array.isArray(puzzle.chests) ? puzzle.chests : []).filter(cellOf)
+      puzzle.solved = Boolean(puzzle.solved)
+      // (une plaque perdue : l'énigme ne se gagnerait plus)
+      if (!puzzle.plates.length || puzzle.plates.length !== plates.length) lame.add(puzzle.id)
+    }
+    if (lame.size) {
+      state.puzzles = state.puzzles.filter((puzzle) => !lame.has(puzzle.id))
+      state.obstacles = state.obstacles.filter((entry) => !(entry.kind === 'plate' && lame.has(entry.puzzle)))
+    }
+    const blocks = Array.isArray(state.blocks) ? state.blocks : []
+    state.blocks = []
+    for (const block of blocks) {
+      const sound = block && typeof block.id === 'string' && onMap(block) && cellOf(block.home) && state.puzzles.some((puzzle) => puzzle.id === block.puzzle) &&
+        !state.blocks.some((other) => other.x === block.x && other.y === block.y)
+      if (sound) {
+        block.kind = BLOCK_KINDS[block.kind] ? block.kind : 'stone'
+        setTile(state.tiles, block.x, block.y, OBSTACLE_TILE)
+        state.blocks.push(block)
+      } else if (block && onMap(block) && state.tiles[block.y][block.x] === OBSTACLE_TILE && !state.obstacles.some((entry) => entry.x === block.x && entry.y === block.y) && !(state.resources ?? []).some((entry) => entry.x === block.x && entry.y === block.y)) {
+        setTile(state.tiles, block.x, block.y, '.')
+      }
+    }
     // (les explosions et les effets passés ne se rejouent pas au chargement)
     state.fx = []
     state.fxSeq = Number.isInteger(state.fxSeq) && state.fxSeq > 0 ? state.fxSeq : 0
@@ -6340,6 +6465,13 @@ export function nearbyInteractions(run, pid) {
   // un tonneau de poudre : à portée de main, ou de loin pour qui tire (archer, mage)
   if (me.phase !== 'hub') {
     for (const { barrel, far } of barrelsInReach(run, pid)) push('barrel', barrel.id, { ...barrel, far })
+  }
+  // un bloc contre soi : on l'agrippe pour le tirer ; la rune d'une énigme dérangée : elle remet les blocs en place
+  if (me.phase !== 'hub') {
+    for (const block of mapState.blocks ?? []) {
+      if (manhattanDistance(block, me.position) === 1) push('block', block.id, block)
+    }
+    for (const puzzle of runesInReach(run, pid)) push('rune', puzzle.id, { id: puzzle.id, x: puzzle.rune[0], y: puzzle.rune[1] })
   }
   // à plusieurs : le butin d'un monstre à fouiller, le corps d'un allié tombé à relever
   for (const bag of mapState.lootBags ?? []) {
@@ -8877,6 +9009,167 @@ function bumpObstacle(run, pid, mapState, x, y, dx, dy) {
   return { ok: false, obstacle: work.type, reason: `${table.name} : ${TOOLS[table.tool].name.toLowerCase()} en main, on en vient à bout.` }
 }
 
+/* ───────── Blocs, plaques de pression, runes (voir PUZZLE_RULES) ───────── */
+
+/** Le bloc qui se tient sur la case (x, y), ou null. */
+function blockAt(mapState, x, y) {
+  return (mapState.blocks ?? []).find((block) => block.x === x && block.y === y) ?? null
+}
+
+/** L'énigme d'un bloc, d'une plaque ou d'un mécanisme (`entity.puzzle`), ou null. */
+function puzzleOf(mapState, entity) {
+  return (mapState.puzzles ?? []).find((puzzle) => puzzle.id === entity?.puzzle) ?? null
+}
+
+const onArea = (puzzle, x, y) => (puzzle?.area ?? []).some(([ax, ay]) => ax === x && ay === y)
+
+/**
+ * Pourquoi le bloc `block` ne peut pas glisser sur la case (x, y) — ou null s'il le peut. Il reste
+ * sur le dallage de son énigme, sur du sol nu, où ne se tient personne. `leaving` : le joueur qui
+ * quitte cette case-là pour le tirer derrière lui.
+ */
+function blockRefusal(run, mapId, mapState, block, x, y, leaving = null) {
+  if (!onArea(puzzleOf(mapState, block), x, y)) return 'Le bloc bute au bord du dallage : il n’ira pas plus loin.'
+  if (mapState.tiles[y]?.[x] !== '.') return 'Quelque chose arrête le bloc.'
+  if (enemyAtPosition(run, x, y, mapId) || playersOnMap(run, mapId).some((player) => player.id !== leaving && player.position.x === x && player.position.y === y)) {
+    return 'Quelqu’un se tient sur le chemin du bloc.'
+  }
+  const things = [...(mapState.barrels ?? []), ...(mapState.bombs ?? []), ...(mapState.npcs ?? []), ...(mapState.chests ?? []), ...(mapState.resources ?? []).filter((entry) => entry.charges > 0)]
+  return things.some((entry) => entry.x === x && entry.y === y) ? 'Quelque chose arrête le bloc.' : null
+}
+
+/** Le bloc glisse sur la case (x, y) : sa case d'avant redevient du sol, la nouvelle se ferme. `how` : 'push', 'pull' ou 'reset'. */
+function slideBlock(run, mapState, block, x, y, how, pid = null) {
+  const from = [block.x, block.y]
+  setTile(mapState.tiles, block.x, block.y, '.')
+  block.x = x
+  block.y = y
+  setTile(mapState.tiles, x, y, OBSTACLE_TILE)
+  discoverCell(run, mapState, x, y)
+  pushFx(mapState, { kind: 'slide', block: block.id, how, x, y, from, ...(pid ? { pid } : {}) })
+}
+
+/** `pid` pousse le bloc `block` d'une case (dx, dy) : il avance si rien ne l'arrête. */
+function pushBlock(run, pid, mapState, block, dx, dy) {
+  const me = playerOf(run, pid)
+  const why = blockRefusal(run, me.mapId, mapState, block, block.x + dx, block.y + dy)
+  if (why) return { ok: false, obstacle: 'block', reason: why }
+  slideBlock(run, mapState, block, block.x + dx, block.y + dy, 'push', pid)
+  return { ok: true, obstacle: 'block', pushed: true }
+}
+
+/**
+ * Les plaques d'une carte suivent ce qui pèse sur elles : un bloc, ou — dès qu'on est plusieurs sur
+ * la carte — un joueur debout dessus, sauf sur une plaque lourde. Toutes les plaques d'une énigme
+ * enfoncées en même temps : son mécanisme s'ouvre pour de bon (herse, passerelle, mur), son coffre
+ * sort du sol.
+ */
+function syncPuzzles(run, mapId, mapState) {
+  if (!mapState?.puzzles?.length) return
+  const players = playersOnMap(run, mapId)
+  for (const puzzle of mapState.puzzles) {
+    const plates = (mapState.obstacles ?? []).filter((entry) => entry.kind === 'plate' && entry.puzzle === puzzle.id)
+    let all = plates.length > 0
+    for (const plate of plates) {
+      const down = puzzle.solved ||
+        Boolean(blockAt(mapState, plate.x, plate.y)) ||
+        (!plate.heavy && players.length >= 2 && players.some((player) => player.position.x === plate.x && player.position.y === plate.y))
+      if (down !== Boolean(plate.down)) {
+        plate.down = down
+        pushFx(mapState, { kind: 'press', x: plate.x, y: plate.y, down })
+      }
+      all &&= down
+    }
+    if (!all || puzzle.solved) continue
+    puzzle.solved = true
+    const opened = []
+    for (const obstacle of (mapState.obstacles ?? []).filter((entry) => puzzle.opens.includes(entry.id))) {
+      if (openObstacle(run, mapState, obstacle, 'plate')) opened.push(obstacle.kind)
+    }
+    for (const [x, y] of puzzle.chests ?? []) {
+      // (un butin commun, comme un coffre enfoui : chacun de ceux qui sont là en a sa part, voir shareChest)
+      mapState.chests.push({ id: uid('chest_risen'), x, y, opened: false, icon: CHEST_ICON, rarityBias: 'rare', reward: true, shared: true, risen: true })
+      discoverCell(run, mapState, x, y)
+      pushFx(mapState, { kind: 'rise', x, y })
+    }
+    tellFloor(run, mapId, {
+      slab: 'Les plaques s’enfoncent : une herse de pierre se lève.',
+      drawbridge: 'Les plaques s’enfoncent : une passerelle se déploie au-dessus de l’eau.',
+      secret_wall: 'Les plaques s’enfoncent : un pan de mur glisse dans le sol.',
+    }[opened[0]] ?? 'Les plaques s’enfoncent : un coffre sort du sol.')
+  }
+}
+
+/** Les énigmes dont `pid` peut toucher la rune de là où il est, et dont un bloc au moins n'est plus à sa place. */
+function runesInReach(run, pid) {
+  const mapState = currentMapState(run, pid)
+  return (mapState.puzzles ?? []).filter((puzzle) => puzzle.rune && withinReach(run, pid, { x: puzzle.rune[0], y: puzzle.rune[1] }) &&
+    (mapState.blocks ?? []).some((block) => block.puzzle === puzzle.id && (block.x !== block.home[0] || block.y !== block.home[1])))
+}
+
+/**
+ * `pid` touche la rune de l'énigme `puzzleId` : chaque bloc revient à sa place. Un bloc dont la place
+ * est prise (quelqu'un s'y tient, une charge y est posée) reste où il est — on s'écarte, on recommence.
+ * Ce que l'énigme a déjà ouvert le reste.
+ */
+export function resetPuzzle(run, pid, puzzleId) {
+  const me = playerOf(run, pid)
+  if (combatOf(run, pid) || me.dead || me.phase === 'hub' || me.snared) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  const mapState = currentMapState(run, pid)
+  const puzzle = runesInReach(run, pid).find((entry) => entry.id === puzzleId)
+  if (!puzzle) return { ok: false, reason: 'Cette rune n’a rien à remettre en place.' }
+  const blocks = (mapState.blocks ?? []).filter((block) => block.puzzle === puzzle.id)
+  const away = (block) => block.x !== block.home[0] || block.y !== block.home[1]
+  // ceux qui restent : leur place est prise par quelqu'un, par une charge — ou par un bloc qui reste lui aussi
+  const taken = (x, y) => Boolean(enemyAtPosition(run, x, y, me.mapId)) || playersOnMap(run, me.mapId).some((player) => player.position.x === x && player.position.y === y) ||
+    [...(mapState.barrels ?? []), ...(mapState.bombs ?? [])].some((entry) => entry.x === x && entry.y === y)
+  const staying = new Set(blocks.filter((block) => away(block) && taken(block.home[0], block.home[1])).map((block) => block.id))
+  for (let changed = true; changed;) {
+    changed = false
+    for (const block of blocks) {
+      if (staying.has(block.id) || !away(block)) continue
+      if (blocks.some((other) => other.id !== block.id && (staying.has(other.id) || !away(other)) && other.x === block.home[0] && other.y === block.home[1])) {
+        staying.add(block.id)
+        changed = true
+      }
+    }
+  }
+  const movers = blocks.filter((block) => away(block) && !staying.has(block.id))
+  if (!movers.length) return { ok: false, obstacle: 'rune', reason: 'La rune s’éteint aussitôt : quelqu’un se tient à la place d’un bloc.' }
+  // (tous soulevés d'abord, puis reposés : deux blocs peuvent échanger leurs places)
+  for (const block of movers) setTile(mapState.tiles, block.x, block.y, '.')
+  for (const block of movers) {
+    const from = [block.x, block.y]
+    block.x = block.home[0]
+    block.y = block.home[1]
+    pushFx(mapState, { kind: 'slide', block: block.id, how: 'reset', x: block.x, y: block.y, from })
+  }
+  for (const block of movers) setTile(mapState.tiles, block.x, block.y, OBSTACLE_TILE)
+  pushFx(mapState, { kind: 'rune', x: puzzle.rune[0], y: puzzle.rune[1] })
+  syncPuzzles(run, me.mapId, mapState)
+  appendLog(run, pid, staying.size ? 'La rune s’illumine : les blocs reviennent à leur place — sauf celui dont la place est prise.' : 'La rune s’illumine : les blocs reviennent à leur place.')
+  return { ok: true, moved: movers.length, stayed: staying.size }
+}
+
+/**
+ * La bombe allumée ou le tonneau de poudre de la case (x, y) est poussé d'une case (dx, dy) par
+ * celui qui marche dessus, si la case d'après est libre. Rend ce qui a bougé, ou null : la charge
+ * reste où elle est, et on l'enjambe comme avant — jamais elle ne barre le chemin. La mèche d'une
+ * bombe continue de brûler : elle saute là où elle est arrivée.
+ */
+function shoveCharge(run, mapId, mapState, x, y, dx, dy) {
+  const bomb = (mapState.bombs ?? []).find((entry) => entry.x === x && entry.y === y)
+  const charge = bomb ?? (mapState.barrels ?? []).find((entry) => entry.x === x && entry.y === y)
+  if (!charge || !clearSpot(run, mapId, mapState, x + dx, y + dy)) return null
+  charge.x = x + dx
+  charge.y = y + dy
+  discoverCell(run, mapState, charge.x, charge.y)
+  pushFx(mapState, { kind: 'shove', what: bomb ? 'bomb' : 'barrel', charge: charge.id, x: charge.x, y: charge.y, from: [x, y] })
+  return { what: bomb ? 'bomb' : 'barrel', id: charge.id }
+}
+
 /** Le pont de cordes de la case (x, y) cède, si plus personne ne s'y tient : il ne supporte qu'un passage. */
 function snapRope(run, mapId, mapState, x, y) {
   const rope = (mapState.obstacles ?? []).find((entry) => entry.kind === 'rope' && entry.open && entry.x === x && entry.y === y)
@@ -8997,6 +9290,8 @@ function keySideTiles(map, state) {
     if (cell && !passage.has(toKey(cell.x, cell.y)) && rows[cell.y]?.[cell.x] !== undefined) rows[cell.y][cell.x] = '.'
   }
   for (const entry of state.obstacles ?? []) open(entry)
+  // (un bloc se déplace : sa case finit toujours par se libérer)
+  for (const block of state.blocks ?? []) open(block)
   for (const entry of state.resources ?? []) if (WORK_TABLE[entry.type]?.obstacle) open(entry)
   for (const crack of state.cracks ?? []) open(crack)
   for (const wall of [...leversOf(map, state).flatMap((lever) => lever.opensWalls ?? []), ...(map.leverPuzzle?.opensWalls ?? [])]) open(wall)
@@ -9144,7 +9439,8 @@ function placeKeyPassage(map, mapIndex, tiles, start, exit, blocked, into, { tra
   // fissurés et les murs à levier tombés — sinon un pont-levis qu'on abaisse, une bombe et un levier
   // offriraient un détour
   const plan = [...tiles]
-  for (const cell of [...into.obstacles, ...into.resources.filter((entry) => WORK_TABLE[entry.type]?.obstacle), ...cracks, ...walls]) {
+  // (… et les blocs poussés ailleurs : un bloc qu'on déplace n'ouvre jamais un détour)
+  for (const cell of [...into.obstacles, ...into.resources.filter((entry) => WORK_TABLE[entry.type]?.obstacle), ...(into.blocks ?? []), ...cracks, ...walls]) {
     setTile(plan, cell.x, cell.y, '.')
   }
   const fromStart = walkingDistances(map, plan, [start])
@@ -9301,6 +9597,91 @@ function placeNook(map, mapIndex, tiles, blocked, start, into) {
   return true
 }
 
+/** Les huit façons de poser un dessin sur une carte : ses quatre quarts de tour, et leur miroir ([{ x, y, mark }]). */
+function patternTurns(rows) {
+  const cells = []
+  rows.forEach((row, y) => [...row].forEach((mark, x) => {
+    if (mark !== ' ') cells.push({ x, y, mark })
+  }))
+  const turns = []
+  for (const flip of [false, true]) {
+    for (let turn = 0; turn < 4; turn += 1) {
+      turns.push(cells.map(({ x, y, mark }) => {
+        let cx = flip ? -x : x
+        let cy = y
+        for (let n = 0; n < turn; n += 1) [cx, cy] = [-cy, cx]
+        return { x: cx, y: cy, mark }
+      }))
+    }
+  }
+  return turns
+}
+
+/**
+ * Un dallage à énigme sur une carte qui suit son plan (voir PUZZLE_PATTERNS) : des blocs, des plaques,
+ * une rune, et un coffre qui sort du sol quand toutes les plaques sont enfoncées. Posé là où le plan
+ * s'y prête, tourné ou retourné au besoin, et seulement si le reste de l'étage se rejoint encore
+ * quand tout le dallage est pris : un bloc, où qu'on le laisse, ne barre jamais rien.
+ * La première carte a toujours le sien, au plus près du départ, posé avant tout le reste et sans tirage
+ * (PUZZLE_RULES.firstMap : la leçon, ou sa version sans mur si le plan n'a pas de mur libre) ; les autres, parfois. `only` : ce dessin-là,
+ * à coup sûr (les essais). Rend l'énigme posée, ou null.
+ */
+function placePavedPuzzle(map, mapIndex, tiles, blocked, start, into, { only = null } = {}) {
+  if (mapIndex < 0) return null
+  const first = mapIndex === 0
+  if (!only && !first && !chance(PUZZLE_RULES.drawnChance)) return null
+  const named = (id) => PUZZLE_PATTERNS.find((pattern) => pattern.id === id)
+  const later = PUZZLE_PATTERNS.filter((pattern) => !PUZZLE_RULES.firstMap.includes(pattern.id) && mapIndex >= pattern.from)
+  // (les premières cartes dessinées n'ont pas encore d'autre dessin : la leçon y revient)
+  const wanted = only ? [named(only)] : first || !later.length ? PUZZLE_RULES.firstMap.map(named) : [randomChoice(later)]
+  const reachable = walkingDistances(map, tiles, [start])
+  let fits = []
+  for (const pattern of wanted.filter(Boolean)) {
+    for (const turn of patternTurns(pattern.tiles)) {
+      for (let ay = -6; ay < map.height + 6; ay += 1) {
+        for (let ax = -6; ax < map.width + 6; ax += 1) {
+          const cells = turn.map((cell) => ({ x: cell.x + ax, y: cell.y + ay, mark: cell.mark }))
+          const fit = cells.every((cell) => {
+            const key = toKey(cell.x, cell.y)
+            if (cell.mark === '#') return tiles[cell.y]?.[cell.x] === '#' && !blocked.has(key)
+            // (ni dans les dernières colonnes : la carte s'agrandit par là)
+            return tiles[cell.y]?.[cell.x] === '.' && reachable.has(key) && !blocked.has(key) && cell.x < map.width - 2 && !(cell.x === start.x && cell.y === start.y)
+          })
+          if (!fit) continue
+          const area = cells.filter((cell) => ':XY_U'.includes(cell.mark))
+          const far = Math.min(...cells.filter((cell) => cell.mark === '.').map((cell) => reachable.get(toKey(cell.x, cell.y))))
+          if (far < PUZZLE_RULES.startMin) continue
+          const shut = [...tiles]
+          for (const cell of area) setTile(shut, cell.x, cell.y, '#')
+          if (walkingDistances(map, shut, [start]).size !== reachable.size - area.length) continue
+          fits.push({ cells, area, far })
+        }
+      }
+    }
+    if (fits.length) break
+  }
+  // la première carte : on le croise en partant — le plus proche, sans tirage (le premier trouvé à cette distance)
+  const spot = first ? [...fits].sort((a, b) => a.far - b.far)[0] : randomChoice(fits)
+  if (!spot) return null
+  const made = new Map()
+  for (const cell of spot.cells) {
+    blocked.add(toKey(cell.x, cell.y))
+    if (cell.mark !== '_' && cell.mark !== 'U') continue
+    const plate = { id: uid('plate'), kind: 'plate', x: cell.x, y: cell.y, open: true, ...(cell.mark === 'U' ? { heavy: true } : {}) }
+    into.obstacles.push(plate)
+    made.set(cell, plate)
+  }
+  const blocks = spot.cells.filter((cell) => 'XY'.includes(cell.mark))
+  for (const block of blocks) setTile(tiles, block.x, block.y, OBSTACLE_TILE)
+  return makePuzzle(into, {
+    blocks: blocks.map((cell) => ({ x: cell.x, y: cell.y, kind: cell.mark === 'Y' ? 'crate' : 'stone' })),
+    plates: [...made.values()],
+    area: spot.area,
+    rune: spot.cells.find((cell) => cell.mark === '*') ?? null,
+    chests: spot.cells.filter((cell) => cell.mark === 'e'),
+  })
+}
+
 /** Le mur fissuré `crack` cède : la case devient du sol, et ce qu'il cachait apparaît. */
 function breakCrack(run, mapId, mapState, crack) {
   const row = mapState.tiles[crack.y]
@@ -9370,6 +9751,8 @@ function wallSurvey(map, state) {
   for (const wall of map?.leverPuzzle?.opensWalls ?? []) gear(wall)
   gear(state.coop?.gate)
   for (const wall of state.coop?.walls ?? []) hold(wall)
+  // une énigme de blocs : son dallage, sa rune, la place de son coffre — ses murs tiennent
+  for (const cell of puzzleCells(state)) gear(cell)
   for (const trap of state.traps ?? []) {
     gear(trap.gate)
     hold(trap.from)
@@ -9719,8 +10102,23 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   const nx = px + dx
   const ny = py + dy
 
+  // tirer : il tient le bloc qui est dans son dos et recule — le bloc le suit, s'il le peut
+  const towed = options.pull ? blockAt(mapState, px - dx, py - dy) : null
+  if (towed) {
+    const why = !mapIsWalkable(map, nx, ny, mapState.tiles) || enemyAtPosition(run, nx, ny, map.id)
+      ? 'Pas la place de reculer.'
+      : blockRefusal(run, map.id, mapState, towed, px, py, pid)
+    if (why) return { ok: false, obstacle: 'block', reason: why }
+  }
+  let pushed = null
   if (!mapIsWalkable(map, nx, ny, mapState.tiles)) {
-    return pushCoopGate(run, pid, mapState, nx, ny) ?? bumpObstacle(run, pid, mapState, nx, ny, dx, dy) ?? { ok: false, reason: 'Case bloquee.' }
+    // un bloc : on le pousse d'une case et on avance avec lui
+    const block = blockAt(mapState, nx, ny)
+    const shoved = block ? pushBlock(run, pid, mapState, block, dx, dy) : null
+    if (!shoved?.ok) {
+      return shoved ?? pushCoopGate(run, pid, mapState, nx, ny) ?? bumpObstacle(run, pid, mapState, nx, ny, dx, dy) ?? { ok: false, reason: 'Case bloquee.' }
+    }
+    pushed = 'block'
   }
   // Un ennemi déjà aux prises avec un autre joueur garde sa case : s'en approcher, c'est rejoindre son combat.
   const occupant = enemyAtPosition(run, nx, ny, map.id)
@@ -9728,8 +10126,13 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
     const joined = joinCombat(run, pid, combatHoldingEnemy(run, map.id, occupant.id))
     return joined ? { ok: true, combat: true, joined: true } : { ok: false, reason: 'Cet ennemi est déjà en plein combat.' }
   }
+  // une bombe allumée, un tonneau de poudre : il les pousse devant lui (sinon il les enjambe)
+  if (!pushed && shoveCharge(run, map.id, mapState, nx, ny, dx, dy)) pushed = 'charge'
 
   me.position = { x: nx, y: ny }
+  if (towed) slideBlock(run, mapState, towed, px, py, 'pull', pid)
+  const moved = { ...(pushed ? { pushed } : {}), ...(towed ? { pulled: true } : {}) }
+  syncPuzzles(run, map.id, mapState)
   // (un pas : il lâche ce qu'il récoltait)
   stopHarvest(run, pid)
   // un pont de cordes cède derrière celui qui le quitte
@@ -9811,7 +10214,7 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
     appendLog(run, pid, 'Un coffre ancien est à proximité. Ouvre-le pour récupèrer son contenu.')
   }
 
-  return { ok: true, trapEvent, burnEvent }
+  return { ok: true, trapEvent, burnEvent, ...moved }
 }
 
 function consumeCooldowns(cooldowns) {
@@ -12989,6 +13392,8 @@ function tickMap(run, mapId, events) {
   const now = clockOf(run).t
   const mapClock = mapClockOf(run, mapId)
   const mapState = ensureMapState(run, mapId)
+  // (les plaques suivent ce qui pèse sur elles : quelqu'un a pu partir, tomber, arriver)
+  syncPuzzles(run, mapId, mapState)
 
   // 1. Les ennemis arrivés au bout de leur déplacement engagent un joueur voisin.
   if (mapClock.steps.length) {
@@ -13754,6 +14159,7 @@ function blocksSight(mapState, x, y) {
   const tile = mapState.tiles[y]?.[x]
   if (tile === undefined || tile === '#' || tile === GATE_TILE) return true
   if ((mapState.resources ?? []).some((entry) => entry.type === 'rubble' && entry.charges > 0 && entry.x === x && entry.y === y)) return true
+  if (blockAt(mapState, x, y)) return true
   return (mapState.obstacles ?? []).some((entry) => !entry.open && ['dark', 'slab', 'rune_door', 'rock'].includes(entry.kind) && entry.x === x && entry.y === y)
 }
 

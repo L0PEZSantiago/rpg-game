@@ -194,6 +194,8 @@ function stageAmbush(run, pid, { keep = [] } = {}) {
   const me = engine.playerOf(run, pid)
   const mapId = me.mapId
   const state = run.world.maps[mapId]
+  // (aucun piège ne vient s'en mêler : on mesure l'horloge des monstres)
+  state.traps = []
   let plan = null
   for (const enemy of state.enemies.filter((entry) => entry.alive && !entry.isBoss)) {
     for (const option of engine.getEnemyMoveOptions(run, mapId, enemy)) {

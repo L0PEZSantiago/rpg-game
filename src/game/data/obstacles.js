@@ -13,6 +13,10 @@
  *    bâtir, pont-levis, pont de cordes, galerie obscure et son brasero, porte runique, rocher lourd,
  *    dalle et herse de pierre.
  *
+ * 3. Les blocs qu'on pousse et qu'on tire sur un dallage, jusqu'à des plaques de pression qui
+ *    déclenchent un mécanisme (BLOCK_KINDS, PUZZLE_RULES ; rangés dans `mapState.blocks` et
+ *    `mapState.puzzles`).
+ *
  * Un passage est « clé » (il coupe le chemin de la sortie) ou « à butin » (il ne cache que du
  * facultatif). Un passage clé s'ouvre toujours avec ce que tout le monde a sur soi — la pioche, la
  * hache, un levier ou un brasero à portée : on ne reste jamais bloqué (voir floorOpens dans le moteur).
@@ -137,7 +141,59 @@ export const OBSTACLES = Object.freeze({
   slab: Object.freeze({ id: 'slab', name: 'Herse de pierre', closed: OBSTACLE_TILE, blocks: true }),
   rock: Object.freeze({ id: 'rock', name: 'Rocher lourd', closed: OBSTACLE_TILE, blocks: true }),
   plate: Object.freeze({ id: 'plate', name: 'Dalle', blocks: false }),
+  // un mur comme les autres, qu'une énigme de plaques fait s'ouvrir
+  secret_wall: Object.freeze({ id: 'secret_wall', name: 'Mur à mécanisme', closed: '#', blocks: true }),
 })
+
+/**
+ * Les blocs qu'on pousse et qu'on tire, case par case (`mapState.blocks`). Ils sont lourds : ni une
+ * bombe ni la Télékinésie ne les déplacent. Deux dessins, une seule règle.
+ */
+export const BLOCK_KINDS = Object.freeze({
+  stone: Object.freeze({ id: 'stone', name: 'Bloc de pierre' }),
+  crate: Object.freeze({ id: 'crate', name: 'Grosse caisse' }),
+})
+
+/**
+ * Les énigmes de blocs et de plaques (`mapState.puzzles`). Décisions de l'utilisateur (prompt du
+ * 2026-12-16, §4) : des blocs qu'on pousse ou qu'on tire, des plaques qui déclenchent un mécanisme
+ * (herse, pont, mur, coffre), une rune qui remet tout en place, jamais de blocage.
+ * [Proposé par Claude : tout ce qui suit.]
+ *   - Un bloc ne quitte pas le dallage de son énigme (`puzzle.area`) : il ne barre jamais un couloir.
+ *   - Une plaque « lourde » (`heavy`, un socle carré) ne s'enfonce que sous un bloc. Les autres
+ *     s'enfoncent aussi sous un joueur, dès qu'on est plusieurs sur la carte. Chaque énigme a une
+ *     plaque lourde : même à plusieurs, il faut pousser au moins un bloc ; seul, tous les blocs.
+ *   - Toutes les plaques enfoncées en même temps : le mécanisme s'ouvre pour de bon.
+ *   - La rune (hors du dallage, toujours accessible) ramène chaque bloc à sa place.
+ *   drawnChance : sur une carte qui suit son plan dessiné, la chance d'avoir un dallage à énigme
+ *   firstMap    : ceux de la toute première carte, qui en a toujours un, au plus près du départ — la
+ *                 leçon (tirer, puis pousser) ; à défaut de mur libre, sa version où l'on ne fait que pousser
+ *   startMin    : jamais à moins de tant de pas du départ
+ */
+export const PUZZLE_RULES = Object.freeze({
+  drawnChance: 0.4,
+  firstMap: Object.freeze(['lesson', 'nudge']),
+  startMin: 3,
+})
+
+/**
+ * Les dallages à énigme des cartes dessinées : posés là où le plan s'y prête, retournés au besoin.
+ *   #  un mur du plan (il doit y être)     .  du sol libre, où l'on se tient pour pousser ou tirer
+ *   :  dallage (le bloc y glisse)          X  bloc de pierre    Y  grosse caisse
+ *   _  plaque     U  plaque lourde         e  le coffre qui sort du sol     *  la rune
+ *   (espace)  peu importe
+ * `from` : le rang de la première carte du parcours où il peut sortir.
+ */
+export const PUZZLE_PATTERNS = Object.freeze([
+  // la leçon : le bloc est dos au mur — on le tire, puis on le pousse de côté sur la plaque
+  Object.freeze({ id: 'lesson', from: 0, tiles: Object.freeze(['  ..', '#X:.', ' eU*']) }),
+  // la même sans mur dans le dos du bloc : on le pousse deux fois
+  Object.freeze({ id: 'nudge', from: 0, tiles: Object.freeze(['  ..', '.X:.', ' eU*']) }),
+  // la paire : deux blocs dos au mur, deux plaques ; à deux, l'un tient la plaque ronde
+  Object.freeze({ id: 'pair', from: 3, tiles: Object.freeze(['#X:_.', '#Y:U.', ' *e  ']) }),
+  // le trio : deux blocs à tirer, un à pousser entre les deux
+  Object.freeze({ id: 'trio', from: 8, tiles: Object.freeze(['#X:_.', '#U:Y.', '#X:_.', ' *e  ']) }),
+])
 
 /**
  * Les règles des obstacles. [Proposé par Claude.]

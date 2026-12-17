@@ -487,7 +487,10 @@ test('Cerbère : un seul coup ne le tue jamais, même à pleine puissance ; fuir
         battle.playerAp = Math.max(battle.playerAp ?? 0, 4)
         battle.enemyEffects = battle.enemyEffects.filter((effect) => effect.type !== 'shield' && effect.type !== 'guard')
         battle.playerEffects.push({ id: `force_${guard}`, type: 'buff', stat: 'attackPercent', value: 500, turns: 1 })
-        if (engine.playerNormalAttack(run, 'p1')?.ok) return
+        // (il peut esquiver : le coup ne compte que s'il a porté)
+        const [hp, phase] = [battle.enemyHp, battle.patternPhase]
+        if (engine.playerNormalAttack(run, 'p1')?.ok && (!engine.combatOf(run, 'p1') || battle.enemyHp !== hp || battle.patternPhase !== phase)) return
+        if (engine.combatOf(run, 'p1')?.actor === 'player' && (battle.playerAp ?? 0) > 0) continue
         engine.endPlayerTurn(run, 'p1')
       }
     }

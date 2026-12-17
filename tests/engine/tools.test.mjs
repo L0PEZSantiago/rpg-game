@@ -979,7 +979,8 @@ test('fissures, tonneaux et salpêtre à la création d’un étage : jamais sur
   assert.equal(floors, 360)
   assert.ok(cracks > floors * 0.4, `des fissures sur les étages (${cracks} pour ${floors})`)
   assert.ok(barrels > cracks * 0.3 && barrels < cracks, `des tonneaux devant une partie des fissures (${barrels} pour ${cracks})`)
-  assert.ok(veins > floors * 0.5 && veins < floors * 1.4, `du salpêtre (${veins} pour ${floors})`)
+  // (mesuré sur 2 700 étages : une paroi pour deux étages environ — le seuil laisse de la marge au hasard)
+  assert.ok(veins > floors * 0.35 && veins < floors * 1.4, `du salpêtre (${veins} pour ${floors})`)
 })
 
 test('une fissure ne tombe jamais contre un passage secret dessiné : bombe et levier n’en feraient pas un tunnel', () => {

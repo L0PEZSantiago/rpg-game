@@ -342,6 +342,18 @@ const RECIPES = {
     tone({ type: 'sine', from: 3951, to: 3890, at: 0.01, dur: 0.3, gain: 0.04 })
     tone({ type: 'sine', from: 180, to: 120, dur: 0.12, gain: 0.12 })
   },
+  /** un bloc qu'on pousse ou qu'on tire : la pierre racle le dallage, un coup sourd quand il s'arrête */
+  scrape: () => {
+    noise({ from: 420 + Math.random() * 120, to: 260, dur: 0.24, gain: 0.11, q: 2.2 })
+    noise({ from: 1500, to: 900, dur: 0.2, gain: 0.03, q: 1.4 })
+    tone({ type: 'sine', from: 64, to: 48, at: 0.2, dur: 0.1, gain: 0.12 })
+  },
+  /** une plaque de pression qui s'enfonce : un déclic de pierre, puis le mécanisme qui s'arme dessous */
+  click: () => {
+    tone({ type: 'square', from: 520, to: 300, dur: 0.04, gain: 0.08 })
+    noise({ from: 2400, to: 900, dur: 0.05, gain: 0.1, q: 1.2 })
+    tone({ type: 'sine', from: 140, to: 90, at: 0.05, dur: 0.14, gain: 0.14 })
+  },
   /** un dormeur se réveille en sursaut */
   startle: () => {
     tone({ type: 'square', from: 620, to: 930, dur: 0.08, gain: 0.06 })

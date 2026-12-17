@@ -766,6 +766,14 @@
   font: 700 0.9rem/1 var(--font-ui);
 }
 
+/* Il tient un bloc : le bouton reste enfoncé, cerclé de clair (il ne change pas de taille) */
+.gs .gs-action.is-held {
+  background-image: var(--img-medallion-gold);
+  animation: none;
+  filter: brightness(0.82);
+  box-shadow: inset 0 0 0 calc(var(--px-ui) * 2) #e8fdff, 0 0 calc(var(--px-ui) * 6) rgba(127, 214, 232, 0.8);
+}
+
 /* PNJ qui n'a plus rien à offrir : bouton éteint, coche à la place de l'icône */
 .gs .gs-action.is-spent {
   filter: grayscale(0.6) brightness(0.8);

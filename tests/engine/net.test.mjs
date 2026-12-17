@@ -1130,6 +1130,77 @@ test('télékinésie chez un invité : le mage choisit sa cible, l’hôte la d�
   host.close()
 })
 
+test('blocs chez un invité : il pousse, il tire, il touche la rune — par l’hôte, et sa copie voit le bloc glisser', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const state = holder.run.world.maps[me().mapId]
+  const setTile = (x, y, tile) => { state.tiles[y] = state.tiles[y].slice(0, x) + tile + state.tiles[y].slice(x + 1) }
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  // (la leçon de la carte s'en va : l'énigme de l'essai est posée devant l'invité)
+  for (const block of state.blocks) setTile(block.x, block.y, '.')
+  Object.assign(state, { traps: [], barrels: [], cracks: [], bombs: [], chests: [], resources: [], npcs: [], obstacles: [], blocks: [], puzzles: [] })
+  // un couloir dallé de trois cases devant lui : le bloc au milieu, la plaque lourde au bout, la rune sous ses pieds
+  const { x, y } = me().position
+  const width = state.tiles[y].length
+  const dx = x + 5 < width - 1 ? 1 : -1
+  const at = (n) => x + dx * n
+  for (let n = 1; n <= 3; n += 1) {
+    setTile(at(n), y, '.')
+    if (!state.discovered.includes(`${at(n)},${y}`)) state.discovered.push(`${at(n)},${y}`)
+  }
+  setTile(at(4), y, '#')
+  for (const other of holder.run.playerOrder) if (other !== 'p2') holder.run.players[other].position = { x: x - dx, y: y + 1 }
+  state.obstacles.push({ id: 'plate_net', kind: 'plate', x: at(3), y, open: true, heavy: true, puzzle: 'puzzle_net' })
+  state.blocks.push({ id: 'block_net', kind: 'stone', x: at(2), y, home: [at(2), y], puzzle: 'puzzle_net' })
+  state.puzzles.push({ id: 'puzzle_net', area: [[at(1), y], [at(2), y], [at(3), y]], rune: [x, y], plates: ['plate_net'], opens: [], chests: [], solved: false })
+  setTile(at(2), y, data.OBSTACLE_TILE)
+  const block = state.blocks[0]
+  const stepMs = engine.walkStepMs(holder.run, 'p2')
+  const pace = () => engine.tickWorld(holder.run, stepMs + 20)
+  const copy = () => mirror.run.world.maps[me().mapId].blocks.find((entry) => entry.id === 'block_net')
+  host.flush()
+  await until(() => copy(), 'sa copie connaît le bloc')
+
+  // il s'avance contre le bloc, puis recule en le tenant : le bloc le suit
+  pace()
+  assert.equal((await guest.act('attemptMove', [dx, 0])).ok, true)
+  pace()
+  const pulled = await guest.act('attemptMove', [-dx, 0, { pull: true }])
+  assert.deepEqual([pulled.ok, pulled.pulled, me().position.x, block.x], [true, true, x, at(1)], JSON.stringify(pulled))
+  host.flush()
+  await until(() => copy().x === at(1), 'sa copie voit le bloc tiré')
+  assert.deepEqual(mirror.run.world.maps[me().mapId].fx.at(-1), { ...state.fx.at(-1) }, 'et de quoi l’animer')
+  assert.equal(state.fx.at(-1).how, 'pull')
+  // l'option de tirer ne laisse rien passer d'autre : un objet quelconque vaut un pas ordinaire
+  pace()
+  const plain = await guest.act('attemptMove', [0, 0, { pull: 'oui', paced: false, deferPortalTransition: false }])
+  assert.notEqual(plain.pulled, true)
+
+  // la rune, sous ses pieds : le bloc revient à sa place
+  const back = await guest.act('resetPuzzle', ['puzzle_net'])
+  assert.equal(back.ok, true, JSON.stringify(back))
+  assert.deepEqual([block.x, block.y], [at(2), y])
+  assert.equal((await guest.act('resetPuzzle', [{ id: 'puzzle_net' }])).ok, false, 'un identifiant, rien d’autre')
+  host.flush()
+  await until(() => copy().x === at(2), 'sa copie le voit revenir')
+
+  // il le pousse jusqu'à la plaque : l'énigme est gagnée chez les deux
+  pace()
+  assert.equal((await guest.act('attemptMove', [dx, 0])).ok, true)
+  pace()
+  const pushed = await guest.act('attemptMove', [dx, 0])
+  assert.deepEqual([pushed.ok, pushed.pushed, block.x, state.puzzles[0].solved], [true, 'block', at(3), true], JSON.stringify(pushed))
+  host.flush()
+  await until(() => mirror.run.world.maps[me().mapId].puzzles[0].solved, 'sa copie voit la plaque enfoncée')
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  host.close()
+})
+
 test('campement chez un invité : il libère le forgeron, aide l’artificier, apporte au chantier et se sert du coffre commun, par l’hôte', async () => {
   await modules()
   const { engine, data } = game

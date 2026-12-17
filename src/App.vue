@@ -16,7 +16,7 @@ import {
   RECIPES,
   RESOURCE_TABLE,
 } from './game/data'
-import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, OBSTACLE_TILE, OBSTACLES, WORK_TABLE } from './game/data'
+import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, OBSTACLE_TILE, OBSTACLES, BLOCK_KINDS, WORK_TABLE } from './game/data'
 import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, QuantityStepper, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
@@ -625,7 +625,9 @@ function playerTint(pid) {
 /** Le personnage d'un joueur sur la carte (de face) : { idleSrc, walkSrc }. */
 function mapSpritesOf(pid) {
   const sprites = heroSprites(run.value?.players?.[pid]?.classId)
-  return sprites ? { idleSrc: sprites.mapIdle, walkSrc: sprites.mapWalk } : { idleSrc: MAP_PLAYER_SPRITES.idle, walkSrc: MAP_PLAYER_SPRITES.walk }
+  return sprites
+    ? { idleSrc: sprites.mapIdle, walkSrc: sprites.mapWalk, pushSrc: sprites.mapPush, pullSrc: sprites.mapPull, heaveSrc: sprites.mapHeave }
+    : { idleSrc: MAP_PLAYER_SPRITES.idle, walkSrc: MAP_PLAYER_SPRITES.walk }
 }
 /**
  * Ce qu'un joueur porte sur la carte, de son sort de terrain ou de celui d'un allié : furtif, effets
@@ -910,7 +912,7 @@ const interactionFocusKey = ref(/** @type {string | null} */ (null))
 
 function interactionRank(choice) {
   if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
-  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, barrel: 3, ally: 5 }[choice.kind] ?? 3
+  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, barrel: 3, block: 3, rune: 3, ally: 5 }[choice.kind] ?? 3
 }
 
 /** 0 quand la cible est sur la case devant le héros (celle vers laquelle il vient de marcher). */
@@ -1129,6 +1131,14 @@ function describeInteraction(choice) {
     }
     return { type: 'obstacle', name, label: 'Ouvrir la porte runique', icon: '/assets/Icons/ui/key.png' }
   }
+  if (choice.kind === 'block') {
+    const name = BLOCK_KINDS[choice.entity.kind]?.name ?? 'Bloc'
+    const held = blockGrab.value?.id === choice.entity.id
+    return { type: 'block', name, label: held ? `Lâcher : ${name}` : `Tenir : ${name} (puis reculer pour le tirer)`, icon: `/assets/sprites/obstacles/block_${choice.entity.kind === 'crate' ? 'crate' : 'stone'}_icon.svg` }
+  }
+  if (choice.kind === 'rune') {
+    return { type: 'rune', name: 'Rune de retour', label: 'Ramener les blocs à leur place', icon: '/assets/sprites/obstacles/rune_icon.svg' }
+  }
   if (choice.kind === 'bag') {
     return { type: 'bag', name: 'Butin', label: `Fouiller le butin : ${choice.entity.name}` }
   }
@@ -1244,6 +1254,51 @@ function triggerPrimaryInteraction() {
   triggerInteraction(focusedInteraction.value)
 }
 
+/*
+ * Tenir un bloc pour le tirer : on garde le bouton d'action (ou E) enfoncé face au bloc, et l'on recule.
+ * Un appui bref le tient sans avoir à garder le doigt dessus (au téléphone, le pouce est déjà pris par
+ * la croix) : un second appui le lâche, comme s'en écarter.
+ */
+const GRAB_TAP_MS = 280
+const blockGrab = ref(/** @type {{ id: string, at: number, held: boolean } | null} */ (null))
+let grabHandledAt = 0
+/** Le bloc que tient le héros, s'il est toujours contre lui. */
+const heldBlock = computed(() => {
+  const grab = blockGrab.value
+  if (!grab || !run.value || !hero.value || heroCombat.value) return null
+  const block = (activeMapState.value?.blocks ?? []).find((entry) => entry.id === grab.id)
+  const { x, y } = hero.value.position
+  return block && Math.abs(block.x - x) + Math.abs(block.y - y) === 1 ? block : null
+})
+watch(heldBlock, (block) => {
+  if (!block && blockGrab.value) blockGrab.value = null
+})
+/** La touche E se relève : elle lâche le bloc tenu (voir grabEnd). */
+function keyUpHandler(event) {
+  if (event.key?.toLowerCase() === 'e') grabEnd()
+}
+/** Le bouton d'action (ou E) s'enfonce : rend vrai s'il a saisi ou lâché un bloc. */
+function grabStart() {
+  const focused = focusedInteraction.value
+  if (focused?.kind !== 'block' || heroCombat.value) return false
+  grabHandledAt = performance.now()
+  if (blockGrab.value) {
+    blockGrab.value = null
+    return true
+  }
+  interactionFocusKey.value = focused.key
+  blockGrab.value = { id: focused.entity.id, at: grabHandledAt, held: true }
+  playSfx('click')
+  return true
+}
+/** Il se relève : après un appui bref le bloc reste tenu, après un appui long il est lâché. */
+function grabEnd() {
+  const grab = blockGrab.value
+  if (!grab?.held) return
+  if (performance.now() - grab.at < GRAB_TAP_MS) grab.held = false
+  else blockGrab.value = null
+}
+
 /** Interagit avec une cible à portée (celle du bouton, ou celle choisie sur la carte / dans la liste). */
 async function triggerInteraction(choice) {
   if (!run.value || !choice) {
@@ -1267,6 +1322,16 @@ async function triggerInteraction(choice) {
       playSfx('deny')
     } else if (result.obstacle === 'bridge' && !result.built) {
       setInfo(`Planches posées : il manque encore ${Object.values(result.left ?? {}).reduce((sum, value) => sum + value, 0)} bois.`)
+    }
+    persistRun()
+  } else if (choice.kind === 'block') {
+    // (le bouton l'a déjà saisi en s'enfonçant ; au clavier sur le bouton, ou sur la carte : un appui bref)
+    if (performance.now() - grabHandledAt > 500 && grabStart()) grabEnd()
+  } else if (choice.kind === 'rune') {
+    const result = await act('resetPuzzle', choice.entity.id)
+    if (!result?.ok) {
+      if (result?.reason) setInfo(result.reason)
+      playSfx('deny')
     }
     persistRun()
   } else if (choice.kind === 'ally') {
@@ -4595,6 +4660,9 @@ const heroStepMs = computed(() => (run.value && hero.value ? walkStepMs(run.valu
 
 /** Héros tel que le dessine la grotte (CaveCanvas interpole le déplacement). */
 const cavePlayer = computed(() => ({
+  id: heroId.value,
+  // il tient un bloc : de quel côté
+  grab: heldBlock.value ? { dx: heldBlock.value.x - hero.value.position.x, dy: heldBlock.value.y - hero.value.position.y } : null,
   x: mapPlayerVisual.x,
   y: mapPlayerVisual.y,
   walking: mapPlayerVisual.walking,
@@ -5306,7 +5374,13 @@ const HEARING_RANGE = 10
 /** Le bruit de ce qui arrive à un obstacle (voir `mapState.fx` dans le moteur) : un ou deux sons à la suite. */
 const OBSTACLE_SOUNDS = {
   clear: (fx) => (fx.how === 'fire' ? ['burn'] : fx.type === 'mound' ? ['dig', 'sparkle'] : ['brambles', 'web'].includes(fx.type) ? ['cut'] : fx.type === 'grate' ? ['grind', 'slam'] : ['rubble']),
-  open: (fx) => (fx.type === 'bridge' ? ['plank', 'plank'] : fx.type === 'drawbridge' ? ['grind', 'slam'] : fx.type === 'slab' ? ['slam', 'grind'] : fx.type === 'rune_door' ? ['sparkle', 'grind'] : ['flame']),
+  open: (fx) => (fx.type === 'bridge' ? ['plank', 'plank'] : fx.type === 'drawbridge' ? ['grind', 'slam'] : fx.type === 'slab' ? ['slam', 'grind'] : fx.type === 'secret_wall' ? ['grind', 'slam'] : fx.type === 'rune_door' ? ['sparkle', 'grind'] : ['flame']),
+  // un bloc glisse (la rune le ramène dans un souffle), une plaque s'enfonce, un coffre sort du sol
+  slide: (fx) => (fx.how === 'reset' ? ['whoosh'] : ['scrape']),
+  press: (fx) => (fx.down ? ['click'] : []),
+  rise: ['rumble', 'sparkle'],
+  rune: ['sparkle'],
+  shove: ['roll'],
   plank: ['plank'],
   fire: ['flame'],
   key: ['sparkle'],
@@ -5434,6 +5508,11 @@ const GEAR_SPRITES = {
   rune_door: { src: '/assets/sprites/obstacles/rune_door.svg', frames: 4 },
   slab: { src: '/assets/sprites/obstacles/slab.svg', frames: 3 },
   plate: { src: '/assets/sprites/obstacles/plate.svg', frames: 2 },
+  // les plaques d'une énigme de blocs : la ronde (un bloc, ou quelqu'un à plusieurs), la carrée (un bloc seulement)
+  plate_round: { src: '/assets/sprites/obstacles/plate_round.svg', frames: 2 },
+  plate_heavy: { src: '/assets/sprites/obstacles/plate_heavy.svg', frames: 2 },
+  // un mur à mécanisme, une fois ouvert : il affleure le sol
+  sill: { src: '/assets/sprites/obstacles/secret_sill.svg', frames: 1 },
   rock: { src: '/assets/sprites/obstacles/rock.svg', frames: 1 },
   ford: { src: '/assets/sprites/obstacles/ford_done.svg', frames: 1 },
 }
@@ -5449,11 +5528,14 @@ function gearViews(mapState, gears, ford, x, y) {
   if (ford?.cleared) views.push({ kind: 'ford', id: ford.id, open: true, ...GEAR_SPRITES.ford })
   // (la dalle se dessine sous le rocher qui la cale)
   for (const gear of [...gears].sort((a, b) => (a.kind === 'plate' ? -1 : 0) - (b.kind === 'plate' ? -1 : 0))) {
-    const art = GEAR_SPRITES[gear.kind]
+    const puzzlePlate = gear.kind === 'plate' && Boolean(gear.puzzle)
+    // (fermé, le mur à mécanisme est un mur comme les autres : rien à dessiner par-dessus)
+    const sill = gear.kind === 'secret_wall' && gear.open
+    const art = sill ? GEAR_SPRITES.sill : puzzlePlate ? GEAR_SPRITES[gear.heavy ? 'plate_heavy' : 'plate_round'] : GEAR_SPRITES[gear.kind]
     if (!art) continue
     const paid = gear.kind === 'bridge' ? Object.values(gear.paid ?? {}).reduce((sum, value) => sum + value, 0) / Math.max(1, Object.values(gear.cost ?? {}).reduce((sum, value) => sum + value, 0)) : 0
     views.push({
-      kind: gear.kind,
+      kind: sill ? 'sill' : gear.kind,
       id: gear.id,
       open: Boolean(gear.open),
       broken: Boolean(gear.broken),
@@ -5464,10 +5546,17 @@ function gearViews(mapState, gears, ford, x, y) {
       // une porte runique dont la clé est gagnée : ses runes s'éveillent
       warm: gear.kind === 'rune_door' && Boolean(mapState.runeKey),
       // une dalle qu'un rocher cale
-      down: gear.kind === 'plate' && (mapState.obstacles ?? []).some((entry) => entry.kind === 'rock' && entry.set && entry.x === x && entry.y === y),
+      down: puzzlePlate ? Boolean(gear.down) : gear.kind === 'plate' && (mapState.obstacles ?? []).some((entry) => entry.kind === 'rock' && entry.set && entry.x === x && entry.y === y),
     })
   }
   return views
+}
+
+/** Le bloc d'une case : { kind, seated } — `seated` quand il enfonce une plaque — ou null. */
+function blockView(mapState, x, y) {
+  const block = (mapState.blocks ?? []).find((entry) => entry.x === x && entry.y === y)
+  if (!block) return null
+  return { kind: block.kind, seated: (mapState.obstacles ?? []).some((entry) => entry.kind === 'plate' && entry.puzzle && entry.x === x && entry.y === y) }
 }
 
 function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
@@ -5479,6 +5568,14 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   // les monstres que ce joueur distingue : la nuit et la brume épaisse cachent ceux qui sont loin
   const inSight = new Set(mapState.enemies.filter((entry) => entry.alive && enemyInSight(run.value, viewerId, entry)).map((entry) => entry.id))
   const brokenWalls = new Set((mapState.brokenWalls ?? []).map(([wx, wy]) => toKey(wx, wy)))
+  // les énigmes de blocs : leur dallage, leur rune (elle bat dès qu'un bloc a quitté sa place), leurs blocs
+  const paved = new Set()
+  const runes = new Map()
+  for (const puzzle of mapState.puzzles ?? []) {
+    for (const [ax, ay] of puzzle.area ?? []) paved.add(toKey(ax, ay))
+    const astray = !puzzle.solved && (mapState.blocks ?? []).some((block) => block.puzzle === puzzle.id && (block.x !== block.home[0] || block.y !== block.home[1]))
+    if (puzzle.rune) runes.set(toKey(puzzle.rune[0], puzzle.rune[1]), astray ? 'warm' : 'cold')
+  }
 
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
@@ -5575,6 +5672,9 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         rubble: discovered && ground === '.' && brokenWalls.has(toKey(x, y)),
         // les obstacles à mécanisme, la dalle d'abord (elle est au sol) ; un gué comblé
         gears: discovered ? gearViews(mapState, gears, ford, x, y) : [],
+        paved: discovered && paved.has(toKey(x, y)),
+        rune: discovered ? (runes.get(toKey(x, y)) ?? null) : null,
+        block: discovered ? blockView(mapState, x, y) : null,
         barrel,
         bomb: bomb ? { fuse: bomb.fuse, barrel: Boolean(bomb.barrel) } : null,
         chest,
@@ -6898,19 +6998,25 @@ async function stepHero(dx, dy) {
   }
   // (le moteur reçoit l'heure juste avant le pas : c'est à son horloge que se mesure la cadence de marche)
   if (coop.role !== 'guest') beatWorld()
-  let result = await act('attemptMove', dx, dy, { deferPortalTransition: true, paced: true })
+  // il tient un bloc et recule : il le tire ; il part de côté : il le lâche
+  const held = heldBlock.value
+  const pull = Boolean(held) && held.x === from.x - dx && held.y === from.y - dy
+  if (held && !pull && !(held.x === from.x + dx && held.y === from.y + dy)) blockGrab.value = null
+  const stepOptions = { deferPortalTransition: true, paced: true, ...(pull ? { pull: true } : {}) }
+  let result = await act('attemptMove', dx, dy, stepOptions)
   if (result?.tooSoon) {
     // pas arrivé un peu tôt chez le moteur (à-coup du réseau) : il attend le reste du délai, sans être perdu
     await new Promise((resolve) => window.setTimeout(resolve, Math.min(400, (result.wait ?? 0) + 8)))
     if (!run.value || heroCombat.value) return
     if (coop.role !== 'guest') beatWorld()
-    result = await act('attemptMove', dx, dy, { deferPortalTransition: true, paced: true })
+    result = await act('attemptMove', dx, dy, stepOptions)
     if (result?.tooSoon) return
   }
   if (!result.ok) {
     // il bute : il se tourne au moins vers ce qui l'arrête (le bouton d'action prend d'abord ce qu'il regarde)
-    if (Math.abs(dx) + Math.abs(dy) === 1) mapPlayerVisual.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up'
+    if (Math.abs(dx) + Math.abs(dy) === 1 && !pull) mapPlayerVisual.facing = dx > 0 ? 'right' : dx < 0 ? 'left' : dy > 0 ? 'down' : 'up'
     if (result.obstacle && result.reason) setInfo(result.reason)
+    if (result.obstacle === 'block') playSfx('deny')
   } else {
     const to = {
       x: hero.value.position.x,
@@ -6925,6 +7031,8 @@ async function stepHero(dx, dy) {
       syncMapPlayerToRun()
     } else if (from.x !== to.x || from.y !== to.y) {
       animateMapPlayerMove(from, to)
+      // il recule en tirant : il regarde toujours son bloc
+      if (result.pulled) mapPlayerVisual.facing = dx > 0 ? 'left' : dx < 0 ? 'right' : dy > 0 ? 'up' : 'down'
     }
     if (result.burnEvent?.hpLost) {
       // la brûlure d'un jet de flammes le suit : ce pas lui a coûté des points de vie
@@ -9301,7 +9409,10 @@ function keyHandler(event) {
     // Déplacements (flèches / ZQSD / WASD / manette / pad tactile) : voir useGameInput.
     if (key === 'e') {
       event.preventDefault()
-      triggerPrimaryInteraction()
+      // face à un bloc : E le tient tant qu'elle est enfoncée (voir grabStart)
+      if (focusedInteraction.value?.kind === 'block') {
+        if (!event.repeat) grabStart()
+      } else if (!event.repeat || !blockGrab.value) triggerPrimaryInteraction()
     }
     if (key === 'tab' && interactionChoices.value.length > 1 && !topOverlay() && !event.shiftKey) {
       event.preventDefault()
@@ -9375,6 +9486,7 @@ onMounted(async () => {
     loading.value = false
   }
   window.addEventListener('keydown', keyHandler)
+  window.addEventListener('keyup', keyUpHandler)
   ensureMapAnimTicker()
   syncMapPlayerToRun()
   startWorldHeartbeat()
@@ -9386,6 +9498,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', primeUiSounds)
   window.removeEventListener('keydown', primeUiSounds)
   window.removeEventListener('keydown', keyHandler)
+  window.removeEventListener('keyup', keyUpHandler)
   if (combatIntroTimer) {
     window.clearTimeout(combatIntroTimer)
     combatIntroTimer = null
@@ -9861,9 +9974,14 @@ onBeforeUnmount(() => {
                 v-tip="primaryInteraction ? `${primaryInteraction.label} (E)` : 'Rien à portée'"
                 type="button"
                 class="rpg-ibtn rpg-ibtn--lg gs-action"
-                :class="{ 'is-ready': primaryInteraction && !primaryInteraction.done && !primaryInteraction.busy, 'is-spent': primaryInteraction?.done, 'is-busy': primaryInteraction?.busy }"
+                :class="{ 'is-ready': primaryInteraction && !primaryInteraction.done && !primaryInteraction.busy, 'is-spent': primaryInteraction?.done, 'is-busy': primaryInteraction?.busy, 'is-held': Boolean(heldBlock) }"
                 :style="primaryInteraction?.busy ? { '--busy': primaryInteraction.progress } : null"
                 :disabled="!primaryInteraction"
+                :aria-pressed="focusedInteraction?.kind === 'block' ? Boolean(heldBlock) : undefined"
+                @pointerdown="grabStart"
+                @pointerup="grabEnd"
+                @pointercancel="grabEnd"
+                @pointerleave="grabEnd"
                 @click="triggerPrimaryInteraction"
               >
                 <img class="rpg-ibtn__icon" :src="trimmedIcon(primaryInteraction?.icon ?? '/assets/Icons/use_action.svg')" alt="" />

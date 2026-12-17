@@ -148,8 +148,8 @@ test('la table des obstacles : chacun a son outil, son temps, son image ; la pel
   assert.deepEqual(Object.keys(data.OBSTACLE_WORKS).filter((type) => data.OBSTACLE_WORKS[type].blast), ['rubble'])
   assert.deepEqual(Object.keys(data.OBSTACLE_WORKS).filter((type) => data.OBSTACLE_WORKS[type].burns), ['brambles', 'web'])
   // les obstacles à mécanisme
-  assert.deepEqual(Object.keys(data.OBSTACLES), ['bridge', 'drawbridge', 'rope', 'dark', 'brazier', 'rune_door', 'slab', 'rock', 'plate'])
-  assert.deepEqual(Object.keys(data.OBSTACLES).filter((kind) => data.OBSTACLES[kind].blocks), ['bridge', 'drawbridge', 'dark', 'rune_door', 'slab', 'rock'])
+  assert.deepEqual(Object.keys(data.OBSTACLES), ['bridge', 'drawbridge', 'rope', 'dark', 'brazier', 'rune_door', 'slab', 'rock', 'plate', 'secret_wall'])
+  assert.deepEqual(Object.keys(data.OBSTACLES).filter((kind) => data.OBSTACLES[kind].blocks), ['bridge', 'drawbridge', 'dark', 'rune_door', 'slab', 'rock', 'secret_wall'])
   for (const rule of data.PASSAGE_RULES.kinds) assert.ok(data.OBSTACLE_WORKS[rule.kind]?.obstacle || data.OBSTACLES[rule.kind]?.blocks, `passage clé « ${rule.kind} » : un obstacle qui barre`)
   // un passage clé ne demande jamais de bombe, de clé gagnée, ni d'allié
   for (const rule of data.PASSAGE_RULES.kinds) assert.ok(!['rune_door', 'slab', 'rock', 'rope'].includes(rule.kind))
@@ -158,7 +158,8 @@ test('la table des obstacles : chacun a son outil, son temps, son image ; la pel
 
 test('les zones à obstacles respectent leurs règles de dessin', () => {
   const { data } = game
-  const marks = '#.~,RBWGCPQDFNTKO_HLc$vgmb^Mt'
+  // (les marques des salles à blocs — X Y : U * E S e — ont leurs propres règles : voir blocks.test.mjs)
+  const marks = '#.~,RBWGCPQDFNTKO_HLc$vgmb^MtXY:U*ESe'
   assert.ok(data.ZONES.length >= 20, `${data.ZONES.length} zones`)
   assert.equal(new Set([...data.ZONES, ...data.ROOMS].map((entry) => entry.id)).size, data.ZONES.length + data.ROOMS.length, 'des identifiants uniques, salles comprises')
   const seen = new Set()
@@ -180,8 +181,8 @@ test('les zones à obstacles respectent leurs règles de dessin', () => {
     const opened = zone.tiles.map((row) => [...row].map((mark) => (mark === '#' || mark === '~' ? mark : '.')).join(''))
     assert.equal(reach(opened, data.ZONE_DOORS[0]).size, opened.join('').split('').filter((tile) => tile === '.').length, `${label} : obstacles ouverts, tout se rejoint`)
     // ce qui est fermé cache quelque chose : un coffre, un filon, une bourse, un tertre
-    const closes = [...zone.tiles.join('')].some((mark) => 'RBWGCPQDFNKH'.includes(mark))
-    const hides = [...zone.tiles.join('')].some((mark) => 'c$vgm'.includes(mark))
+    const closes = [...zone.tiles.join('')].some((mark) => 'RBWGCPQDFNKHES'.includes(mark))
+    const hides = [...zone.tiles.join('')].some((mark) => 'c$vgme'.includes(mark))
     assert.ok(hides || zone.id === 'garden', `${label} : quelque chose à y gagner`)
     if (closes) {
       // le butin n'est pas sur le sol ordinaire : il est derrière l'obstacle
@@ -207,7 +208,7 @@ test('les zones à obstacles respectent leurs règles de dessin', () => {
     }
   }
   // toute la table du cahier des charges est dessinée quelque part
-  for (const mark of 'RBWGCPQDFNTKO_HLc$vgmb^Mt') assert.ok(seen.has(mark), `la marque « ${mark} » sert`)
+  for (const mark of 'RBWGCPQDFNTKO_HLc$vgmb^MtXY:U*ESe') assert.ok(seen.has(mark), `la marque « ${mark} » sert`)
   // des zones dès la première carte assemblée, de plus en plus riches ensuite ; au moins une à plusieurs
   assert.ok(data.ZONES.filter((zone) => zone.from <= 1).length >= 6)
   assert.ok(data.ZONES.some((zone) => zone.coop))
@@ -434,8 +435,8 @@ test('anti-blocage : sur chaque région, seul ou à plusieurs, la sortie se rejo
 /* ───────── Le test anti-contournement ───────── */
 
 /** Les marques d'une zone qui ferment quelque chose, et ce que le moteur pose dessus. */
-const GATE_MARKS = 'RBWGCPQDFNKHO'
-const MARK_ENTITY = { R: 'rubble', B: 'brambles', W: 'web', G: 'grate', P: 'bridge', Q: 'bridge', D: 'drawbridge', F: 'rope', N: 'dark', K: 'rune_door', H: 'slab', O: 'rock' }
+const GATE_MARKS = 'RBWGCPQDFNKHOES'
+const MARK_ENTITY = { R: 'rubble', B: 'brambles', W: 'web', G: 'grate', P: 'bridge', Q: 'bridge', D: 'drawbridge', F: 'rope', N: 'dark', K: 'rune_door', H: 'slab', O: 'rock', E: 'drawbridge', S: 'secret_wall' }
 
 /** Les cases de sol ('.') qu'on rejoint depuis l'une des cases `froms`. */
 function reachAll(tiles, froms) {
@@ -449,8 +450,8 @@ function reachAll(tiles, froms) {
 
 /**
  * Le pire des cas pour un obstacle : tout ce qui s'ouvre sur l'étage est ouvert — obstacles des zones et
- * du passage clé, recoins, murs fissurés (une bombe), murs à levier, herses, réserve à plusieurs —, sauf
- * les cases de `shut`, murées. Si ce qu'elles ferment se rejoint quand même, on les contourne.
+ * du passage clé, recoins, murs fissurés (une bombe), murs à levier, herses, réserve à plusieurs —, et tous
+ * les blocs poussés ailleurs (leur case redevient du sol), sauf les cases de `shut`, murées. Si ce qu'elles ferment se rejoint quand même, on les contourne.
  */
 function allOpenBut(run, mapId, shut) {
   const { engine, data } = game
@@ -466,6 +467,7 @@ function allOpenBut(run, mapId, shut) {
   for (const lever of [...(map.levers ?? []), ...(state.cacheLevers ?? []), ...(state.coop?.levers ?? [])]) for (const wall of lever.opensWalls ?? []) open(wall)
   for (const wall of map.leverPuzzle?.opensWalls ?? []) open(wall)
   open(state.coop?.gate)
+  for (const block of state.blocks ?? []) open(block)
   for (const cell of shut) rows[cell.y][cell.x] = '#'
   return rows.map((row) => row.join(''))
 }
@@ -478,7 +480,7 @@ function allOpenBut(run, mapId, shut) {
 function zonesOf(state) {
   const { data } = game
   const parts = Math.round(String(state.tiles[0]).length / W)
-  const tileOf = (mark) => (mark === '#' || mark === 'C' ? '#' : '~PQD'.includes(mark) ? '~' : 'RBWGNKHO'.includes(mark) ? data.OBSTACLE_TILE : '.')
+  const tileOf = (mark) => (mark === '#' || mark === 'C' || mark === 'S' ? '#' : '~PQDE'.includes(mark) ? '~' : 'RBWGNKHOXY'.includes(mark) ? data.OBSTACLE_TILE : '.')
   const list = []
   for (let part = 0; part < parts; part += 1) {
     for (let quarter = 0; quarter < 4; quarter += 1) {
@@ -493,7 +495,9 @@ function zonesOf(state) {
         const cell = cellOf(x, y)
         return state.tiles[cell.y][cell.x] === tileOf(mark) && (!GATE_MARKS.includes(mark) || holds(cell, mark))
       }))
-      const zone = part === 0 ? data.ZONES.find((entry) => entry.id === state.assembled?.[quarter]) : data.ZONES.find(drawn)
+      // (deux zones peuvent se ressembler : celle qui a le plus de marques reconnues est la bonne)
+      const marked = (entry) => [...entry.tiles.join('')].filter((mark) => mark !== '#' && mark !== '.').length
+      const zone = part === 0 ? data.ZONES.find((entry) => entry.id === state.assembled?.[quarter]) : data.ZONES.filter(drawn).sort((a, b) => marked(b) - marked(a))[0]
       if (!zone) continue
       // ce qu'enferment ses obstacles : le sol que ses portes ne rejoignent pas, eux fermés
       const plan = zone.tiles.map((row) => [...row].map((mark) => (mark === '#' || mark === '~' || GATE_MARKS.includes(mark) ? '#' : '.')).join(''))
@@ -830,6 +834,8 @@ function walkOut(ctx, label) {
     const plan = openPlan(state).map((row) => [...row.replaceAll(data.GATE_TILE, '.')])
     for (const portal of [state.backPortal, state.secretPortal, state.campPortal].filter(Boolean)) plan[portal.y][portal.x] = '#'
     for (const cell of noWay) plan[Number(cell.split(',')[1])][Number(cell.split(',')[0])] = '#'
+    // (un rocher, une herse, une porte runique, un bloc : des affaires de zone, jamais sur le chemin de la sortie — il les contourne)
+    for (const entry of [...state.obstacles.filter((gear) => ['rock', 'slab', 'rune_door', 'secret_wall'].includes(gear.kind) && !gear.open), ...(state.blocks ?? [])]) plan[entry.y][entry.x] = '#'
     const back = walk(plan.map((row) => row.join('')), state.exit)
     if (back.get(keyOf(me.position)) <= 1) return opened
     assert.ok(back.has(keyOf(me.position)), `${label} : plus de chemin depuis ${keyOf(me.position)}`)
@@ -1605,12 +1611,12 @@ test('une ancienne sauvegarde, sans obstacles, se charge : rien n’y est fermé
       state.tiles = openPlan(state)
       state.resources = state.resources.filter((entry) => !data.OBSTACLE_WORKS[entry.type])
       for (const lever of state.obstacleLevers ?? []) delete state.levers[lever.id]
-      for (const field of ['obstacles', 'obstacleLevers', 'fx', 'fxSeq', 'passage']) delete state[field]
+      for (const field of ['obstacles', 'obstacleLevers', 'fx', 'fxSeq', 'passage', 'blocks', 'puzzles']) delete state[field]
     }
     for (const player of Object.values(old.players)) delete player.tools.shovel
     const loaded = engine.hydrateRun(old)
     const state = loaded.world.maps[mapId]
-    assert.deepEqual([state.obstacles, state.obstacleLevers, state.fx, state.fxSeq, state.passage], [[], [], [], 0, undefined])
+    assert.deepEqual([state.obstacles, state.obstacleLevers, state.fx, state.fxSeq, state.passage, state.blocks, state.puzzles], [[], [], [], 0, undefined, [], []])
     assert.equal(loaded.players.p1.tools.shovel, 0, 'la pelle : à fabriquer')
     assert.deepEqual(campaignProblems(engine, loaded), [])
     assert.equal(engine.exitStaysOpen(loaded, mapId), true)

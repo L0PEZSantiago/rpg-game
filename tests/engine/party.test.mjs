@@ -1436,9 +1436,14 @@ test('en solo, rien ne change : l’énigme est tirée à la première lecture, 
 
 test('ancienne sauvegarde : ce qui était fait avec un PNJ l’est pour les personnages d’alors, pas pour un nouveau', () => {
   const { engine, data } = game
-  seeded(25, () => {
+  // (la première graine, à partir de 25, dont la carte a un PNJ à énigmes)
+  const loreOf = (state) => state.npcs.find((entry) => entry.riddlePool?.length > 1)
+  let seed = 25
+  while (seed < 80 && !seeded(seed, () => loreOf(withChallenger().state))) seed += 1
+  seeded(seed, () => {
     const { run, mapId, state, npc } = withChallenger()
-    const lore = state.npcs.find((entry) => entry.riddlePool?.length > 1)
+    const lore = loreOf(state)
+    assert.ok(lore, 'un PNJ à énigmes sur la première carte')
     const riddleId = state.selectedRiddles[lore.id]
     // l'état tel qu'on l'écrivait avant : des marques communes sur le PNJ, des clés d'énigme sans joueur
     const old = saved(run)

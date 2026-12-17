@@ -57,7 +57,7 @@ function obstacleProblems(engine, run, mapId, state) {
     // (une case rouverte peut avoir été refermée par la herse d'un piège : c'est toujours du sol)
     if (tileAt(work) !== wanted && !(wanted === '.' && tileAt(work) === '=')) problems.push(`${work.type} en ${work.x},${work.y} : la case vaut « ${tileAt(work)} », attendu « ${wanted} »`)
   }
-  const closedTile = { bridge: '~', drawbridge: '~', rope: '~', dark: '%', rune_door: '%', slab: '%', rock: '%' }
+  const closedTile = { bridge: '~', drawbridge: '~', rope: '~', dark: '%', rune_door: '%', slab: '%', rock: '%', secret_wall: '#' }
   for (const obstacle of state.obstacles ?? []) {
     if (!(obstacle.kind in closedTile)) continue
     const open = obstacle.kind === 'rock' ? false : Boolean(obstacle.open)
@@ -71,6 +71,43 @@ function obstacleProblems(engine, run, mapId, state) {
     else if (state.levers?.[lever.id] && !(target.open || target.cleared)) problems.push(`levier en ${lever.x},${lever.y} : actionné, et ce qu'il commande est resté fermé`)
   }
   if (!Array.isArray(state.fx) || state.fx.length > 8) problems.push(`effets à montrer : ${state.fx?.length}`)
+  // les blocs et leurs énigmes : chaque bloc sur une case fermée de son dallage, jamais deux au même
+  // endroit ; une énigme résolue a ouvert tout ce qu'elle commande, et ses plaques restent enfoncées
+  if (!Array.isArray(state.blocks) || !Array.isArray(state.puzzles)) problems.push('blocs et énigmes : listes absentes')
+  else {
+    const spots = new Set()
+    for (const block of state.blocks) {
+      const puzzle = state.puzzles.find((entry) => entry.id === block.puzzle)
+      const where = `bloc en ${block.x},${block.y}`
+      if (!puzzle) problems.push(`${where} : sans énigme`)
+      else {
+        if (!puzzle.area.some(([x, y]) => x === block.x && y === block.y)) problems.push(`${where} : hors de son dallage`)
+        if (!puzzle.area.some(([x, y]) => x === block.home?.[0] && y === block.home?.[1])) problems.push(`${where} : sa place n'est pas sur le dallage`)
+      }
+      if (tileAt(block) !== '%') problems.push(`${where} : la case vaut « ${tileAt(block)} », attendu « % »`)
+      if (spots.has(`${block.x},${block.y}`)) problems.push(`${where} : deux blocs au même endroit`)
+      spots.add(`${block.x},${block.y}`)
+      if ((state.enemies ?? []).some((enemy) => enemy.alive && enemy.x === block.x && enemy.y === block.y)) problems.push(`${where} : un monstre est dessous`)
+    }
+    for (const puzzle of state.puzzles) {
+      const mine = (ids) => (state.obstacles ?? []).filter((entry) => ids.includes(entry.id))
+      const plates = mine(puzzle.plates)
+      if (!plates.length || plates.length !== puzzle.plates.length || plates.some((plate) => plate.kind !== 'plate' || plate.puzzle !== puzzle.id)) problems.push(`énigme ${puzzle.id} : ses plaques ne sont plus là`)
+      if (plates.filter((plate) => plate.heavy).length !== 1) problems.push(`énigme ${puzzle.id} : ${plates.filter((plate) => plate.heavy).length} plaque(s) lourde(s), il en faut une`)
+      if (state.blocks.filter((block) => block.puzzle === puzzle.id).length < plates.length) problems.push(`énigme ${puzzle.id} : moins de blocs que de plaques`)
+      if (mine(puzzle.opens).length !== puzzle.opens.length) problems.push(`énigme ${puzzle.id} : ce qu'elle ouvre n'est plus là`)
+      if (!puzzle.opens.length && !puzzle.chests.length) problems.push(`énigme ${puzzle.id} : elle n'ouvre rien`)
+      if (!puzzle.rune || tileAt({ x: puzzle.rune[0], y: puzzle.rune[1] }) !== '.' || puzzle.area.some(([x, y]) => x === puzzle.rune[0] && y === puzzle.rune[1])) problems.push(`énigme ${puzzle.id} : sa rune n'est pas sur du sol, hors du dallage`)
+      if (puzzle.solved) {
+        if (mine(puzzle.opens).some((entry) => !entry.open)) problems.push(`énigme ${puzzle.id} : résolue, et ce qu'elle ouvre est resté fermé`)
+        if (plates.some((plate) => !plate.down)) problems.push(`énigme ${puzzle.id} : résolue, et une plaque est remontée`)
+        for (const [x, y] of puzzle.chests) if (!(state.chests ?? []).some((chest) => chest.risen && chest.x === x && chest.y === y)) problems.push(`énigme ${puzzle.id} : résolue, et son coffre n'est pas sorti`)
+      } else {
+        if (mine(puzzle.opens).some((entry) => entry.open)) problems.push(`énigme ${puzzle.id} : pas résolue, et ce qu'elle ouvre l'est déjà`)
+        if ((state.chests ?? []).some((chest) => chest.risen && puzzle.chests.some(([x, y]) => chest.x === x && chest.y === y))) problems.push(`énigme ${puzzle.id} : pas résolue, et son coffre est déjà sorti`)
+      }
+    }
+  }
   // les murs à la bombe : un mur abattu est du sol (jamais le bord de la carte, jamais deux fois le même),
   // et chaque boss a sa salle, dont les murs tiennent
   if (!Array.isArray(state.brokenWalls) || !Array.isArray(state.bossRooms)) problems.push('murs à la bombe : listes absentes')
@@ -126,7 +163,7 @@ export function openPlan(state) {
   }
   for (const [x, y] of state.passage?.cells ?? []) open(x, y)
   for (const obstacle of state.obstacles ?? []) {
-    if (['bridge', 'drawbridge', 'rope'].includes(obstacle.kind)) open(obstacle.x, obstacle.y)
+    if (['bridge', 'drawbridge', 'rope', 'secret_wall'].includes(obstacle.kind)) open(obstacle.x, obstacle.y)
   }
   for (const resource of state.resources ?? []) {
     if (resource.type === 'ford') open(resource.x, resource.y)
@@ -232,8 +269,12 @@ export function withoutObstacles(state) {
   state.cracks = (state.cracks ?? []).filter((crack) => crack.hides !== 'room')
   state.barrels = (state.barrels ?? []).filter((barrel) => !barrel.passage)
   for (const lever of state.obstacleLevers ?? []) delete state.levers?.[lever.id]
+  // (un mur à mécanisme redevient un simple mur ; les blocs et leurs énigmes partent avec le reste)
+  state.chests = (state.chests ?? []).filter((chest) => !chest.risen)
   state.obstacles = []
   state.obstacleLevers = []
+  state.blocks = []
+  state.puzzles = []
   delete state.passage
   return state
 }

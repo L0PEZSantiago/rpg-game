@@ -67,6 +67,11 @@ export const ROOMS = [
  *   K  porte runique (la clé se gagne sur l'étage)
  *   O  rocher lourd, à pousser le long de sa rigole jusqu'à la dalle _ : elle lève la herse H
  *   L  levier (du pont-levis ou de la grille de la zone)
+ *   X  bloc de pierre, Y  grosse caisse : on les pousse et on les tire sur le dallage  :  de la zone
+ *   _  plaque (dans une zone à blocs : un bloc l'enfonce, ou un joueur quand on est plusieurs)
+ *   U  plaque lourde : un bloc, rien d'autre      *  la rune qui ramène les blocs à leur place
+ *   toutes les plaques enfoncées : la herse H se lève, la passerelle E se déploie, le mur S
+ *   s'ouvre, le coffre  e  sort du sol
  *   c  coffre      $  bourse      v  filon riche      g  la ressource rare de la région
  *   m  terre retournée (un coffre enfoui)     b  tonneau de poudre     ^  pieux
  *   M  monstre endormi                 t  arbre
@@ -119,6 +124,27 @@ export const ZONES = [
   { id: 'nest', from: 13, tiles: [',,W...', 'c,W...', '###...', '......'] },
   // la toile et l'ombre : une galerie obscure derrière une toile
   { id: 'darkweb', from: 14, tiles: ['c,N,W.', 'g,###.', '###.T.', '......'] },
+  // ── blocs et plaques ──
+  // (ce que ferme le mécanisme — herse H, passerelle E, mur S — ne se rejoint que par lui : jamais par
+  //  le dallage, ni par un éboulis ou une toile qu'il suffirait de dégager)
+  // le bloc au fond de son réduit : on ne peut que le tirer jusqu'à la plaque, qui lève la herse
+  { id: 'drag', from: 1, tiles: ['c,H...', '###*..', 'X:U...', '##....'] },
+  // la passerelle : un bloc poussé sur la plaque la déploie vers l'îlot
+  { id: 'footbridge', from: 2, tiles: ['U:X...', '~~~*..', '~cE...', '~~....'] },
+  // le baril : trop loin du mur fissuré d'une case — on le pousse, puis on l'allume
+  { id: 'keg', from: 2, tiles: ['cC..b.', 'v#....', '##....', '......'] },
+  // les jumeaux : un bloc à tirer, un bloc à pousser, deux plaques ; à deux, l'un tient la plaque ronde
+  { id: 'twins', from: 3, tiles: ['ccH...', '###*..', 'XU_X..', '##....'] },
+  // l'éboulis en travers : dégager d'abord, tirer ensuite
+  { id: 'blocked', from: 4, tiles: ['cvH...', '###*..', 'XRU...', '##....'] },
+  // le mur qui s'ouvre : rien n'annonce la chambre, derrière
+  { id: 'hidden', from: 5, tiles: ['U#cgS.', ':###..', 'X*....', '......'] },
+  // la caisse dans l'angle : la tirer, la tirer encore, puis la pousser — un coffre sort du sol
+  { id: 'riser', from: 7, tiles: ['Y:....', '#:e*..', '#U....', '##....'] },
+  // les trois plaques
+  { id: 'trio', from: 10, tiles: ['X:U...', '_:Y*..', 'X:_e..', '##....'] },
+  // la toile en travers : la trancher, puis tirer le bloc
+  { id: 'webbed', from: 13, tiles: ['cgH...', '###*..', 'XWU...', '##....'] },
 ]
 
 /** Les cases de porte d'une zone, dans son dessin (quart en haut à gauche) : à droite, puis en bas. */

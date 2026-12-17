@@ -70,6 +70,7 @@ export const GUEST_ACTIONS = new Set([
   'placeBomb',
   'igniteBarrel',
   'useObstacle',
+  'resetPuzzle',
   'upgradeTool',
   'openNearbyChest',
   'claimChallengeReward',
@@ -148,7 +149,7 @@ function resolveArgs(engine, run, pid, name, args) {
     args[1] = args[1] === 'loupe' ? 'loupe' : 'xp'
     args.length = 2
   }
-  if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'storeItem' || name === 'takeStoredItem') {
+  if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'resetPuzzle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'storeItem' || name === 'takeStoredItem') {
     // un identifiant, rien d'autre
     args[0] = String(args[0] ?? '').slice(0, 80)
     args.length = 1
@@ -165,9 +166,11 @@ function resolveArgs(engine, run, pid, name, args) {
     // un pas, d'une case, dans une des quatre directions : rien d'autre ne vient d'un invité
     const dx = Math.sign(Number(args[0]) || 0)
     const dy = dx ? 0 : Math.sign(Number(args[1]) || 0)
+    // (`pull` : il recule en tenant le bloc qui est dans son dos — vrai ou faux, rien d'autre)
+    const pull = args[2]?.pull === true
     args.length = 0
     // (`paced` : la cadence de marche du moteur vaut pour chaque invité, quoi qu'envoie son écran)
-    args.push(dx, dy, { deferPortalTransition: true, paced: true })
+    args.push(dx, dy, { deferPortalTransition: true, paced: true, ...(pull ? { pull: true } : {}) })
   }
   if (name === 'proposeGroupTravel') {
     // deux destinations seulement : le campement, ou la carte suivante

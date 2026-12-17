@@ -5,7 +5,8 @@
  * région : champignons, gemmes, cristal de brume, os anciens, soie royale ; la ration de route et la
  * loupe de sertisseur ; enfin les obstacles
  * (éboulis, ronces, toile, grille, gué, tertre, ponts, galerie obscure, brasero, porte runique,
- * herse de pierre, dalle, rocher lourd) et la bourse.
+ * herse de pierre, dalle, rocher lourd), la bourse, et les énigmes de blocs (bloc de pierre, grosse
+ * caisse, plaque ronde, plaque lourde, dallage, rune de retour, mur à mécanisme ouvert).
  *
  *   node scripts/gen-explore-assets.mjs      (ou : npm run gen:explore)
  *
@@ -955,6 +956,154 @@ writeSheet('assets/sprites/obstacles/rock.svg', [sized('rock', [
   '...kuuuuuuukk...',
   '.....kkkkkk.....',
 ])], STONE)
+
+/* ───────── Blocs à pousser, plaques de pression, rune, dallage (les énigmes de blocs) ───────── */
+
+// Bloc de pierre : un cube taillé, gravé d'un signe — qui s'allume quand il pèse sur une plaque
+const CARVED = { ...STONE, c: '#8fe3f2', g: '#d8fbff' }
+const STONE_BLOCK = sized('block_stone', [
+  '................',
+  '..hhhhhhhhhhhh..',
+  '.hwwwwwwwwwwwwh.',
+  '.hwhhhhhhhhhhwt.',
+  '.hwhhhhhhhhhhht.',
+  '.hhhhhhhhhhhhtt.',
+  '.tttttttttttttu.',
+  '.tuuuuuuuuuuutu.',
+  '.tuttttkktttutu.',
+  '.tutttkttktttuu.',
+  '.tutttkttkttutu.',
+  '.tuttttkktttutu.',
+  '.tuuuuuuuuuuutu.',
+  '.ttttttttttttuu.',
+  '.uuuuuuuuuuuuuk.',
+  '..kkkkkkkkkkkk..',
+])
+const lit = (rows, changes) => rows.map((row, index) => changes[index] ?? row)
+writeSheet('assets/sprites/obstacles/block_stone.svg', [STONE_BLOCK, lit(STONE_BLOCK, {
+  8: '.tuttttcctttutu.',
+  9: '.tutttcggctttuu.',
+  10: '.tutttcggcttutu.',
+  11: '.tuttttcctttutu.',
+})], CARVED)
+// (seul, pour le bouton d'action : « tenir ce bloc »)
+writeSheet('assets/sprites/obstacles/block_stone_icon.svg', [STONE_BLOCK], CARVED)
+
+// Grosse caisse : des planches croisées, des coins de fer
+const CRATE = { w: '#c98f4e', k: '#8a5524', b: '#5a3413', p: '#e6d3a3', i: '#59606f', j: '#aab2c4', y: '#ffd24a' }
+const BIG_CRATE = sized('block_crate', [
+  '................',
+  '.jjkkkkkkkkkkjj.',
+  '.jwppppppppppwj.',
+  '.kwpwwwwwwwwpwk.',
+  '.kwpwwwwwwwwpwk.',
+  '.jjkkkkkkkkkkjj.',
+  '.iikkkkkkkkkkii.',
+  '.ikwwkwwwwkwwki.',
+  '.kwkwwkwwkwwkwk.',
+  '.kwwkwwkkwwkwwk.',
+  '.kwwwkkwwkkwwwk.',
+  '.kwwkwwkkwwkwwk.',
+  '.kwkwwkwwkwwkwk.',
+  '.ikwwkwwwwkwwki.',
+  '.iibbbbbbbbbbii.',
+  '................',
+])
+writeSheet('assets/sprites/obstacles/block_crate.svg', [BIG_CRATE, lit(BIG_CRATE, {
+  1: '.yykkkkkkkkkkyy.',
+  5: '.yykkkkkkkkkkyy.',
+})], CRATE)
+writeSheet('assets/sprites/obstacles/block_crate_icon.svg', [BIG_CRATE], CRATE)
+
+// Plaque ronde : un disque de pierre, qu'un bloc enfonce — ou quelqu'un, quand on est plusieurs (levée, enfoncée)
+function roundPlate(down) {
+  const grid = blank()
+  const cy = down ? 8.5 : 7.5
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const far = Math.hypot(x - 7.5, (y - cy) * 1.15)
+      // son épaisseur, dessous
+      if (!down && Math.hypot(x - 7.5, (y - cy - 1.4) * 1.15) <= 5.6) grid[y][x] = 'k'
+      if (far > 5.6) continue
+      grid[y][x] = down ? 'u' : far > 4.6 ? (x + y < 15 ? 'h' : 'u') : 't'
+      if (far > 2.4 && far <= 3.3) grid[y][x] = 'k'
+      if (far <= 1) grid[y][x] = down ? 'k' : 'h'
+    }
+  }
+  return lines(grid)
+}
+writeSheet('assets/sprites/obstacles/plate_round.svg', [false, true].map(roundPlate), STONE, { outline: false })
+
+// Plaque lourde : un socle carré à coins de fer, creusé à la taille d'un bloc — rien d'autre ne l'enfonce
+const SOCKET = { ...STONE, i: '#4a4f5c', j: '#aab2c4' }
+function heavyPlate(down) {
+  const top = down ? 3 : 2
+  const grid = paint(blank(), 2, 3, 12, 11, 'k')
+  paint(grid, 2, top, 12, 11, down ? 'u' : 't')
+  if (!down) paint(paint(grid, 2, top, 12, 1, 'h'), 2, top, 1, 11, 'h')
+  // le creux où le bloc s'assoit
+  paint(grid, 4, top + 2, 8, 7, 'k')
+  paint(grid, 5, top + 3, 6, 5, down ? 'k' : 'u')
+  // les coins de fer
+  for (const [x, y] of [[2, top], [12, top], [2, top + 9], [12, top + 9]]) {
+    paint(grid, x, y, 2, 2, 'i')
+    grid[y][x] = 'j'
+  }
+  return lines(grid)
+}
+writeSheet('assets/sprites/obstacles/plate_heavy.svg', [false, true].map(heavyPlate), SOCKET, { outline: false })
+
+// Dallage : des dalles jointoyées posées sur le sol de la région, là où les blocs glissent
+// (des joints sombres et des arêtes claires, à demi transparents : la couleur du sol passe au travers)
+const PAVING = { a: 'rgba(22,15,10,0.5)', b: 'rgba(255,244,220,0.2)', c: 'rgba(22,15,10,0.18)' }
+function paving() {
+  const grid = paint(blank(), 0, 0, 16, 16, 'c')
+  for (const y of [0, 8]) paint(grid, 0, y, 16, 1, 'a')
+  paint(paint(grid, 0, 1, 1, 7, 'a'), 8, 1, 1, 7, 'a')
+  paint(paint(grid, 4, 9, 1, 7, 'a'), 12, 9, 1, 7, 'a')
+  // l'arête claire de chaque dalle, sous le joint et à sa droite
+  for (const [x, y, w] of [[1, 1, 7], [9, 1, 7], [0, 9, 4], [5, 9, 7], [13, 9, 3]]) paint(grid, x, y, w, 1, 'b')
+  for (const [x, y] of [[1, 2], [9, 2], [5, 10], [13, 10], [0, 10]]) paint(grid, x, y, 1, 5, 'b')
+  return lines(grid)
+}
+writeSheet('assets/sprites/obstacles/paving.svg', [paving()], PAVING, { outline: false })
+
+// Rune de retour : un disque gravé d'une flèche qui tourne sur elle-même — éteinte, tiède, vive, éclatante
+const RETURN_RUNE = { d: '#34384a', e: '#262938', s: '#4a5068', c: '#6f7d9c', y: '#7fd6e8', w: '#e8fdff', g: 'rgba(127,214,232,0.35)' }
+function returnRune(state) {
+  const grid = blank()
+  const ink = { cold: 'c', warm: 'y', hot: 'w', flash: 'w' }[state]
+  for (let y = 0; y < 16; y += 1) {
+    for (let x = 0; x < 16; x += 1) {
+      const far = Math.hypot(x - 7.5, (y - 8) * 1.1)
+      if (state === 'flash' && far <= 7.6) grid[y][x] = 'g'
+      if (state === 'hot' && far > 6 && far <= 6.9) grid[y][x] = 'g'
+      if (far <= 6) grid[y][x] = far > 5 ? (x + y < 15 ? 's' : 'e') : 'd'
+      // l'anneau de la flèche, ouvert en haut à droite
+      const open = x >= 8 && y <= 6
+      if (far > 2.3 && far <= 3.5 && !open) grid[y][x] = ink
+    }
+  }
+  // la pointe de la flèche
+  for (const [x, y] of [[8, 4], [9, 4], [10, 4], [10, 5], [10, 6], [9, 5]]) grid[y][x] = ink
+  if (state !== 'cold') grid[8][7] = grid[8][8] = ink
+  return lines(grid)
+}
+writeSheet('assets/sprites/obstacles/rune.svg', ['cold', 'warm', 'hot', 'flash'].map(returnRune), RETURN_RUNE, { outline: false })
+// (seule, pour le bouton d'action : « ramener les blocs »)
+writeSheet('assets/sprites/obstacles/rune_icon.svg', [returnRune('warm')], RETURN_RUNE, { outline: false })
+
+// Mur à mécanisme, une fois ouvert : il s'est enfoncé dans le sol, on marche sur son sommet
+function sunkWall() {
+  const grid = paint(blank(), 0, 3, 16, 10, 't')
+  paint(paint(grid, 0, 3, 16, 1, 'h'), 0, 12, 16, 1, 'k')
+  paint(paint(grid, 0, 4, 16, 1, 'u'), 0, 11, 16, 1, 'u')
+  for (const x of [5, 11]) paint(grid, x, 5, 1, 6, 'u')
+  paint(grid, 0, 8, 16, 1, 'u')
+  for (const x of [2, 8, 14]) paint(grid, x, 9, 1, 2, 'u')
+  return lines(grid)
+}
+writeSheet('assets/sprites/obstacles/secret_sill.svg', [sunkWall()], STONE, { outline: false })
 
 // Planche : l'icône du bouton « Bâtir le pont »
 writeSheet('assets/sprites/obstacles/plank.svg', [sized('plank', [
