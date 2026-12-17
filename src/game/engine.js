@@ -95,7 +95,10 @@ import {
   BUILDINGS,
   BUILDING_IDS,
   FORGE_TOOL_TIERS,
-  STORAGE_SLOTS,
+  ENCHANTING_LEVELS,
+  REFORGE_RULES,
+  reforgeStoneKey,
+  reforgeWeightsAt,
   createCamp,
 } from './data'
 import { chance, clamp, deepClone, randomChoice, randomInt, toKey, uid, weightedChoice } from './utils'
@@ -2682,6 +2685,12 @@ function noteEventKill(run, pid, enemyId, participants) {
       const altar = mapState.npcs.find((npc) => npc.id === event.npcId)
       dropRewardChest(run, me.mapId, altar ?? me.position, 'legendary')
       tellFloor(run, me.mapId, 'Le meneur est tombé : l’autel est sauvé, et sa flamme révèle un trésor.')
+      // une pierre de refonte pour chacun de ceux qui l'ont défendu, à la rareté de l'étage
+      for (const member of participants.filter((id) => run.players[id])) {
+        const stone = rollReforgeStone(run, member)
+        awardMaterial(run, member, stone, 1)
+        writeLog(run, member, `L’autel te laisse une ${MATERIAL_LABELS[stone].toLowerCase()}.`)
+      }
     } else {
       event.wave += 1
     }
@@ -3480,10 +3489,12 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
 
   // l'événement facultatif de l'étage, tiré en tout dernier
   const event = rollFloorEvent(map, mapId, pool, blocked, start, enemies, npcs, spawnCounters, artisans)
-  // un artisan qui n'a pas encore rejoint le campement, et qui demande un service plutôt qu'une clé
-  const asker = MAP_ORDER.includes(mapId)
-    ? artisans.map((id) => ARTISANS[id]).find((artisan) => artisan?.way === 'quest' && MAP_ORDER.indexOf(mapId) >= artisan.fromMap)
-    : null
+  // un artisan qui n'a pas encore rejoint le campement, et qui demande un service plutôt qu'une clé :
+  // un seul par étage ; s'ils sont plusieurs à attendre, ils se partagent les étages, chacun son tour
+  const askers = MAP_ORDER.includes(mapId)
+    ? artisans.map((id) => ARTISANS[id]).filter((artisan) => artisan?.way === 'quest' && MAP_ORDER.indexOf(mapId) >= artisan.fromMap)
+    : []
+  const asker = askers.length ? askers[MAP_ORDER.indexOf(mapId) % askers.length] : null
   if (asker) {
     const cell = takeCellFromPool(pool, blocked, start, 3)
     if (cell) {
@@ -5191,7 +5202,9 @@ export function hydrateRun(rawSnapshot) {
   run.world.shopStock ??= createShopStock()
   run.world.spawnCounters ??= { sinceSocketer: 0, sinceIdentifier: 0 }
   // le campement : celui de la sauvegarde, ou, pour une campagne d'avant les bâtiments, ceux qu'elle a déjà mérités
+  const oldChest = run.world.camp?.buildings?.storage
   run.world.camp = run.world.camp ? soundCamp(run.world.camp) : campFromProgress(run)
+  refundOldChest(run, oldChest)
   callArtisansHome(run)
   run.gameOver ??= false
   run.hardcoreDeath ??= false
@@ -5211,8 +5224,10 @@ export function hydrateRun(rawSnapshot) {
     player.mapIndex ??= MAP_ORDER.indexOf(player.mapId)
     player.away ??= false
     if (player.snared && typeof player.snared.trapId !== 'string') delete player.snared
+    if (player.pendingReforge && !soundPendingReforge(player.pendingReforge)) delete player.pendingReforge
     ensurePlayerState(player)
   }
+  seatStrandedArtisans(run)
   for (const combat of run.combats) {
     combat.mapId ??= playerOf(run, combat.participants[0]).mapId
   }
@@ -6887,7 +6902,7 @@ function soundCamp(raw) {
     }
     camp.buildings[id] = { level, paid }
   }
-  // (le coffre : des objets, chacun une fois ; on ne jette rien de ce qui s'y trouve, même s'il déborde)
+  // (la vieille malle — l'ancien coffre commun : des objets, chacun une fois ; on ne jette rien de ce qui s'y trouve)
   const stored = new Set()
   camp.storage = (Array.isArray(raw?.storage) ? raw.storage : []).filter((item) => {
     if (!item || typeof item !== 'object' || typeof item.id !== 'string' || stored.has(item.id)) return false
@@ -6899,7 +6914,7 @@ function soundCamp(raw) {
 
 /**
  * Le campement d'une campagne commencée avant les bâtiments : elle reçoit ceux qu'elle a déjà
- * mérités — ceux dont l'artisan se trouvait sur une carte qu'elle a terminée (le coffre : deux cartes).
+ * mérités — ceux dont l'artisan se trouvait sur une carte qu'elle a terminée.
  */
 function campFromProgress(run) {
   const camp = createCamp()
@@ -6911,8 +6926,22 @@ function campFromProgress(run) {
   for (const id of ARTISAN_IDS) {
     if (done > ARTISANS[id].fromMap) camp.buildings[ARTISANS[id].building].level = 1
   }
-  if (done > 1) camp.buildings.storage.level = 1
   return camp
+}
+
+/**
+ * Le coffre commun a laissé sa place à la table d'enchantement. Ce qu'une ancienne campagne avait
+ * déjà apporté au chantier de son prochain niveau (`oldChest.paid`) revient au premier joueur ; ce
+ * qu'il contenait reste dans la vieille malle (`camp.storage`), où l'on ne fait plus que reprendre.
+ */
+function refundOldChest(run, oldChest) {
+  const first = playerList(run)[0]
+  if (!first || !oldChest?.paid || typeof oldChest.paid !== 'object') return
+  for (const [material, given] of Object.entries(oldChest.paid)) {
+    if (!Object.hasOwn(MATERIAL_LABELS, material) || !Number.isInteger(given) || given <= 0) continue
+    first.materials ??= createMaterialBag()
+    first.materials[material] = (first.materials[material] ?? 0) + Math.min(given, 99)
+  }
 }
 
 /** Le niveau du bâtiment `buildingId` au campement de la campagne (0 : pas encore ouvert). */
@@ -6956,6 +6985,21 @@ function callArtisansHome(run) {
       for (const enemy of mapState.enemies ?? []) delete enemy.jailer
       mapState.event = null
     }
+  }
+}
+
+/**
+ * Un artisan qu'on ne peut plus croiser nulle part rejoint le campement de lui-même : il n'attend sur
+ * aucune carte, et toutes celles où il aurait pu attendre sont déjà tracées. C'est le sort d'une
+ * campagne qui a tout exploré avant l'arrivée d'un nouvel artisan (l'enchanteresse).
+ */
+function seatStrandedArtisans(run) {
+  const maps = run.world?.maps ?? {}
+  for (const id of artisansToFind(run.world?.camp)) {
+    const artisan = ARTISANS[id]
+    const waits = Object.values(maps).some((state) => (state?.npcs ?? []).some((npc) => npc.artisan === id))
+    const mapsLeft = MAP_ORDER.some((mapId, index) => index >= artisan.fromMap && !maps[mapId])
+    if (!waits && !mapsLeft) welcomeArtisan(run, id)
   }
 }
 
@@ -7067,39 +7111,152 @@ function forgeRefusal(run, pid) {
   return playerOf(run, pid).phase === 'hub' ? buildingRefusal(run, 'forge') : null
 }
 
-/** Les places du coffre du campement : { slots, used, items }. */
+/**
+ * La vieille malle du campement : ce que contenait le coffre commun d'une ancienne campagne
+ * ({ used, items }). On n'y range plus rien (l'utilisateur, le 2026-12-17 : pas de stockage commun) ;
+ * elle disparaît une fois vidée.
+ */
 export function campStorageOf(run) {
   const items = run?.world?.camp?.storage ?? []
-  return { slots: STORAGE_SLOTS[buildingLevelOf(run, 'storage')] ?? 0, used: items.length, items }
+  return { used: items.length, items }
 }
 
-/** `pid` range l'objet `itemId` de son sac dans le coffre du campement (commun au groupe). */
-export function storeItem(run, pid, itemId) {
-  const me = playerOf(run, pid)
-  if (me.phase !== 'hub') return { ok: false, reason: 'Le coffre est au campement.' }
-  const refusal = buildingRefusal(run, 'storage')
-  if (refusal) return { ok: false, reason: refusal }
-  const index = me.inventory.findIndex((item) => item.id === itemId)
-  if (index < 0) return { ok: false, reason: 'Objet introuvable dans le sac.' }
-  const storage = campStorageOf(run)
-  if (storage.used >= storage.slots) return { ok: false, reason: 'Le coffre est plein.' }
-  const [item] = me.inventory.splice(index, 1)
-  run.world.camp.storage.push(item)
-  return { ok: true, item }
-}
-
-/** `pid` reprend l'objet `itemId` du coffre du campement dans son sac. */
+/** `pid` reprend l'objet `itemId` de la vieille malle dans son sac. */
 export function takeStoredItem(run, pid, itemId) {
   const me = playerOf(run, pid)
-  if (me.phase !== 'hub') return { ok: false, reason: 'Le coffre est au campement.' }
-  const refusal = buildingRefusal(run, 'storage')
-  if (refusal) return { ok: false, reason: refusal }
-  const storage = run.world.camp.storage
+  if (me.phase !== 'hub') return { ok: false, reason: 'La malle est au campement.' }
+  const storage = run.world?.camp?.storage ?? []
   const index = storage.findIndex((item) => item.id === itemId)
-  if (index < 0) return { ok: false, reason: 'Cet objet n’est plus dans le coffre.' }
+  if (index < 0) return { ok: false, reason: 'Cet objet n’est plus dans la malle.' }
   const [item] = storage.splice(index, 1)
   addInventoryItem(run, pid, item)
   return { ok: true, item }
+}
+
+/* ───────── La table d'enchantement : refondre les bonus d'une pièce ───────── */
+
+/** Le rang d'une rareté parmi celles qui portent des bonus aléatoires (−1 : elle n'en porte pas). */
+function reforgeRank(rarity) {
+  return REFORGE_RULES.rarities.indexOf(rarity)
+}
+
+/** Les bonus aléatoires de `item`, un par ligne : [{ key, value, text }] (les pierres serties n'en sont pas). */
+function bonusLinesOf(item) {
+  return Object.keys(item?.bonusStats ?? {}).map((key, index) => ({ key, value: item.bonusStats[key], text: item.affixes?.[index] ?? '' }))
+}
+
+/** Un tirage en attente lu dans une sauvegarde est-il entier ? */
+function soundPendingReforge(pending) {
+  return typeof pending?.itemId === 'string' && Array.isArray(pending.rolls) && pending.rolls.length === 2 &&
+    pending.rolls.every((roll) => roll && Array.isArray(roll.affixes) && (roll.bonusStats === null || typeof roll.bonusStats === 'object'))
+}
+
+/** Un tirage de refonte pour `item` : le bonus gardé (`kept`) en tête, les autres tirés à neuf. */
+function rollReforge(run, pid, item, kept) {
+  const total = bonusCountForRarity(item.rarity)
+  const fresh = rollEquipmentBonuses(run, pid, item.rarity, { count: total - (kept ? 1 : 0), without: kept ? [kept.key] : [] })
+  const bonusStats = { ...(kept ? { [kept.key]: kept.value } : {}), ...(fresh.bonusStats ?? {}) }
+  const affixes = [...(kept ? [kept.text] : []), ...fresh.affixes]
+  return { bonusStats: affixes.length ? bonusStats : null, affixes }
+}
+
+/** Pose le tirage `roll` sur `item` : ses bonus aléatoires, et sa valeur, qui suit leur nombre. */
+function setRandomBonuses(item, roll) {
+  const before = item.affixes?.length ?? 0
+  item.bonusStats = roll.bonusStats ? { ...roll.bonusStats } : null
+  item.affixes = [...roll.affixes]
+  item.value = Math.max(0, (item.value ?? 0) + (item.affixes.length - before) * 24)
+}
+
+/**
+ * Ce que `pid` peut faire de la pièce `itemId` à la table d'enchantement :
+ *   { level, lines, stones, canLock, twoRolls, pending }
+ *   lines   : ses bonus aléatoires du moment ([{ key, text }])
+ *   stones  : une entrée par rareté de pierre ({ rarity, material, owned, fits }) ; `fits` : elle vaut pour cette pièce
+ *   canLock : la table sait garder un bonus, et la pièce peut en porter plus d'un
+ *   twoRolls: la table montre deux tirages
+ *   pending : le choix qui reste à faire pour cette pièce ([[textes], [textes]]), ou null
+ * null si la pièce n'est pas de celles qu'on refond.
+ */
+export function reforgePlanOf(run, pid, itemId) {
+  const me = playerOf(run, pid)
+  const item = findItemAnywhere(run, pid, itemId)
+  const rank = item?.kind === 'equipment' ? reforgeRank(item.rarity) : -1
+  if (rank < 0) return null
+  const level = buildingLevelOf(run, 'enchanting')
+  const pending = me.pendingReforge?.itemId === itemId ? me.pendingReforge.rolls.map((roll) => [...roll.affixes]) : null
+  return {
+    level,
+    lines: bonusLinesOf(item).map(({ key, text }) => ({ key, text })),
+    stones: REFORGE_RULES.rarities.map((rarity, index) => ({ rarity, material: reforgeStoneKey(rarity), owned: me.materials[reforgeStoneKey(rarity)] ?? 0, fits: index >= rank })),
+    canLock: level >= ENCHANTING_LEVELS.lock && (RARITY_BONUS_RULES[item.rarity]?.max ?? 0) > 1,
+    twoRolls: level >= ENCHANTING_LEVELS.twoRolls,
+    pending,
+  }
+}
+
+/**
+ * `pid` refond la pièce `itemId` avec une pierre de rareté `stoneRarity` : ses bonus aléatoires
+ * s'effacent, et la pièce en reçoit autant que sa rareté en prévoit. La pierre est consommée ; pas
+ * de retour en arrière. Ni les pierres serties, ni l'effet propre d'une pièce unique, ni le niveau
+ * de forge ne bougent. Au campement, à la table d'enchantement.
+ *   lockKey : le bonus à garder tel quel (table de niveau 2, pièce qui peut en porter plusieurs)
+ * À partir du niveau 3, deux tirages sortent : la pièce porte le premier, et `chooseReforge` permet
+ * de lui préférer le second.
+ */
+export function reforgeItem(run, pid, itemId, stoneRarity, lockKey = null) {
+  const me = playerOf(run, pid)
+  if (me.phase !== 'hub') return { ok: false, reason: 'La table d’enchantement est au campement.' }
+  const closed = buildingRefusal(run, 'enchanting')
+  if (closed) return { ok: false, reason: closed }
+  const item = findItemAnywhere(run, pid, itemId)
+  if (!item || item.kind !== 'equipment') return { ok: false, reason: 'Objet introuvable.' }
+  const rank = reforgeRank(item.rarity)
+  if (rank < 0) return { ok: false, reason: 'Cette pièce ne porte pas de bonus à refondre.' }
+  const stoneRank = reforgeRank(stoneRarity)
+  if (stoneRank < 0) return { ok: false, reason: 'Pierre inconnue.' }
+  if (stoneRank < rank) return { ok: false, reason: `Il faut une ${MATERIAL_LABELS[reforgeStoneKey(item.rarity)].toLowerCase()}, ou meilleure.` }
+  const stone = reforgeStoneKey(stoneRarity)
+  if ((me.materials[stone] ?? 0) < 1) return { ok: false, reason: `Tu n’as pas de ${MATERIAL_LABELS[stone].toLowerCase()}.` }
+  let kept = null
+  if (lockKey != null) {
+    const locked = buildingRefusal(run, 'enchanting', ENCHANTING_LEVELS.lock)
+    if (locked) return { ok: false, reason: locked }
+    if ((RARITY_BONUS_RULES[item.rarity]?.max ?? 0) < 2) return { ok: false, reason: 'Cette pièce ne porte qu’un bonus : rien à garder.' }
+    kept = bonusLinesOf(item).find((line) => line.key === lockKey) ?? null
+    if (!kept) return { ok: false, reason: 'Ce bonus n’est plus sur la pièce.' }
+  }
+
+  me.materials[stone] -= 1
+  const before = [...(item.affixes ?? [])]
+  const twoRolls = buildingLevelOf(run, 'enchanting') >= ENCHANTING_LEVELS.twoRolls
+  const rolls = [rollReforge(run, pid, item, kept), ...(twoRolls ? [rollReforge(run, pid, item, kept)] : [])]
+  setRandomBonuses(item, rolls[0])
+  if (twoRolls) me.pendingReforge = { itemId, rolls }
+  else delete me.pendingReforge
+  syncVitals(run, pid, false)
+  appendLog(run, pid, `Refonte : ${itemDisplayName(item)} — ${item.affixes.join(', ') || 'aucun bonus'}.`)
+  return { ok: true, itemId, stone, before, rolls: rolls.map((roll) => [...roll.affixes]), choose: twoRolls, ...(kept ? { kept: kept.key } : {}) }
+}
+
+/**
+ * Après une refonte à deux tirages : `pid` garde le tirage `index` (0 : celui que la pièce porte
+ * déjà ; 1 : l'autre). Si la pièce a changé entre-temps (transcendée, perdue), il n'y a plus rien à choisir.
+ */
+export function chooseReforge(run, pid, index) {
+  const me = playerOf(run, pid)
+  const pending = me.pendingReforge
+  if (!pending) return { ok: false, reason: 'Aucun tirage à choisir.' }
+  delete me.pendingReforge
+  const item = findItemAnywhere(run, pid, pending.itemId)
+  const untouched = item && JSON.stringify(item.bonusStats ?? null) === JSON.stringify(pending.rolls[0].bonusStats ?? null)
+  if (!untouched) return { ok: false, reason: 'Cette pièce a changé depuis la refonte.' }
+  if (index === 1) {
+    setRandomBonuses(item, pending.rolls[1])
+    syncVitals(run, pid, false)
+    appendLog(run, pid, `Refonte : ${itemDisplayName(item)} — second tirage gardé : ${item.affixes.join(', ') || 'aucun bonus'}.`)
+  }
+  return { ok: true, itemId: pending.itemId, kept: index === 1 ? 1 : 0, affixes: [...(item.affixes ?? [])] }
 }
 
 /* ───────── La ceinture d'outils et la récolte ───────── */
@@ -7606,8 +7763,30 @@ function enemyMaterialDrops(run, pid, enemy) {
     if (chance(0.04)) {
       gained.push({ material: 'misty_heart', quantity: 1 })
     }
+    if (chance(REFORGE_RULES.dropChance)) {
+      gained.push({ material: rollReforgeStone(run, pid), quantity: 1 })
+    }
   }
   return gained
+}
+
+/** La pierre de refonte qu'on trouve là où se tient `pid` : sa rareté suit le rang de la carte (REFORGE_RULES.byMap). */
+function rollReforgeStone(run, pid) {
+  const weights = reforgeWeightsAt(findingMapIndex(run, pid))
+  const rarity = weightedChoice(Object.entries(weights).map(([value, weight]) => ({ value, weight }))) ?? REFORGE_RULES.rarities[0]
+  return reforgeStoneKey(rarity)
+}
+
+/** `pid` reçoit `quantity` × `material` hors butin ; son bilan de fin de combat, s'il en attend un, le montre aussi. */
+function awardMaterial(run, pid, material, quantity = 1) {
+  addMaterial(run, pid, material, quantity)
+  const modal = playerOf(run, pid).pendingLootModal
+  if (!modal) return
+  const materials = (modal.materials ?? []).map((entry) => ({ ...entry }))
+  const known = materials.find((entry) => entry.material === material)
+  if (known) known.quantity += quantity
+  else materials.push({ material, quantity })
+  modal.materials = materials
 }
 
 function lootBaseScore(base) {
@@ -7686,16 +7865,20 @@ function bonusCountForRarity(rarity) {
   return count
 }
 
-function rollEquipmentBonuses(run, pid, rarity) {
+/**
+ * Tire les bonus aléatoires d'une pièce de rareté `rarity`. Par défaut, autant que la rareté en
+ * prévoit ; une refonte qui garde un bonus en demande un de moins (`count`) et écarte du tirage le
+ * bonus gardé (`without` : des clés de bonus).
+ */
+function rollEquipmentBonuses(run, pid, rarity, { count = bonusCountForRarity(rarity), without = [] } = {}) {
   const me = playerOf(run, pid)
-  const count = bonusCountForRarity(rarity)
   if (count <= 0) {
     return { bonusStats: null, affixes: [] }
   }
 
   const bonusStats = {}
   const affixes = []
-  const pool = EQUIPMENT_BONUS_POOL.map((entry) => ({ ...entry }))
+  const pool = EQUIPMENT_BONUS_POOL.filter((entry) => !without.includes(entry.key)).map((entry) => ({ ...entry }))
 
   for (let i = 0; i < count; i += 1) {
     if (!pool.length) {
@@ -8000,6 +8183,11 @@ export function openNearbyChest(run, pid, target = null) {
   if (chance(CHEST_MISTY_HEART_CHANCE)) {
     addMaterial(run, pid, 'misty_heart', 1)
     materials.push({ material: 'misty_heart', quantity: 1 })
+  }
+  if (chance(REFORGE_RULES.dropChance)) {
+    const stone = rollReforgeStone(run, pid)
+    addMaterial(run, pid, stone, 1)
+    materials.push({ material: stone, quantity: 1 })
   }
   if (chance(0.035)) {
     const specialMaterial = randomChoice(['spirit_chisel', 'stability_shard'])

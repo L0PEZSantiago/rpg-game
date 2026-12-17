@@ -11,7 +11,7 @@
  * étage « neuf » est simplement recréé jusqu'à ce que le hasard donne ce qu'on demande.
  * À plusieurs, seul l'hôte s'en sert : c'est lui qui tient la campagne.
  */
-import { BUILDINGS, MAP_ORDER, MAPS } from './data'
+import { BUILDINGS, MAP_ORDER, MAPS, REFORGE_RULES, reforgeStoneKey } from './data'
 
 const ADMIN_ID = 'admin'
 const ADMIN_SALT = 'voile-brise|outils-de-test|'
@@ -176,9 +176,11 @@ export function testTools(engine) {
     {
       title: 'Campement',
       tools: [
-        { id: 'camp:artisans', label: 'Artisans au campement', hint: 'Le forgeron, l’herboriste et l’artificier rejoignent le campement.' },
-        { id: 'camp:up', label: 'Bâtiments +1 niveau', hint: 'Le coffre se bâtit, et chaque bâtiment ouvert monte d’un niveau.' },
+        { id: 'camp:artisans', label: 'Artisans au campement', hint: 'Le forgeron, l’herboriste, l’artificier et l’enchanteresse rejoignent le campement.' },
+        { id: 'camp:up', label: 'Bâtiments +1 niveau', hint: 'Chaque bâtiment ouvert monte d’un niveau.' },
         { id: 'camp:mats', label: 'Matériaux de chantier', hint: 'Trente de chaque matériau que demandent les chantiers, et trois éclats de boss.' },
+        { id: 'camp:stones', label: 'Pierres de refonte', hint: 'Trois pierres de refonte de chaque rareté, pour la table d’enchantement.' },
+        { id: 'camp:trunk', label: 'Vieille malle', hint: 'Trois objets dans la vieille malle du campement, comme dans une campagne qui avait un coffre commun.' },
       ],
     },
     {
@@ -412,6 +414,14 @@ export function runTestTool(ctx, id) {
       const wanted = new Set(Object.values(BUILDINGS).flatMap((def) => Object.values(def.levels).flatMap((level) => Object.keys(level.cost ?? {}))))
       for (const material of wanted) me.materials[material] = (me.materials[material] ?? 0) + (material === 'boss_shard' ? 3 : 30)
       return ok('Trente de chaque matériau de chantier, et trois éclats de boss.')
+    }
+    if (name === 'stones') {
+      for (const rarity of REFORGE_RULES.rarities) me.materials[reforgeStoneKey(rarity)] = (me.materials[reforgeStoneKey(rarity)] ?? 0) + 3
+      return ok('Trois pierres de refonte de chaque rareté.')
+    }
+    if (name === 'trunk') {
+      camp.storage.push(engine.buildUniqueItem(run, pid), engine.buildSpiritStone(run, pid, 'rare'), engine.buildSpiritStone(run, pid, 'epic'))
+      return ok('Trois objets attendent dans la vieille malle, près de la tente.')
     }
     return fail('Outil inconnu.')
   }

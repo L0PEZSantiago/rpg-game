@@ -1,9 +1,10 @@
 /**
  * Le campement à bâtiments : une campagne neuve n'a que la tente. La forge, l'apothicaire et l'atelier
  * s'ouvrent quand leur artisan rejoint le campement (le forgeron et l'herboriste sont en cage sur une
- * carte, l'artificier demande du salpêtre) ; le coffre se bâtit. Chaque bâtiment monte ensuite de
- * niveau avec des matériaux que tout le groupe peut apporter. Les anciennes campagnes reçoivent les
- * bâtiments qu'elles ont déjà mérités.
+ * carte, l'artificier demande du salpêtre, l'enchanteresse de l'éther). Chaque bâtiment monte ensuite
+ * de niveau avec des matériaux que tout le groupe peut apporter. Les anciennes campagnes reçoivent
+ * les bâtiments qu'elles ont déjà mérités ; leur coffre commun, remplacé par la table d'enchantement,
+ * devient une vieille malle où l'on ne fait plus que reprendre.
  *
  * (Partout ailleurs, les campagnes d'essai naissent avec un campement déjà bâti : voir useGame.)
  */
@@ -104,12 +105,12 @@ function rescue(run, pid = 'p1') {
   return engine.freePrisoner(run, pid, npc.id)
 }
 
-test('une campagne neuve n’a que la tente : forge, apothicaire, atelier et coffre sont à gagner', () => {
+test('une campagne neuve n’a que la tente : forge, apothicaire, atelier et table d’enchantement sont à gagner', () => {
   const { engine, data } = game
   seeded(5, () => {
     const run = fresh()
     const me = run.players.p1
-    assert.deepEqual(levels(run), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 })
+    assert.deepEqual(levels(run), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 })
     assert.deepEqual(run.world.camp.storage, [])
     rich(me)
     me.inventory.push({ id: 'anneau', kind: 'equipment', slot: 'trinket', name: 'Anneau', rarity: 'common', sockets: [null] })
@@ -128,7 +129,7 @@ test('une campagne neuve n’a que la tente : forge, apothicaire, atelier et cof
       assert.deepEqual(engine.craftItem(run, 'p1', id), { ok: false, reason: 'Apothicaire : pas encore au campement.' }, id)
     }
     assert.deepEqual(engine.craftItem(run, 'p1', 'recipe_bomb'), { ok: false, reason: 'Artificier : pas encore au campement.' })
-    assert.deepEqual(engine.storeItem(run, 'p1', 'anneau'), { ok: false, reason: 'Coffre commun : pas encore au campement.' })
+    assert.deepEqual(engine.reforgeItem(run, 'p1', weapon.id, 'epic'), { ok: false, reason: 'Enchantement : pas encore au campement.' })
     assert.equal(JSON.stringify([me.gold, me.materials, weapon, me.tools]), before, 'un refus ne coûte rien')
     // la tente, elle, est là : torches et feux de camp
     for (const id of ['recipe_torch', 'recipe_campfire']) assert.equal(engine.craftItem(run, 'p1', id).ok, true, id)
@@ -198,7 +199,7 @@ test('le forgeron est en cage dès la première carte : le geôlier tombé, on l
     const freed = engine.freePrisoner(run, 'p1', npc.id)
     assert.deepEqual(freed, { ok: true, npcId: npc.id, artisan: 'smith', building: 'forge' })
     assert.equal(me.gold, gold, 'un artisan ne paie pas : il ouvre son bâtiment')
-    assert.deepEqual(levels(run), { tent: 1, forge: 1, apothecary: 0, workshop: 0, storage: 0 })
+    assert.deepEqual(levels(run), { tent: 1, forge: 1, apothecary: 0, workshop: 0, enchanting: 0 })
     assert.equal(engine.artisanAtCamp(run, 'smith'), true)
     assert.deepEqual([event.status, artisansOn(state).length], ['done', 0], 'il a quitté la carte')
     assert.equal(engine.floorEventOf(run, mapId).progress, `${data.ARTISANS.smith.name} a rejoint le campement`)
@@ -223,9 +224,10 @@ test('tant qu’il n’est pas libre, un artisan attend sur chaque carte suivant
     for (const index of [0, 1, 2, 3]) {
       const state = floor(run, index)
       assert.deepEqual([state.event?.kind, state.event?.artisan], ['prisoner', 'smith'], `carte ${index + 1}`)
-      // (l'artificier, lui, attend là où il reste de la place : deux ou trois personnages par étage)
-      assert.deepEqual(artisansOn(state).map((npc) => npc.artisan).filter((id) => id !== 'artificer'), ['smith'], `carte ${index + 1}`)
-      assert.ok(artisansOn(state).filter((npc) => npc.artisan === 'artificer').length <= (index === 0 ? 0 : 1), `carte ${index + 1} : l’artificier une fois au plus, jamais sur la première`)
+      // (l'artificier ou l'enchanteresse, eux, attendent là où il reste de la place : deux ou trois personnages par étage)
+      const askers = artisansOn(state).filter((npc) => npc.role === 'artisan')
+      assert.deepEqual(artisansOn(state).filter((npc) => npc.role !== 'artisan').map((npc) => npc.artisan), ['smith'], `carte ${index + 1}`)
+      assert.ok(askers.length <= (index === 0 ? 0 : 1), `carte ${index + 1} : un seul demande un service, jamais sur la première`)
     }
     // libéré sur la quatrième carte : ses autres cages se vident, leurs geôliers redeviennent des monstres comme les autres
     assert.equal(rescue(run).ok, true)
@@ -240,15 +242,15 @@ test('tant qu’il n’est pas libre, un artisan attend sur chaque carte suivant
     const cage = floor(run, 4).npcs.find((npc) => npc.id === floor(run, 4).event.npcId)
     assert.deepEqual([cage.name, cage.dialogue], [data.ARTISANS.herbalist.name, data.ARTISANS.herbalist.caged])
     assert.deepEqual(rescue(run), { ok: true, npcId: cage.id, artisan: 'herbalist', building: 'apothecary' })
-    assert.deepEqual(levels(run), { tent: 1, forge: 1, apothecary: 1, workshop: 0, storage: 0 })
+    assert.deepEqual(levels(run), { tent: 1, forge: 1, apothecary: 1, workshop: 0, enchanting: 0 })
     // ensuite, plus de cage d'artisan : les étages retrouvent leurs événements ordinaires
     travel(run, 5, 9)
     for (const index of [5, 6, 7, 8, 9]) {
       assert.equal(floor(run, index).event?.artisan, undefined, `carte ${index + 1}`)
-      assert.ok(artisansOn(floor(run, index)).every((npc) => npc.artisan === 'artificer'), `carte ${index + 1} : plus que l’artificier`)
+      assert.ok(artisansOn(floor(run, index)).every((npc) => npc.role === 'artisan' && npc.artisan === ['artificer', 'enchanter'][index % 2]), `carte ${index + 1} : plus que l’artificier ou l’enchanteresse, chacun son tour`)
     }
-    // l'artificier, lui, attend toujours : sur les cartes où il reste de la place pour lui
-    assert.ok([5, 6, 7, 8, 9].some((index) => artisansOn(floor(run, index)).some((npc) => npc.artisan === 'artificer')), 'l’artificier attend toujours')
+    // eux attendent toujours : sur les cartes où il reste de la place
+    for (const id of ['artificer', 'enchanter']) assert.ok([5, 6, 7, 8, 9].some((index) => artisansOn(floor(run, index)).some((npc) => npc.artisan === id)), `${id} attend toujours`)
     assert.deepEqual(campaignProblems(engine, run), [])
   })
 })
@@ -259,6 +261,7 @@ test('l’herboriste n’est jamais sur la première carte, et un étage sans mo
     ['smith', 'rescue', 0, 'forge'],
     ['herbalist', 'rescue', 1, 'apothecary'],
     ['artificer', 'quest', 1, 'workshop'],
+    ['enchanter', 'quest', 2, 'enchanting'],
   ])
   seeded(3, () => {
     const run = fresh()
@@ -324,6 +327,59 @@ test('l’artificier demande du salpêtre : quatre poignées, et son atelier ouv
   })
 })
 
+test('l’enchanteresse demande six gouttes d’éther, à partir de la troisième carte : sa table d’enchantement ouvre', () => {
+  const { engine, data } = game
+  seeded(19, () => {
+    const run = fresh()
+    const me = run.players.p1
+    const enchanter = data.ARTISANS.enchanter
+    // l'artificier déjà installé : elle est la seule à demander un service
+    engine.unlockBuilding(run, 'workshop')
+    travel(run, 1, 1)
+    for (const index of [0, 1]) assert.equal(artisansOn(floor(run, index)).some((npc) => npc.artisan === 'enchanter'), false, `pas sur la carte ${index + 1}`)
+    let at = 0
+    for (let index = 2; index <= 10 && !at; index += 1) {
+      travel(run, index, index)
+      if (floor(run, index).npcs.some((entry) => entry.artisan === 'enchanter')) at = index
+    }
+    assert.ok(at >= 2, 'elle attend à partir de la troisième carte')
+    const mapId = data.MAP_ORDER[at]
+    const state = floor(run, at)
+    const npc = state.npcs.find((entry) => entry.artisan === 'enchanter')
+    assert.deepEqual([npc.role, npc.name, npc.dialogue, npc.portrait], ['artisan', enchanter.name, enchanter.asks, enchanter.portrait])
+    assert.deepEqual(enchanter.wants, { ether_drop: 6 })
+    assert.match(enchanter.asks, /[Ss]ix gouttes d’éther/, 'sa réplique porte la règle')
+    const reach = walkSteps(game, run, mapId, state.start)
+    assert.ok(AROUND.some(([dx, dy]) => reach.has(`${npc.x + dx},${npc.y + dy}`)), 'on peut marcher jusqu’à elle')
+    standBeside(run, 'p1', npc)
+    me.materials.ether_drop = 5
+    assert.deepEqual(engine.helpArtisan(run, 'p1', npc.id), { ok: false, reason: `Il te manque : ${data.MATERIAL_LABELS.ether_drop} (5/6).` })
+    assert.deepEqual([me.materials.ether_drop, engine.buildingLevelOf(run, 'enchanting')], [5, 0])
+    me.materials.ether_drop = 9
+    assert.deepEqual(engine.helpArtisan(run, 'p1', npc.id), { ok: true, npcId: npc.id, artisan: 'enchanter', building: 'enchanting' })
+    assert.deepEqual([me.materials.ether_drop, engine.buildingLevelOf(run, 'enchanting')], [3, 1])
+    assert.ok(told(me, enchanter.freed))
+    for (let index = 2; index <= at; index += 1) assert.equal(artisansOn(floor(run, index)).some((entry) => entry.artisan === 'enchanter'), false, 'elle a quitté toutes les cartes')
+    travel(run, at + 1, at + 1)
+    assert.equal(artisansOn(floor(run, at + 1)).some((entry) => entry.role === 'artisan'), false, 'plus personne ne demande rien')
+    assert.deepEqual(campaignProblems(engine, run), [])
+
+    // tant que l'artificier attend lui aussi, ils se partagent les étages : un seul par étage, chacun son tour
+    const both = fresh()
+    const seen = new Set()
+    for (let index = 1; index <= 9; index += 1) {
+      travel(both, index, index)
+      const askers = floor(both, index).npcs.filter((entry) => entry.role === 'artisan').map((entry) => entry.artisan)
+      assert.ok(askers.length <= 1, `carte ${index + 1} : ${askers.join(', ')}`)
+      if (!askers.length) continue
+      assert.equal(askers[0], index < 2 ? 'artificer' : ['artificer', 'enchanter'][index % 2], `carte ${index + 1}`)
+      seen.add(askers[0])
+    }
+    assert.deepEqual([...seen].sort(), ['artificer', 'enchanter'], 'on croise l’un et l’autre')
+    assert.deepEqual(campaignProblems(engine, both), [])
+  })
+})
+
 test('un chantier se paie en matériaux, à plusieurs, jamais en or', () => {
   const { engine, data } = game
   // les prix : des matériaux connus, pas d'or, et un éclat de boss au dernier niveau
@@ -333,7 +389,7 @@ test('un chantier se paie en matériaux, à plusieurs, jamais en or', () => {
       const { cost, grants } = def.levels[level]
       assert.ok(grants, `${id} ${level} dit ce qu’il apporte`)
       for (const [material, quantity] of Object.entries(cost)) assert.ok(data.MATERIAL_LABELS[material] && material !== 'gold' && quantity > 0, `${id} ${level} : ${material}`)
-      if (level === 1) assert.equal(Object.keys(cost).length > 0, Boolean(def.build), `${id} : seul un bâtiment sans artisan se bâtit`)
+      if (level === 1) assert.equal(Object.keys(cost).length, 0, `${id} : c’est son artisan qui l’ouvre, pas un chantier`)
       if (level === 3) assert.ok(cost.boss_shard >= 1, `${id} : le dernier niveau demande un éclat de boss`)
       if (level >= 2) assert.ok(Object.keys(cost).length >= 3, `${id} ${level}`)
     }
@@ -341,35 +397,39 @@ test('un chantier se paie en matériaux, à plusieurs, jamais en or', () => {
   seeded(4, () => {
     const run = fresh(2)
     const [ana, ami] = [run.players.p1, run.players.p2]
-    for (const me of [ana, ami]) Object.assign(me.materials, { wood: 0, ore: 0 })
-    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'storage'), { ok: false, reason: 'Les chantiers se mènent au campement.' })
-    for (const pid of run.playerOrder) engine.enterHub(run, pid, null)
-    assert.deepEqual(engine.buildingPlanOf(run, 'p1', 'storage'), { level: 0, maxLevel: 3, next: 1, cost: { wood: 10, ore: 4 }, paid: { wood: 0, ore: 0 }, missing: { wood: 10, ore: 4 }, mine: {}, canGive: false })
-    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'storage'), { ok: false, reason: 'Tu n’as rien de ce qu’il manque.' })
-    // Ana apporte ce qu'elle a : jamais plus que ce qu'il manque
-    Object.assign(ana.materials, { wood: 6, ore: 9 })
-    const gold = [ana.gold, ami.gold]
-    assert.deepEqual(engine.buildingPlanOf(run, 'p1', 'storage').mine, { wood: 6, ore: 4 })
-    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'storage'), { ok: true, buildingId: 'storage', given: { wood: 6, ore: 4 }, level: 0, built: false })
-    assert.deepEqual([ana.materials.wood, ana.materials.ore, engine.buildingLevelOf(run, 'storage')], [0, 5, 0])
-    assert.deepEqual(engine.buildingPlanOf(run, 'p2', 'storage'), { level: 0, maxLevel: 3, next: 1, cost: { wood: 10, ore: 4 }, paid: { wood: 6, ore: 4 }, missing: { wood: 4 }, mine: {}, canGive: false })
-    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'storage'), { ok: false, reason: 'Tu n’as rien de ce qu’il manque.' })
-    // le chantier survit à une sauvegarde
-    assert.deepEqual(engine.hydrateRun(saved(run)).world.camp, run.world.camp)
-    // son ami finit le chantier
-    ami.materials.wood = 30
-    assert.deepEqual(engine.contributeToBuilding(run, 'p2', 'storage'), { ok: true, buildingId: 'storage', given: { wood: 4 }, level: 1, built: true })
-    assert.deepEqual([ami.materials.wood, engine.buildingLevelOf(run, 'storage'), run.world.camp.buildings.storage.paid], [26, 1, {}])
-    for (const me of [ana, ami]) assert.ok(told(me, 'Coffre commun : bâti.'), 'tout le groupe l’apprend')
-    assert.deepEqual([ana.gold, ami.gold], gold, 'pas une pièce d’or')
+    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'enchanting'), { ok: false, reason: 'Les chantiers se mènent au campement.' })
     // un bâtiment à artisan ne se bâtit pas ; la tente n'a qu'un niveau
+    for (const pid of run.playerOrder) engine.enterHub(run, pid, null)
     rich(ana)
-    assert.equal(engine.buildingPlanOf(run, 'p1', 'forge').next, null)
-    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'forge'), { ok: false, reason: 'Ce bâtiment attend son artisan.' })
+    assert.equal(engine.buildingPlanOf(run, 'p1', 'enchanting').next, null)
+    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'enchanting'), { ok: false, reason: 'Ce bâtiment attend son artisan.' })
     assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'tent'), { ok: false, reason: 'Ce bâtiment ne peut pas être meilleur.' })
     assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'moulin'), { ok: false, reason: 'Bâtiment inconnu.' })
     assert.equal(engine.buildingPlanOf(run, 'p1', 'moulin'), null)
+    // la table d'enchantement ouverte : son niveau 2 demande 12 gouttes d'éther, 8 gemmes, 3 cristaux de brume
+    engine.unlockBuilding(run, 'enchanting')
+    const price = { ether_drop: 12, gem: 8, mist_crystal: 3 }
+    for (const me of [ana, ami]) Object.assign(me.materials, { ether_drop: 0, gem: 0, mist_crystal: 0 })
+    assert.deepEqual(engine.buildingPlanOf(run, 'p1', 'enchanting'), { level: 1, maxLevel: 3, next: 2, cost: price, paid: { ether_drop: 0, gem: 0, mist_crystal: 0 }, missing: price, mine: {}, canGive: false })
+    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'enchanting'), { ok: false, reason: 'Tu n’as rien de ce qu’il manque.' })
+    // Ana apporte ce qu'elle a : jamais plus que ce qu'il manque
+    Object.assign(ana.materials, { ether_drop: 7, gem: 20, mist_crystal: 3 })
+    const gold = [ana.gold, ami.gold]
+    assert.deepEqual(engine.buildingPlanOf(run, 'p1', 'enchanting').mine, { ether_drop: 7, gem: 8, mist_crystal: 3 })
+    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'enchanting'), { ok: true, buildingId: 'enchanting', given: { ether_drop: 7, gem: 8, mist_crystal: 3 }, level: 1, built: false })
+    assert.deepEqual([ana.materials.ether_drop, ana.materials.gem, ana.materials.mist_crystal, engine.buildingLevelOf(run, 'enchanting')], [0, 12, 0, 1])
+    assert.deepEqual(engine.buildingPlanOf(run, 'p2', 'enchanting'), { level: 1, maxLevel: 3, next: 2, cost: price, paid: { ether_drop: 7, gem: 8, mist_crystal: 3 }, missing: { ether_drop: 5 }, mine: {}, canGive: false })
+    assert.deepEqual(engine.contributeToBuilding(run, 'p1', 'enchanting'), { ok: false, reason: 'Tu n’as rien de ce qu’il manque.' })
+    // le chantier survit à une sauvegarde
+    assert.deepEqual(engine.hydrateRun(saved(run)).world.camp, run.world.camp)
+    // son ami finit le chantier
+    ami.materials.ether_drop = 30
+    assert.deepEqual(engine.contributeToBuilding(run, 'p2', 'enchanting'), { ok: true, buildingId: 'enchanting', given: { ether_drop: 5 }, level: 2, built: true })
+    assert.deepEqual([ami.materials.ether_drop, engine.buildingLevelOf(run, 'enchanting'), run.world.camp.buildings.enchanting.paid], [25, 2, {}])
+    for (const me of [ana, ami]) assert.ok(told(me, 'Enchantement : niveau 2.'), 'tout le groupe l’apprend')
+    assert.deepEqual([ana.gold, ami.gold], gold, 'pas une pièce d’or')
     // la forge ouverte : deux niveaux à monter, payés au prix juste, puis plus rien
+    rich(ana)
     engine.unlockBuilding(run, 'forge')
     for (const level of [2, 3]) {
       const cost = data.BUILDINGS.forge.levels[level].cost
@@ -385,12 +445,12 @@ test('un chantier se paie en matériaux, à plusieurs, jamais en or', () => {
   })
 })
 
-test('chaque niveau apporte quelque chose : outils, potion majeure, fabrications doublées, places du coffre', () => {
+test('chaque niveau apporte quelque chose : outils, potion majeure, fabrications doublées', () => {
   const { engine, data } = game
   seeded(6, () => {
     const run = fresh()
     const me = run.players.p1
-    for (const id of ['forge', 'apothecary', 'workshop', 'storage']) engine.unlockBuilding(run, id)
+    for (const id of ['forge', 'apothecary', 'workshop', 'enchanting']) engine.unlockBuilding(run, id)
     const setLevel = (id, level) => { run.world.camp.buildings[id].level = level }
     const potions = (effect) => me.inventory.filter((item) => item.kind === 'consumable' && item.effect === effect).reduce((sum, item) => sum + item.quantity, 0)
     const major = data.RECIPES.find((recipe) => recipe.id === 'recipe_major_potion')
@@ -430,12 +490,6 @@ test('chaque niveau apporte quelque chose : outils, potion majeure, fabrications
     }
     // la tente ne double rien
     assert.equal(engine.campBatchOf(run, 'tent'), 1)
-    // coffre : douze places par niveau
-    assert.deepEqual(data.STORAGE_SLOTS, [0, 12, 24, 36])
-    for (const level of [1, 2, 3]) {
-      setLevel('storage', level)
-      assert.equal(engine.campStorageOf(run).slots, 12 * level)
-    }
     // forge : le rang d'outil qu'elle sait faire (le détail est dans tools.test.mjs)
     assert.deepEqual(data.FORGE_TOOL_TIERS, [0, 2, 3, 4])
     for (const [level, forge] of [[1, 2], [2, 0], [3, 0]]) {
@@ -447,43 +501,50 @@ test('chaque niveau apporte quelque chose : outils, potion majeure, fabrications
   })
 })
 
-test('le coffre du campement : commun au groupe, limité par son niveau', () => {
+test('la vieille malle : ce que contenait l’ancien coffre commun, à reprendre seulement', () => {
   const { engine } = game
   seeded(8, () => {
     const run = fresh(2)
     const [ana, ami] = [run.players.p1, run.players.p2]
-    engine.unlockBuilding(run, 'storage')
     const ring = (id) => ({ id, kind: 'equipment', slot: 'trinket', name: `Anneau ${id}`, rarity: 'common' })
     const torches = (id, quantity) => ({ id, kind: 'consumable', name: 'Torche', effect: 'torch', quantity, rarity: 'common' })
-    ana.inventory = [ring('a1'), torches('t1', 3)]
+    // une campagne neuve n'a pas de malle, et plus rien ne permet d'y ranger quoi que ce soit
+    assert.deepEqual(engine.campStorageOf(run), { used: 0, items: [] })
+    assert.equal(engine.storeItem, undefined, 'pas de stockage commun')
+    // une ancienne campagne : son coffre de niveau 2, un chantier entamé, trois objets dedans
     ami.inventory = [torches('t2', 2)]
-    assert.deepEqual(engine.storeItem(run, 'p1', 'a1'), { ok: false, reason: 'Le coffre est au campement.' })
-    assert.deepEqual(engine.takeStoredItem(run, 'p1', 'a1'), { ok: false, reason: 'Le coffre est au campement.' })
-    for (const pid of run.playerOrder) engine.enterHub(run, pid, null)
-    assert.deepEqual(engine.campStorageOf(run), { slots: 12, used: 0, items: [] })
-    assert.deepEqual(engine.storeItem(run, 'p1', 'rien'), { ok: false, reason: 'Objet introuvable dans le sac.' })
-    assert.deepEqual(engine.storeItem(run, 'p1', ana.equipment.weapon.id), { ok: false, reason: 'Objet introuvable dans le sac.' }, 'ce qu’on porte ne se range pas')
-    assert.equal(engine.storeItem(run, 'p1', 'a1').ok, true)
-    assert.equal(engine.storeItem(run, 'p1', 't1').ok, true)
-    assert.deepEqual([ana.inventory, engine.campStorageOf(run).used, run.world.camp.storage.map((item) => item.id)], [[], 2, ['a1', 't1']])
-    // son ami y prend ce qu'il veut : les torches rejoignent les siennes
-    assert.equal(engine.takeStoredItem(run, 'p2', 't1').ok, true)
-    assert.deepEqual(ami.inventory.map((item) => [item.id, item.quantity]), [['t2', 5]])
-    assert.equal(engine.takeStoredItem(run, 'p2', 'a1').ok, true)
-    assert.deepEqual([ami.inventory.map((item) => item.id), run.world.camp.storage], [['t2', 'a1'], []])
-    assert.deepEqual(engine.takeStoredItem(run, 'p1', 'a1'), { ok: false, reason: 'Cet objet n’est plus dans le coffre.' })
-    // plein : douze places au niveau 1, vingt-quatre au niveau 2
-    ana.inventory = Array.from({ length: 14 }, (_, index) => ring(`r${index}`))
-    for (let index = 0; index < 12; index += 1) assert.equal(engine.storeItem(run, 'p1', `r${index}`).ok, true)
-    assert.deepEqual(engine.storeItem(run, 'p1', 'r12'), { ok: false, reason: 'Le coffre est plein.' })
-    assert.deepEqual([ana.inventory.length, engine.campStorageOf(run).used], [2, 12])
-    run.world.camp.buildings.storage.level = 2
-    assert.equal(engine.storeItem(run, 'p1', 'r12').ok, true)
-    assert.deepEqual(campaignProblems(engine, run), [])
-    // enregistré puis rechargé : tout y est
-    const loaded = engine.hydrateRun(saved(run))
-    assert.deepEqual(loaded.world.camp, run.world.camp)
-    assert.deepEqual(campaignProblems(engine, loaded), [])
+    Object.assign(ana.materials, { wood: 3, obsidian_fragment: 0 })
+    Object.assign(ami.materials, { wood: 0, obsidian_fragment: 0 })
+    const raw = saved(run)
+    raw.world.camp.buildings.storage = { level: 2, paid: { wood: 20, obsidian_fragment: 5, or: 9, resin: -2 } }
+    delete raw.world.camp.buildings.enchanting
+    raw.world.camp.storage = [ring('a1'), torches('t1', 3), ring('a2')]
+    const old = engine.hydrateRun(raw)
+    const [ana2, ami2] = [old.players.p1, old.players.p2]
+    // le coffre n'est plus un bâtiment ; la table d'enchantement attend son artisane
+    assert.deepEqual(levels(old), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 })
+    assert.equal(old.world.camp.buildings.storage, undefined)
+    // ce qui était apporté au chantier revient au premier joueur, et à lui seul
+    assert.deepEqual([ana2.materials.wood, ana2.materials.obsidian_fragment, ami2.materials.wood, ami2.materials.obsidian_fragment], [23, 5, 0, 0])
+    // rien n'est perdu : les trois objets sont dans la malle
+    assert.deepEqual(engine.campStorageOf(old).items.map((item) => item.id), ['a1', 't1', 'a2'])
+    // une seconde lecture ne rembourse pas deux fois
+    const again = engine.hydrateRun(saved(old))
+    assert.deepEqual([again.players.p1.materials.wood, again.world.camp], [23, old.world.camp])
+    // on ne reprend qu'au campement
+    assert.deepEqual(engine.takeStoredItem(old, 'p1', 'a1'), { ok: false, reason: 'La malle est au campement.' })
+    for (const pid of old.playerOrder) engine.enterHub(old, pid, null)
+    assert.deepEqual(engine.takeStoredItem(old, 'p1', 'rien'), { ok: false, reason: 'Cet objet n’est plus dans la malle.' })
+    // chacun y prend ce qu'il veut : les torches rejoignent celles qu'on a déjà
+    assert.equal(engine.takeStoredItem(old, 'p2', 't1').ok, true)
+    assert.deepEqual(ami2.inventory.map((item) => [item.id, item.quantity]), [['t2', 5]])
+    assert.equal(engine.takeStoredItem(old, 'p1', 'a1').ok, true)
+    assert.deepEqual(engine.takeStoredItem(old, 'p2', 'a1'), { ok: false, reason: 'Cet objet n’est plus dans la malle.' })
+    assert.equal(engine.takeStoredItem(old, 'p2', 'a2').ok, true)
+    // vidée : il n'y a plus de malle
+    assert.deepEqual(engine.campStorageOf(old), { used: 0, items: [] })
+    assert.deepEqual([ana2.inventory.some((item) => item.id === 'a1'), ami2.inventory.map((item) => item.id)], [true, ['t2', 'a2']])
+    assert.deepEqual(campaignProblems(engine, old), [])
   })
 })
 
@@ -509,11 +570,11 @@ test('un campement abîmé dans une sauvegarde est remis d’aplomb', () => {
         forge: { level: 3, paid: {} },
         apothecary: { level: 1, paid: { herb: 12 } },
         workshop: { level: 0, paid: {} },
-        storage: { level: 0, paid: {} },
+        enchanting: { level: 0, paid: {} },
       },
       storage: [{ id: 'ok', kind: 'equipment' }],
     })
-    // (ce qui était dans le coffre y reste, même sans coffre : on ne jette rien)
+    // (ce qui était dans le coffre reste dans la malle : on ne jette rien)
     assert.deepEqual(campaignProblems(engine, loaded), [])
     // la forge y est : le forgeron n'attend plus sur la première carte
     assert.deepEqual([floor(loaded, 0).event, artisansOn(floor(loaded, 0)), floor(loaded, 0).enemies.filter((enemy) => enemy.jailer)], [null, [], []])
@@ -526,10 +587,10 @@ test('un campement abîmé dans une sauvegarde est remis d’aplomb', () => {
 test('une campagne d’avant les bâtiments reçoit ceux qu’elle a déjà mérités', () => {
   const { engine, data } = game
   // de vraies sauvegardes d'avant le coop : l'une a traversé le monde, les autres n'ont pas fini la première carte
-  assert.deepEqual(levels(engine.hydrateRun(fixture('v1-camp-with-return'))), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
-  assert.deepEqual(levels(engine.hydrateRun(fixture('v1-loot-window'))), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
+  assert.deepEqual(levels(engine.hydrateRun(fixture('v1-camp-with-return'))), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
+  assert.deepEqual(levels(engine.hydrateRun(fixture('v1-loot-window'))), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
   for (const name of ['v1-level-up-window', 'v1-combat-secret-zone']) {
-    assert.deepEqual(levels(engine.hydrateRun(fixture(name))), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 }, name)
+    assert.deepEqual(levels(engine.hydrateRun(fixture(name))), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 }, name)
   }
   seeded(12, () => {
     /** Une campagne d'aujourd'hui, sans campement, arrêtée sur la carte d'indice `index` (boss vaincu ou non). */
@@ -547,12 +608,15 @@ test('une campagne d’avant les bâtiments reçoit ceux qu’elle a déjà mér
       return engine.hydrateRun(raw)
     }
     // première carte en cours : rien ; finie : la forge (le forgeron s'y trouvait)
-    assert.deepEqual(levels(old(0, false)), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 })
-    assert.deepEqual(levels(old(0, true)), { tent: 1, forge: 1, apothecary: 0, workshop: 0, storage: 0 })
-    // deuxième carte en cours : toujours la forge seule ; finie : tout le reste
-    assert.deepEqual(levels(old(1, false)), { tent: 1, forge: 1, apothecary: 0, workshop: 0, storage: 0 })
-    assert.deepEqual(levels(old(1, true)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
-    assert.deepEqual(levels(old(6, false)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
+    assert.deepEqual(levels(old(0, false)), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 })
+    assert.deepEqual(levels(old(0, true)), { tent: 1, forge: 1, apothecary: 0, workshop: 0, enchanting: 0 })
+    // deuxième carte en cours : toujours la forge seule ; finie : l'apothicaire et l'atelier
+    assert.deepEqual(levels(old(1, false)), { tent: 1, forge: 1, apothecary: 0, workshop: 0, enchanting: 0 })
+    assert.deepEqual(levels(old(1, true)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 0 })
+    // troisième carte finie : l'enchanteresse s'y trouvait
+    assert.deepEqual(levels(old(2, false)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 0 })
+    assert.deepEqual(levels(old(2, true)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
+    assert.deepEqual(levels(old(6, false)), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
     // ce qui lui manque, elle le croise sur sa prochaine carte neuve
     const run = old(0, false)
     assert.deepEqual(campaignProblems(engine, run), [])
@@ -564,7 +628,44 @@ test('une campagne d’avant les bâtiments reçoit ceux qu’elle a déjà mér
     const kept = fresh()
     travel(kept, 1, 5)
     for (const state of Object.values(kept.world.maps)) state.bossDefeated = true
-    assert.deepEqual(levels(engine.hydrateRun(saved(kept))), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 })
+    assert.deepEqual(levels(engine.hydrateRun(saved(kept))), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 })
+  })
+})
+
+test('une campagne qui a déjà tracé toutes ses cartes : l’enchanteresse, qu’elle ne croiserait plus, rejoint le campement d’elle-même', () => {
+  const { engine, data } = game
+  seeded(27, () => {
+    /** Une campagne d'avant la table d'enchantement : trois artisans installés, un coffre commun, `last` cartes tracées. */
+    const before = (last) => {
+      const run = fresh()
+      for (const id of ['forge', 'apothecary', 'workshop']) engine.unlockBuilding(run, id)
+      travel(run, 1, last)
+      const raw = saved(run)
+      delete raw.world.camp.buildings.enchanting
+      raw.world.camp.buildings.storage = { level: 1, paid: {} }
+      for (const state of Object.values(raw.world.maps)) state.npcs = state.npcs.filter((npc) => npc.artisan !== 'enchanter')
+      return raw
+    }
+    const last = data.MAP_ORDER.length - 1
+    // tout est tracé : elle n'attend nulle part, plus aucune carte neuve — elle s'installe, et le dit
+    const done = engine.hydrateRun(before(last))
+    assert.deepEqual(levels(done), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
+    assert.ok(told(done.players.p1, data.ARTISANS.enchanter.freed))
+    assert.deepEqual(campaignProblems(engine, done), [])
+    // (une fois suffit : recharger ne redit rien)
+    const again = engine.hydrateRun(saved(done))
+    assert.equal(again.players.p1.eventLog.filter((line) => String(line.text ?? line).includes(data.ARTISANS.enchanter.freed)).length, done.players.p1.eventLog.filter((line) => String(line.text ?? line).includes(data.ARTISANS.enchanter.freed)).length)
+    // il reste une carte neuve : c'est là qu'elle attendra, rien n'est donné
+    const late = engine.hydrateRun(before(last - 1))
+    assert.deepEqual(levels(late), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 0 })
+    travel(late, last, last)
+    assert.equal(floor(late, last).npcs.some((npc) => npc.artisan === 'enchanter'), true, 'elle attend sur la dernière carte')
+    // elle attend déjà sur une carte tracée : on ne la déplace pas
+    const waiting = fresh()
+    for (const id of ['forge', 'apothecary', 'workshop']) engine.unlockBuilding(waiting, id)
+    travel(waiting, 1, last)
+    assert.ok(Object.values(waiting.world.maps).some((state) => state.npcs.some((npc) => npc.artisan === 'enchanter')), 'croisée en chemin')
+    assert.equal(engine.buildingLevelOf(engine.hydrateRun(saved(waiting)), 'enchanting'), 0)
   })
 })
 
@@ -652,8 +753,7 @@ for (const players of [1, 3]) {
         seen.add(action.split(':')[0])
         assert.ok(!(typeof result === 'string' && result.startsWith('!')), `pas ${step}, ${action} : ${result}`)
         assert.deepEqual(campaignProblems(engine, holder.run), [], `après le pas ${step} (${action})`)
-        const storage = engine.campStorageOf(holder.run)
-        assert.ok(storage.used <= storage.slots, `le coffre ne déborde pas (${storage.used}/${storage.slots}, pas ${step})`)
+        assert.equal(engine.campStorageOf(holder.run).used, 0, `une campagne neuve n’a pas de malle (pas ${step})`)
         best = Math.max(best, Object.values(levels(holder.run)).reduce((sum, level) => sum + level, 0))
       }
     })

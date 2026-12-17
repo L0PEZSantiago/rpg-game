@@ -141,8 +141,14 @@ test('paliers : chaque équipement demande un matériau de sa région et la forg
   assert.equal(farthest(data.BUILDINGS.forge.levels[3].cost), data.CRAFT_TIERS.epic.fromMap)
   // aucun bâtiment ne demande la soie du bout du jeu, et les potions de base se font avec la première carte
   for (const building of Object.values(data.BUILDINGS)) {
-    for (const level of Object.values(building.levels)) assert.ok(farthest({ wood: 1, ...level.cost }) <= data.CRAFT_TIERS.epic.fromMap, building.id)
+    for (const [level, { cost }] of Object.entries(building.levels)) {
+      // (le dernier niveau de la table d'enchantement, lui, est un chantier de fin de parcours : l'os ancien de la carte 10)
+      const late = building.id === 'enchanting' && Number(level) === 3
+      assert.ok(farthest({ wood: 1, ...cost }) <= (late ? data.materialFromMap('ancient_bone') : data.CRAFT_TIERS.epic.fromMap), `${building.id} niveau ${level}`)
+    }
   }
+  assert.equal(farthest(data.BUILDINGS.enchanting.levels[3].cost), data.materialFromMap('ancient_bone'))
+  assert.ok(data.materialFromMap('ancient_bone') < data.materialFromMap('queen_silk'))
   for (const id of ['recipe_health_potion', 'recipe_mana_elixir', 'recipe_major_potion', 'recipe_torch', 'recipe_campfire', 'recipe_bomb']) {
     assert.equal(farthest(data.RECIPES.find((recipe) => recipe.id === id).materials), 0, id)
   }

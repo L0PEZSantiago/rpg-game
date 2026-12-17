@@ -117,8 +117,9 @@ export const GUEST_ACTIONS = new Set([
   'defendAltar',
   'helpArtisan',
   'contributeToBuilding',
-  'storeItem',
   'takeStoredItem',
+  'reforgeItem',
+  'chooseReforge',
   'sellMaterial',
 ])
 
@@ -149,9 +150,22 @@ function resolveArgs(engine, run, pid, name, args) {
     args[1] = args[1] === 'loupe' ? 'loupe' : 'xp'
     args.length = 2
   }
-  if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'resetPuzzle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'storeItem' || name === 'takeStoredItem') {
+  if (name === 'igniteBarrel' || name === 'useObstacle' || name === 'resetPuzzle' || name === 'useFieldSkill' || name === 'upgradeTool' || name === 'helpArtisan' || name === 'contributeToBuilding' || name === 'takeStoredItem') {
     // un identifiant, rien d'autre
     args[0] = String(args[0] ?? '').slice(0, 80)
+    args.length = 1
+  }
+  if (name === 'reforgeItem') {
+    // la pièce, la rareté de la pierre, et le bonus à garder s'il y en a un
+    const lock = typeof args[2] === 'string' ? args[2].slice(0, 80) : null
+    args[0] = String(args[0] ?? '').slice(0, 80)
+    args[1] = String(args[1] ?? '').slice(0, 20)
+    args[2] = lock
+    args.length = 3
+  }
+  if (name === 'chooseReforge') {
+    // le premier tirage ou le second, rien d'autre
+    args[0] = args[0] === 1 ? 1 : 0
     args.length = 1
   }
   if (name === 'sellMaterial') {

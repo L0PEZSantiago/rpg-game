@@ -390,7 +390,10 @@ test('des joueurs automatiques traversent des étages assemblés sans rien casse
       for (const player of engine.playerList(holder.run)) {
         if (player.phase === 'hub') continue
         const state = holder.run.world.maps[player.mapId]
-        assert.ok(['.', data.GATE_TILE].includes(state.tiles[player.position.y]?.[player.position.x]), `graine ${seed} : ${player.name} est sur du sol`)
+        // (le joueur automatique se pose parfois sur la chose même qu'il vise — voir `placeNear` : un obstacle qu'il
+        // est en train de forcer se trouve alors sous ses pieds, c'est lui qui s'y est mis)
+        const onTarget = (state.resources ?? []).some((entry) => entry.x === player.position.x && entry.y === player.position.y)
+        assert.ok(onTarget || ['.', data.GATE_TILE].includes(state.tiles[player.position.y]?.[player.position.x]), `graine ${seed} : ${player.name} est sur du sol`)
       }
     })
   }

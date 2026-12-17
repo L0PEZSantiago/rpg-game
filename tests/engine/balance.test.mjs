@@ -581,7 +581,11 @@ test('l’escalier : comme avant au début, puis chaque carte un peu plus longue
   assertRising(lost, 'points de vie perdus', { slack: 0.1, lateSlack: 0.01, overall: 0.18 })
   // (mesuré : 34,3 % contre 24,3 % sur les trois cartes d'avant, en 5,4 tours ; avec l'attaque d'avant, 30,8 % ;
   // avant la baisse des points de vie, ces combats duraient 6,2 tours)
-  assertLateDanger(lost, turns, 'normal', { gain: 0.085, turnsMax: 5.75 })
+  // (cet écart se mesure sur dix-huit campagnes par classe : d'un lot de six à l'autre il va de 6,6 à 10,1 points,
+  // pour 9 en moyenne — quatre lots mesurés le 2026-12-17, avant et après les pierres de refonte, dont les tirages
+  // décalent le hasard sans toucher aux combats ; avec l'attaque d'avant il perd 3,5 points)
+  const wide = [...basic, ...basicFights({ seeds: [11, 22, 33, 44, 55, 66, 707, 808, 909, 1010, 1111, 1212] }).filter((fight) => !fight.boss && !fight.secret)]
+  assertLateDanger(perMap(wide, (fight) => fight.hpLost), perMap(wide.filter((fight) => fight.won), (fight) => fight.turns), 'normal', { gain: 0.065, turnsMax: 5.75 })
 
   data.MAP_ORDER.forEach((mapId, mapIndex) => {
     const summary = summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)

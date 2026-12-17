@@ -1,12 +1,14 @@
 /**
  * Les images du campement, dessinées pixel par pixel puis écrites en SVG pixel-art : la tente, la
- * forge, l'apothicaire, l'atelier d'artificier et le coffre (bâtis, avec leur artisan au travail, et
- * en ruine ou en terrain vide), le feu de camp, la lisière de sapins, la palissade et le sol, et
- * l'icône du coffre, et les artisans tels qu'on les croise sur la route (en cage, ou debout).
+ * forge, l'apothicaire, l'atelier d'artificier et la table d'enchantement (bâtis, avec leur artisan
+ * au travail, et en ruine), la vieille malle et son icône, le feu de camp, la lisière de sapins, la
+ * palissade et le sol, les artisans tels qu'on les croise sur la route (en cage, ou debout), et les
+ * pierres de refonte.
  *
  *   node scripts/gen-camp-assets.mjs      (ou : npm run gen:camp)
  *
- * Sorties : assets/sprites/camp/*.svg — une planche par dessin, ses images côte à côte.
+ * Sorties : assets/sprites/camp/*.svg — une planche par dessin, ses images côte à côte — et
+ * assets/Icons/materials/reforge_stone_*.svg.
  * Ne jamais retoucher ces fichiers à la main : on change le dessin ici, et on relance.
  */
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -111,7 +113,7 @@ class Art {
 }
 
 /** Écrit une planche : les images côte à côte, chaque suite de pixels de même couleur en un rectangle. */
-function writeSheet(name, frames, { scale = 4 } = {}) {
+function writeSheet(name, frames, { scale = 4, dir = OUT } = {}) {
   const { w, h } = frames[0]
   const rects = []
   frames.forEach((art, index) => {
@@ -134,10 +136,10 @@ function writeSheet(name, frames, { scale = 4 } = {}) {
   })
   const total = w * frames.length
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${total * scale}" height="${h * scale}" viewBox="0 0 ${total} ${h}" shape-rendering="crispEdges">${rects.join('')}</svg>\n`
-  const target = resolve(ROOT, OUT, `${name}.svg`)
+  const target = resolve(ROOT, dir, `${name}.svg`)
   mkdirSync(dirname(target), { recursive: true })
   writeFileSync(target, svg)
-  return { name, frames: frames.length, width: w, height: h }
+  return { name, dir, frames: frames.length, width: w, height: h }
 }
 
 /* ───────── Couleurs ───────── */
@@ -526,48 +528,160 @@ function workshopRuin() {
   return art.outline()
 }
 
-/* ───────── Le coffre du campement ───────── */
+/* ───────── La table d'enchantement ───────── */
 
-function storage(frame) {
+const ENCHANTER = { hair: '#e6e0f2', top: '#5a3fa0', dress: '#3d2a78', scarf: '#e9c46a' }
+const ARCANE = { a: '#fff6ff', l: '#e9dcff', m: '#b98cff', d: '#6a3bb8', k: '#3f2177', dull: '#4a4a55' }
+
+/** Un cristal taillé, pointe en haut et en bas, centré en (cx, cy). */
+function crystal(art, cx, cy, tones) {
+  const halves = [0, 1, 2, 2, 2, 2, 1, 0]
+  halves.forEach((half, row) => {
+    for (let dx = -half; dx <= half; dx += 1) art.px(cx + dx, cy - 4 + row, dx < 0 ? tones.l : dx === 0 ? (row < 3 ? tones.a : tones.m) : tones.d)
+  })
+}
+
+/** Un menhir gravé de trois runes ; `lit` : laquelle brille (−1 : aucune, elles sont éteintes). */
+function runeStone(art, x, top, bottom, seed, lit) {
+  stoneWall(art, x, x + 6, bottom, (column) => top + (column === x || column === x + 6 ? 3 : column === x + 1 || column === x + 5 ? 1 : 0), COLD, seed)
+  const glyphs = [[[0, 0], [1, 1], [0, 2], [2, 0]], [[1, 0], [1, 1], [1, 2], [0, 1], [2, 1]], [[0, 0], [2, 0], [1, 1], [0, 2], [2, 2]]]
+  glyphs.forEach((glyph, index) => {
+    const color = lit < 0 ? ARCANE.dull : index === lit ? ARCANE.l : ARCANE.d
+    for (const [dx, dy] of glyph) art.px(x + 2 + dx, top + 6 + index * 7 + dy, color)
+  })
+}
+
+function enchanting(frame) {
   const art = new Art(64, 56)
   groundShadow(art)
-  // une dalle de pierre
-  art.rect(9, 47, 46, 4, STONE.m).rect(9, 47, 46, 1, STONE.l).rect(9, 50, 46, 1, STONE.d)
-  for (const x of [20, 33, 45]) art.rect(x, 48, 1, 2, STONE.k)
-  // le coffre : la caisse, puis le couvercle bombé
-  planks(art, 15, 32, 34, 15, WOOD, 5)
-  art.rows(22, 31, (y) => (y === 22 ? [19, 44] : y === 23 ? [17, 46] : [15, 48]), (x, y) => (y === 22 ? WOOD.l : y === 31 ? WOOD.k : (y - 22) % 3 === 0 ? WOOD.d : y < 26 ? WOOD.l : WOOD.m))
-  // les ferrures et la serrure
-  for (const x of [15, 31, 46]) {
-    for (let y = 22; y <= 46; y += 1) if (art.get(x, y)) art.rect(x, y, 3, 1, IRON.m).px(x, y, IRON.l).px(x + 2, y, IRON.d)
+  // le socle : une dalle ronde, des runes gravées sur sa tranche, qui s'allument tour à tour
+  art.rect(6, 46, 52, 5, STONE.m).rect(6, 46, 52, 1, STONE.l).rect(6, 50, 52, 1, STONE.d)
+  for (const x of [18, 31, 44]) art.rect(x, 47, 1, 3, STONE.k)
+  for (let n = 0; n < 8; n += 1) art.px(9 + n * 6, 48, (n + frame) % 4 === 0 ? ARCANE.l : ARCANE.d)
+  // deux menhirs gravés, une tenture tendue de l'un à l'autre, et derrière, un fond de nuit piqué d'étoiles
+  const night = dice(83)
+  for (let x = 13; x <= 50; x += 1) {
+    const sag = Math.round(19 + 5 * (1 - ((x - 31.5) / 19.5) ** 2))
+    for (let y = sag; y <= 45; y += 1) art.px(x, y, night() < 0.035 ? '#8f7fd0' : y > 42 ? '#171029' : '#1f1736')
   }
-  art.rect(15, 31, 34, 1, IRON.d)
-  art.rect(29, 30, 7, 7, '#d9a93c').rect(29, 30, 7, 1, '#f6d77a').rect(35, 31, 1, 6, '#9a7222').rect(32, 33, 1, 3, INK).px(32, 32, INK).px(31, 33, INK).px(33, 33, INK)
-  for (const [x, y] of [[20, 35], [26, 41], [40, 35], [43, 42]]) art.px(x, y, IRON.l)
-  // un reflet qui court sur le couvercle
-  const glint = 18 + (frame % 4) * 8
-  for (let k = 0; k < 4; k += 1) if (art.get(glint + k, 26 - k)) art.px(glint + k, 26 - k, '#fff6d8')
-  // un sac de toile et une caisse
-  art.rows(38, 50, (y) => (y < 40 ? [6, 9] : y < 42 ? [4, 11] : [3, 12]), (x, y) => (x < 6 ? '#d9c79c' : x > 10 ? '#8f7d55' : '#bba777'))
-  art.rect(6, 37, 4, 1, '#7c2f20')
-  art.rect(50, 37, 11, 14, WOOD.m).rect(50, 37, 11, 1, WOOD.l).rect(60, 38, 1, 13, WOOD.d).line(51, 38, 59, 50, WOOD.d).line(59, 38, 51, 50, WOOD.d).rect(50, 50, 11, 1, WOOD.k)
+  runeStone(art, 7, 17, 45, 61, frame % 3)
+  runeStone(art, 50, 17, 45, 67, (frame + 1) % 3)
+  for (let x = 12; x <= 51; x += 1) {
+    const sag = Math.round(19 + 5 * (1 - ((x - 31.5) / 19.5) ** 2))
+    art.px(x, sag - 2, '#7b5cc4').px(x, sag - 1, '#5a3fa0').px(x, sag, x % 4 === 0 ? '#e9c46a' : '#3d2a78')
+    if (x % 8 === 3) art.px(x, sag + 1, '#e9c46a').px(x, sag + 2, '#b98f3c')
+  }
+  // l'enchanteresse, derrière sa table, une main tendue vers le cristal
+  person(art, 16, 24, ENCHANTER, 'none')
+  const bob = [0, -1, 0, 1][frame % 4]
+  art.rect(16, 31, 2, 3, ENCHANTER.top).rect(16, 34, 2, 1, SKIN.l)
+  art.line(25, 31, 29, 29 + bob, ENCHANTER.top).px(30, 28 + bob, SKIN.l)
+  // la table : une nappe violette galonnée d'or
+  art.rect(24, 38, 28, 3, ENCHANTER.dress).rect(24, 38, 28, 1, '#5a3fa0').rect(24, 40, 28, 1, '#e9c46a')
+  for (let x = 25; x <= 50; x += 3) art.px(x, 41, '#e9c46a')
+  post(art, 26, 41, 45, WOOD, 2)
+  post(art, 48, 41, 45, WOOD, 2)
+  // un grimoire ouvert, une bougie
+  art.rect(26, 36, 7, 2, '#e9e4d6').rect(26, 37, 7, 1, '#7c2f20').px(29, 36, '#b9a27a').px(27, 36, ARCANE.d).px(31, 36, ARCANE.d)
+  art.rect(48, 34, 2, 4, '#e9e4d6').px(49, 34, '#cfc8b4').px(48 + (frame % 2), 32, FIRE.c).px(48, 33, frame % 2 ? FIRE.a : FIRE.b)
+  // le cercle de runes sur la nappe, et le cristal qui flotte au-dessus dans son halo
+  for (let n = 0; n < 5; n += 1) art.px(36 + n * 2, 38, (n + frame) % 2 ? ARCANE.l : ARCANE.m)
+  art.ellipse(40, 29 + bob, 5 + (frame % 2), 6 + (frame % 2), '#4a3590')
+  art.ellipse(40, 29 + bob, 3.4, 4.6, '#7b5cc4')
+  crystal(art, 40, 29 + bob, ARCANE)
+  // trois étincelles tournent autour de lui
+  for (let k = 0; k < 3; k += 1) {
+    const angle = (frame / 4 + k / 3) * Math.PI * 2
+    art.px(40 + Math.cos(angle) * 8, 29 + Math.sin(angle) * 5, k === 0 ? ARCANE.a : ARCANE.l)
+  }
   return art.outline()
 }
 
-function storagePlot() {
+/** Avant l'enchanteresse : un socle nu, un menhir debout aux runes éteintes, l'autre couché dans l'herbe. */
+function enchantingRuin() {
   const art = new Art(64, 56)
-  const random = dice(13)
-  art.ellipse(31, 46, 24, 6, '#00000033')
-  // quatre piquets et une corde : l'emplacement est tracé
-  const stakes = [[11, 36], [49, 36], [5, 44], [55, 44]]
-  const rope = '#d8c79a'
-  art.line(12, 38, 50, 38, rope).line(6, 46, 56, 46, rope).line(12, 38, 6, 46, rope).line(50, 38, 56, 46, rope)
-  for (const [x, y] of stakes) post(art, x, y, y + 7, WOOD, 2)
-  // un tas de planches, un maillet posé dessus
-  for (let n = 0; n < 3; n += 1) art.rect(20 + n * 2, 45 - n * 2, 22, 2, n % 2 ? WOOD.m : WOOD.l).rect(20 + n * 2, 46 - n * 2, 22, 1, WOOD.d)
-  art.rect(30, 38, 6, 3, IRON.m).rect(30, 38, 6, 1, IRON.l).line(33, 41, 38, 44, WOOD.l)
-  for (const [x, height] of [[2, 3], [16, 2], [45, 3], [60, 2]]) weed(art, x, 51, height, random)
+  groundShadow(art)
+  const random = dice(71)
+  art.rect(6, 46, 52, 5, OLD.m).rect(6, 46, 52, 1, OLD.l).rect(6, 50, 52, 1, OLD.d)
+  for (const x of [18, 31, 44]) art.rect(x, 47, 1, 3, OLD.k)
+  for (let n = 0; n < 8; n += 1) art.px(9 + n * 6, 48, ARCANE.dull)
+  // une fissure en travers de la dalle
+  art.line(27, 46, 30, 48, OLD.k).line(30, 48, 29, 50, OLD.k)
+  runeStone(art, 7, 24, 45, 61, -1)
+  // l'autre menhir, tombé : couché sur la dalle
+  art.rows(40, 45, (y) => (y === 40 || y === 45 ? [36, 55] : [34, 57]), (x, y) => (y === 40 ? COLD.l : y === 45 ? COLD.k : (x + y) % 7 === 0 ? COLD.d : COLD.m))
+  for (const x of [40, 46, 52]) art.px(x, 42, ARCANE.dull).px(x + 1, 43, ARCANE.dull)
+  // un bout de tenture déchirée, encore accroché
+  art.line(13, 26, 18, 31, '#4d3d78').line(13, 27, 17, 31, '#3a2d5c').px(18, 32, '#8f7a4c')
+  // un bougeoir renversé
+  art.rect(24, 44, 4, 2, IRON.d).px(28, 45, '#cfc8b4').px(29, 45, '#cfc8b4')
+  for (const [x, height] of [[2, 4], [15, 3], [22, 2], [33, 4], [47, 2], [60, 4]]) weed(art, x, 50, height, random)
+  for (const [x, y] of [[9, 23], [12, 22], [44, 39], [50, 39]]) art.px(x, y, LEAF.m).px(x + 1, y, LEAF.d)
   return art.outline()
+}
+
+/* ───────── La vieille malle (l'ancien coffre commun) ───────── */
+
+function trunk(frame) {
+  const art = new Art(32, 28)
+  art.ellipse(16, 25, 13.5, 2.2, SHADOW)
+  // la caisse, puis le couvercle bombé : du vieux bois
+  planks(art, 4, 14, 24, 11, OLD, 4)
+  art.rows(8, 13, (y) => (y === 8 ? [7, 24] : y === 9 ? [5, 26] : [4, 27]), (x, y) => (y === 8 ? OLD.l : y === 13 ? OLD.k : y === 11 ? OLD.d : y < 11 ? OLD.l : OLD.m))
+  // les ferrures, ternies, et une serrure qui ne ferme plus
+  for (const x of [4, 15, 26]) {
+    for (let y = 8; y <= 24; y += 1) if (art.get(x, y)) art.rect(x, y, 2, 1, IRON.d).px(x, y, IRON.m)
+  }
+  art.rect(4, 13, 24, 1, IRON.d)
+  art.rect(14, 12, 4, 5, '#9a7222').rect(14, 12, 4, 1, '#d9a93c').px(15, 14, INK).px(16, 14, INK).px(15, 15, INK)
+  // une toile d'araignée dans un coin, une touffe d'herbe au pied
+  art.line(4, 8, 0, 5, '#e9e4d6aa').line(1, 8, 3, 5, '#e9e4d6aa').line(0, 7, 4, 6, '#e9e4d6aa')
+  const random = dice(29)
+  for (const [x, height] of [[1, 3], [29, 3], [22, 2]]) weed(art, x, 25, height, random)
+  // un reflet court encore sur le fer du couvercle
+  const glint = 7 + (frame % 4) * 5
+  if (art.get(glint, 10)) art.px(glint, 10, '#fff6d8').px(glint + 1, 9, '#fff6d8')
+  // un papillon de nuit tourne au-dessus
+  const moth = [[22, 3], [24, 4], [22, 5], [20, 4]][frame % 4]
+  art.px(moth[0], moth[1], '#e9e4d6').px(moth[0] + (frame % 2 ? 1 : -1), moth[1] - 1, '#b9b2a0')
+  return art.outline()
+}
+
+/* ───────── Les pierres de refonte ─────────
+   Un galet taillé à la couleur de sa rareté, une rune gravée qui luit : un trait de plus par rareté. */
+
+const STONE_TONES = {
+  epic: { l: '#d5b8ff', m: '#a468ff', d: '#6a3bb8', k: '#3f2177' },
+  legendary: { l: '#ffe0a0', m: '#ffb347', d: '#c47a1c', k: '#7d4a0c' },
+  mythic: { l: '#ffb3c8', m: '#ff5d86', d: '#b92f58', k: '#6f1733' },
+  unique: { l: '#ffc27a', m: '#ff6a12', d: '#b83c06', k: '#6b2003' },
+}
+const STONE_RUNES = {
+  // un trait et son crochet
+  epic: [[8, 4], [8, 5], [8, 6], [8, 7], [8, 8], [8, 9], [9, 5], [10, 6]],
+  // deux traits reliés
+  legendary: [[7, 4], [7, 5], [7, 6], [7, 7], [7, 8], [7, 9], [10, 4], [10, 5], [10, 6], [10, 7], [10, 8], [10, 9], [8, 6], [9, 7]],
+  // un losange
+  mythic: [[8, 3], [9, 3], [7, 4], [10, 4], [6, 5], [11, 5], [6, 6], [11, 6], [6, 7], [11, 7], [7, 8], [10, 8], [8, 9], [9, 9], [8, 10], [9, 10]],
+  // un œil de braise : le losange, son cœur, ses rayons
+  unique: [[8, 3], [9, 3], [7, 4], [10, 4], [6, 5], [11, 5], [6, 6], [11, 6], [6, 7], [11, 7], [7, 8], [10, 8], [8, 9], [9, 9], [8, 6], [9, 6], [8, 5], [9, 7], [4, 6], [13, 6], [8, 11], [9, 1]],
+}
+
+function reforgeStone(rarity) {
+  const art = new Art(18, 14)
+  const tones = STONE_TONES[rarity]
+  const spans = { 2: [6, 11], 3: [4, 13], 4: [3, 14], 5: [2, 15], 6: [2, 15], 7: [2, 15], 8: [2, 15], 9: [3, 14], 10: [4, 13], 11: [6, 11] }
+  art.rows(2, 11, (y) => spans[y], (x, y) => {
+    // (la lumière vient d'en haut à gauche : trois facettes)
+    const slope = x + y * 1.4
+    return slope < 11 ? tones.l : slope < 21 ? tones.m : tones.d
+  })
+  art.rows(10, 11, (y) => spans[y], tones.k)
+  for (const [x, y] of STONE_RUNES[rarity]) art.px(x, y, '#fff6d8')
+  art.outline()
+  // deux éclats, hors du galet
+  art.px(15, 1, '#fff6d8').px(16, 2, tones.l).px(1, 11, tones.l)
+  return art
 }
 
 /* ───────── Le décor : sapins, palissade, sol ───────── */
@@ -674,6 +788,58 @@ function artisanCaged(look, frame) {
   return art.outline()
 }
 
+/**
+ * Le cercle de runes de la table d'enchantement, en blanc : l'écran le teinte à la couleur de la
+ * pierre (c'est un masque) et le fait tourner. Huit runes sur le pourtour, un cercle pointillé dedans.
+ */
+function runeRing() {
+  const art = new Art(48, 48)
+  const white = '#ffffff'
+  const glyphs = [
+    [[0, -2], [0, -1], [0, 0], [0, 1], [0, 2], [1, -1], [2, 0]],
+    [[-1, -2], [-1, -1], [-1, 0], [-1, 1], [-1, 2], [1, -2], [1, -1], [1, 0], [1, 1], [1, 2], [0, 0]],
+    [[0, -2], [-1, -1], [1, -1], [-2, 0], [2, 0], [-1, 1], [1, 1], [0, 2]],
+    [[-1, -2], [0, -2], [1, -2], [0, -1], [0, 0], [0, 1], [-1, 2], [0, 2], [1, 2]],
+    [[-2, -2], [-1, -1], [0, 0], [1, 1], [2, 2], [2, -2], [1, -1], [-1, 1], [-2, 2]],
+    [[0, -2], [0, -1], [0, 0], [0, 1], [0, 2], [-1, 0], [-2, 1], [1, 0], [2, 1]],
+    [[-1, -2], [0, -2], [1, -2], [-1, -1], [-1, 0], [0, 0], [1, 0], [1, 1], [-1, 2], [0, 2], [1, 2]],
+    [[0, -2], [-1, -1], [1, -1], [0, 0], [0, 1], [0, 2]],
+  ]
+  glyphs.forEach((glyph, index) => {
+    const angle = (index / glyphs.length) * Math.PI * 2 - Math.PI / 2
+    const cx = 23.5 + Math.cos(angle) * 19.5
+    const cy = 23.5 + Math.sin(angle) * 19.5
+    for (const [dx, dy] of glyph) art.px(cx + dx, cy + dy, white)
+  })
+  // entre deux runes, un point ; et le cercle intérieur, en pointillés
+  for (let n = 0; n < glyphs.length; n += 1) {
+    const angle = ((n + 0.5) / glyphs.length) * Math.PI * 2 - Math.PI / 2
+    art.px(23.5 + Math.cos(angle) * 19.5, 23.5 + Math.sin(angle) * 19.5, white)
+  }
+  for (let n = 0; n < 40; n += 1) {
+    if (n % 2) continue
+    const angle = (n / 40) * Math.PI * 2
+    art.px(23.5 + Math.cos(angle) * 13.5, 23.5 + Math.sin(angle) * 13.5, white)
+  }
+  return art
+}
+
+/** L'enchanteresse sur la route : son bâton à la main, et dans l'autre un cristal éteint qui ne luit plus que par instants. */
+function enchanterIdle(frame) {
+  const art = new Art(24, 24)
+  const dip = frame === 1 || frame === 2
+  art.ellipse(12, 22.4, 6, 1.3, SHADOW)
+  // le bâton, coiffé d'un croissant
+  art.rect(4, 5, 1, 17, WOOD.m).px(4, 5, WOOD.l).px(3, 3, '#e9c46a').px(3, 4, '#e9c46a').px(4, 2, '#e9c46a').px(5, 2, '#e9c46a').px(6, 3, '#b98f3c')
+  stand(art, body(ENCHANTER), 7, 6, dip)
+  // le cristal dans la main droite : terne, une lueur de temps en temps
+  const hand = 15 + (dip ? 1 : 0)
+  const alive = frame === 3
+  crystal(art, 19, hand, alive ? ARCANE : { a: '#8d8d99', l: '#77778a', m: '#5c5c6c', d: '#44444f' })
+  if (alive) art.px(21, hand - 4, ARCANE.a).px(17, hand - 5, ARCANE.l)
+  return art.outline()
+}
+
 /* ───────── Écriture ───────── */
 
 const sheets = [
@@ -685,10 +851,12 @@ const sheets = [
   writeSheet('apothecary_ruin', [apothecaryRuin()]),
   writeSheet('workshop', [0, 1, 2, 3].map(workshop)),
   writeSheet('workshop_ruin', [workshopRuin()]),
-  writeSheet('storage', [0, 1, 2, 3].map(storage)),
-  writeSheet('storage_ruin', [storagePlot()]),
-  // le coffre seul, pour les onglets et les en-têtes
-  writeSheet('icon_chest', [storage(0).crop(13, 20, 38, 31)]),
+  writeSheet('enchanting', [0, 1, 2, 3].map(enchanting)),
+  writeSheet('enchanting_ruin', [enchantingRuin()]),
+  writeSheet('rune_ring', [runeRing()]),
+  writeSheet('trunk', [0, 1, 2, 3].map(trunk)),
+  // la malle seule, pour son onglet
+  writeSheet('icon_chest', [trunk(0).crop(0, 4, 32, 23)]),
   // les artisans sur la route : la planche pour la carte, une image pour la fenêtre de dialogue
   writeSheet('artisan_smith', [0, 1, 2, 3].map((frame) => artisanCaged(SMITH, frame))),
   writeSheet('artisan_smith_portrait', [artisanCaged(SMITH, 0)]),
@@ -696,8 +864,11 @@ const sheets = [
   writeSheet('artisan_herbalist_portrait', [artisanCaged(HERBALIST, 0)]),
   writeSheet('artisan_artificer', [0, 1, 2, 3].map((frame) => artisanIdle(ARTIFICER, frame))),
   writeSheet('artisan_artificer_portrait', [artisanIdle(ARTIFICER, 0)]),
+  writeSheet('artisan_enchanter', [0, 1, 2, 3].map(enchanterIdle)),
+  writeSheet('artisan_enchanter_portrait', [enchanterIdle(3)]),
   writeSheet('treeline', [treeline()]),
   writeSheet('palisade', [palisade()]),
   writeSheet('ground', [ground()]),
+  ...Object.keys(STONE_TONES).map((rarity) => writeSheet(`reforge_stone_${rarity}`, [reforgeStone(rarity)], { scale: 8, dir: 'assets/Icons/materials' })),
 ]
-for (const sheet of sheets) console.log(`${OUT}/${sheet.name}.svg  ${sheet.frames} image${sheet.frames > 1 ? 's' : ''} de ${sheet.width}×${sheet.height}`)
+for (const sheet of sheets) console.log(`${sheet.dir}/${sheet.name}.svg  ${sheet.frames} image${sheet.frames > 1 ? 's' : ''} de ${sheet.width}×${sheet.height}`)

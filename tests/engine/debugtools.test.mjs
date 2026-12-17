@@ -139,9 +139,11 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
         } else if (family === 'camp') {
           // (les campagnes d'essai partent d'un campement bâti : rien ne se ferme, les niveaux ne font que monter)
           const levels = Object.fromEntries(Object.entries(run.world.camp.buildings).map(([id, building]) => [id, building.level]))
-          if (name === 'up') assert.deepEqual(levels, { tent: 1, forge: 2, apothecary: 2, workshop: 2, storage: 2 }, label)
-          else assert.deepEqual(levels, { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 }, label)
-          if (name === 'mats') assert.deepEqual([me.materials.wood >= 30, me.materials.saltpeter >= 30, me.materials.boss_shard >= 3], [true, true, true], label)
+          if (name === 'up') assert.deepEqual(levels, { tent: 1, forge: 2, apothecary: 2, workshop: 2, enchanting: 2 }, label)
+          else assert.deepEqual(levels, { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 }, label)
+          if (name === 'mats') assert.deepEqual([me.materials.ether_drop >= 30, me.materials.saltpeter >= 30, me.materials.boss_shard >= 3], [true, true, true], label)
+          if (name === 'stones') assert.deepEqual(data.REFORGE_RULES.rarities.map((rarity) => me.materials[data.reforgeStoneKey(rarity)]), [3, 3, 3, 3], label)
+          if (name === 'trunk') assert.equal(engine.campStorageOf(run).used, 3, label)
         } else if (family === 'zone') {
           const boss = state.enemies.find(e => e.alive && e.templateId === name)
           const template = data.ENEMY_TEMPLATES[name]
@@ -229,17 +231,17 @@ test('les outils du campement : sur un campement nu, les artisans arrivent, puis
     const levels = () => Object.fromEntries(Object.entries(run.world.camp.buildings).map(([id, building]) => [id, building.level]))
     const first = run.world.maps[run.players.p1.mapId]
     assert.ok(first.npcs.some((npc) => npc.artisan === 'smith'), 'le forgeron est en cage sur la première carte')
-    // monter les niveaux avant les artisans : seul le coffre se bâtit
-    assert.equal(tools.runTestTool(ctx, 'camp:up').ok, true)
-    assert.deepEqual(levels(), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 1 })
+    // monter les niveaux avant les artisans : rien ne se bâtit sans eux
+    assert.match(tools.runTestTool(ctx, 'camp:up').message, /plus haut/)
+    assert.deepEqual(levels(), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 })
     const arrived = tools.runTestTool(ctx, 'camp:artisans')
-    assert.match(arrived.message, /Forge, Apothicaire, Artificier/)
-    assert.deepEqual(levels(), { tent: 1, forge: 1, apothecary: 1, workshop: 1, storage: 1 })
+    assert.match(arrived.message, /Forge, Apothicaire, Artificier, Enchantement/)
+    assert.deepEqual(levels(), { tent: 1, forge: 1, apothecary: 1, workshop: 1, enchanting: 1 })
     assert.equal(first.npcs.some((npc) => npc.artisan), false, 'sa cage a quitté la carte')
     assert.equal(first.event, null)
     assert.match(tools.runTestTool(ctx, 'camp:artisans').message, /déjà au campement/)
-    for (let n = 0; n < 4; n += 1) assert.equal(tools.runTestTool(ctx, 'camp:up').ok, true)
-    assert.deepEqual(levels(), { tent: 1, ...Object.fromEntries(['forge', 'apothecary', 'workshop', 'storage'].map((id) => [id, data.BUILDINGS[id].maxLevel])) })
+    for (let n = 0; n < 2; n += 1) assert.equal(tools.runTestTool(ctx, 'camp:up').ok, true)
+    assert.deepEqual(levels(), { tent: 1, ...Object.fromEntries(['forge', 'apothecary', 'workshop', 'enchanting'].map((id) => [id, data.BUILDINGS[id].maxLevel])) })
     assert.match(tools.runTestTool(ctx, 'camp:up').message, /plus haut/)
     assert.equal(tools.runTestTool(ctx, 'camp:inconnu').ok, false)
     assert.deepEqual(campaignProblems(engine, run), [])

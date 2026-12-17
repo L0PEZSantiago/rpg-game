@@ -53,12 +53,15 @@ test('deux ou trois personnages par étage, jamais plus — seul et à plusieurs
           seen.lostMerchants += 1
           assert.ok(state.npcs.some((npc) => npc.role === 'wandering_merchant'), `${label} : le marchand égaré est là`)
         }
-        // s'il reste de la place après ceux qui tiennent à la carte, l'artificier (il attend qu'on l'aide, à
-        // partir de la deuxième carte : le campement est nu) la prend avant les services
+        // s'il reste de la place après ceux qui tiennent à la carte, l'artisan qui attend qu'on l'aide la prend
+        // avant les services : l'artificier à partir de la deuxième carte (le campement est nu), puis lui et
+        // l'enchanteresse, un étage chacun, à partir de la troisième
         const stays = people.filter((npc) => npc.fixed || ['quest', 'hell_keeper', 'prisoner'].includes(npc.role) || (npc.role === 'wandering_merchant' && (state.modifiers ?? []).includes('lost_merchant'))).length
         if (data.MAP_ORDER.indexOf(mapId) >= 1 && people.length > stays) {
           seen.askers += 1
-          assert.ok(people.some((npc) => npc.artisan === 'artificer'), `${label} : l’artificier passe avant ${people.map((npc) => npc.role).join(', ')}`)
+          const index = data.MAP_ORDER.indexOf(mapId)
+          const asker = index < data.ARTISANS.enchanter.fromMap ? 'artificer' : ['artificer', 'enchanter'][index % 2]
+          assert.ok(people.some((npc) => npc.artisan === asker), `${label} : ${asker} passe avant ${people.map((npc) => npc.role).join(', ')}`)
         }
         // un PNJ par case, et la campagne reste valide
         assert.equal(new Set(state.npcs.map((npc) => `${npc.x},${npc.y}`)).size, state.npcs.length, `${label} : un PNJ par case`)
@@ -68,7 +71,7 @@ test('deux ou trois personnages par étage, jamais plus — seul et à plusieurs
   assert.ok(seen.counts.has(2) && seen.counts.has(3), `des étages à deux et à trois personnages (${[...seen.counts]})`)
   assert.ok(seen.objects > 0, 'forges, autels et cercles se posent toujours en plus')
   assert.ok(seen.lostMerchants > 0, 'la règle du marchand égaré se tire encore')
-  assert.ok(seen.askers > 100, `l’artificier a eu sa place sur ${seen.askers} étages`)
+  assert.ok(seen.askers > 100, `l’artificier ou l’enchanteresse ont eu leur place sur ${seen.askers} étages`)
   const [{ run }] = tour(2, 5, 3)
   assert.deepEqual(campaignProblems(game.engine, run), [])
 })

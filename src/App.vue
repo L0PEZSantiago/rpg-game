@@ -12,6 +12,8 @@ import {
   MATERIAL_PRICES,
   QUESTS,
   RARITIES,
+  REFORGE_RULES,
+  reforgeStoneKey,
   RATIONS,
   RECIPES,
   RESOURCE_TABLE,
@@ -54,6 +56,7 @@ import ForgeBench from './ui/components/ForgeBench.vue'
 import ToolBench from './ui/components/ToolBench.vue'
 import BuildingWorks from './ui/components/BuildingWorks.vue'
 import CampChest from './ui/components/CampChest.vue'
+import EnchantBench from './ui/components/EnchantBench.vue'
 import RecipePicker from './ui/components/RecipePicker.vue'
 import ItemPicker from './ui/components/ItemPicker.vue'
 import ItemSheet from './ui/components/ItemSheet.vue'
@@ -122,6 +125,7 @@ import {
   campBatchOf,
   recipeLockOf,
   campStorageOf,
+  reforgePlanOf,
 } from './game/engine'
 import {
   MAX_CAMPAIGNS,
@@ -2358,6 +2362,10 @@ const MATERIAL_ICONS = {
   ancient_bone:       { path: '/assets/Icons/materials/ancient_bone.svg' },
   queen_silk:         { path: '/assets/Icons/materials/queen_silk.svg' },
   jeweler_loupe:      { path: '/assets/Icons/materials/jeweler_loupe.svg' },
+  reforge_stone_epic:      { path: '/assets/Icons/materials/reforge_stone_epic.svg' },
+  reforge_stone_legendary: { path: '/assets/Icons/materials/reforge_stone_legendary.svg' },
+  reforge_stone_mythic:    { path: '/assets/Icons/materials/reforge_stone_mythic.svg' },
+  reforge_stone_unique:    { path: '/assets/Icons/materials/reforge_stone_unique.svg' },
   bomb:               { path: '/assets/Icons/tools/bomb.svg' },
 }
 
@@ -8359,18 +8367,22 @@ const CAMP_SECTIONS = {
   ],
   apothecary: [{ id: 'craft', label: 'Fioles', icon: '/assets/Icons/life_potion.png' }, CAMP_WORKS],
   workshop: [{ id: 'bombs', label: 'Poudre', icon: BOMB_ICON }, CAMP_WORKS],
-  storage: [{ id: 'chest', label: 'Coffre', icon: '/assets/sprites/camp/icon_chest.svg' }, CAMP_WORKS],
+  enchanting: [{ id: 'reforge', label: 'Refonte', icon: '/assets/Icons/materials/reforge_stone_epic.svg' }, CAMP_WORKS],
+  // (la vieille malle n'est pas un bâtiment : elle n'a ni niveau ni chantier)
+  trunk: [{ id: 'chest', label: 'Malle', icon: '/assets/sprites/camp/icon_chest.svg' }],
 }
+/** La vieille malle : ce que contenait le coffre commun d'une ancienne campagne. Elle disparaît une fois vidée. */
+const CAMP_TRUNK = { id: 'trunk', name: 'Malle', sprite: '/assets/sprites/camp/trunk.svg', frames: 4 }
 /** L'image de chaque bâtiment : debout (une planche animée), et en ruine ou en terrain vide. */
 const CAMP_SPRITES = {
   tent: { built: '/assets/sprites/camp/tent.svg', frames: 4 },
   forge: { built: '/assets/sprites/camp/forge.svg', frames: 4, ruin: '/assets/sprites/camp/forge_ruin.svg' },
   apothecary: { built: '/assets/sprites/camp/apothecary.svg', frames: 4, ruin: '/assets/sprites/camp/apothecary_ruin.svg' },
   workshop: { built: '/assets/sprites/camp/workshop.svg', frames: 4, ruin: '/assets/sprites/camp/workshop_ruin.svg' },
-  storage: { built: '/assets/sprites/camp/storage.svg', frames: 4, ruin: '/assets/sprites/camp/storage_ruin.svg' },
+  enchanting: { built: '/assets/sprites/camp/enchanting.svg', frames: 4, ruin: '/assets/sprites/camp/enchanting_ruin.svg' },
 }
 // (du fond de la clairière vers le devant : ce qui est devant se dessine par-dessus)
-const CAMP_SPOT_ORDER = ['forge', 'workshop', 'apothecary', 'tent', 'storage']
+const CAMP_SPOT_ORDER = ['forge', 'workshop', 'apothecary', 'tent', 'enchanting']
 
 function campSpriteOf(id, built) {
   const art = CAMP_SPRITES[id]
@@ -8380,6 +8392,13 @@ function campSpriteOf(id, built) {
 /** La clairière : chaque emplacement, bâti ou non, et ce qu'on peut y faire. */
 const campSpotsView = computed(() => {
   if (!run.value || !hero.value) return []
+  const trunk = campStorageOf(run.value).used > 0
+    ? [{ id: CAMP_TRUNK.id, name: CAMP_TRUNK.name, level: 1, maxLevel: 1, built: true, open: true, sprite: CAMP_TRUNK.sprite, frames: CAMP_TRUNK.frames, line: '', ready: false }]
+    : []
+  return [...campBuildingSpots(), ...trunk]
+})
+
+function campBuildingSpots() {
   return CAMP_SPOT_ORDER.map((id) => {
     const def = BUILDINGS[id]
     const plan = buildingPlanOf(run.value, heroId.value, id)
@@ -8390,7 +8409,7 @@ const campSpotsView = computed(() => {
       level: plan.level,
       maxLevel: def.maxLevel,
       built,
-      // (un bâtiment à artisan reste fermé tant que l'artisan n'est pas là ; le coffre, lui, se bâtit)
+      // (un bâtiment reste fermé tant que son artisan n'est pas là)
       open: built || Boolean(def.build),
       ...campSpriteOf(id, built),
       line: def.locked ?? '',
@@ -8398,12 +8417,14 @@ const campSpotsView = computed(() => {
       ready: plan.next != null && Object.entries(plan.missing).every(([material, needed]) => (plan.mine[material] ?? 0) >= needed),
     }
   })
-})
+}
 
-/** Le bâtiment où l'on est entré, pour le bandeau du campement. */
+/** Le bâtiment où l'on est entré (ou la vieille malle), pour le bandeau du campement. */
 const campSpotView = computed(() => {
+  if (!run.value) return null
+  if (campSpot.value === CAMP_TRUNK.id) return campStorageOf(run.value).used > 0 ? { id: CAMP_TRUNK.id, name: CAMP_TRUNK.name, level: 1, maxLevel: 1 } : null
   const def = BUILDINGS[campSpot.value]
-  if (!def || !run.value) return null
+  if (!def) return null
   return { id: def.id, name: def.name, level: buildingLevelOf(run.value, def.id), maxLevel: def.maxLevel }
 })
 
@@ -8513,17 +8534,64 @@ async function handleContribute(buildingId) {
   persistRun()
 }
 
-/** Le coffre du campement et le sac de celui qui regarde. */
+/** La vieille malle du campement et le sac de celui qui regarde. */
 const chestView = computed(() => {
   if (!run.value || !hero.value) return null
   const storage = campStorageOf(run.value)
   return {
-    slots: storage.slots,
     used: storage.used,
     items: storage.items.map((item) => ({ ...inventorySlotView(item), isNew: false, upgrade: false })),
     bag: hero.value.inventory.map((item) => ({ ...inventorySlotView(item), isNew: false })),
   }
 })
+
+/* ───────── La table d'enchantement ───────── */
+/** Les pièces qu'on peut refondre : celles dont la rareté porte des bonus aléatoires. */
+const enchantItemsView = computed(() => benchItemsView.value.filter((item) => REFORGE_RULES.rarities.includes(item.rarity)))
+/** Ce que la table peut faire de la pièce choisie (null : rien de choisi, ou une pièce qu'on ne refond pas). */
+const enchantPlan = computed(() => {
+  // (la table relit la pièce à chaque refonte : `hero` change, la vue suit)
+  if (!run.value || !hero.value || !forgeSelectedItemId.value) return null
+  return reforgePlanOf(run.value, heroId.value, forgeSelectedItemId.value)
+})
+const enchantDetailView = computed(() => {
+  const item = forgeSelectedItem.value
+  const plan = enchantPlan.value
+  if (!item || !plan) return null
+  return { ...inventorySlotView(item), isNew: false, upgrade: false, lines: plan.lines, canLock: plan.canLock }
+})
+const enchantStonesView = computed(() =>
+  (enchantPlan.value?.stones ?? REFORGE_RULES.rarities.map((rarity) => ({ rarity, material: reforgeStoneKey(rarity), owned: hero.value?.materials?.[reforgeStoneKey(rarity)] ?? 0, fits: false }))).map((stone) => ({
+    rarity: stone.rarity,
+    label: MATERIAL_LABELS[stone.material] ?? stone.material,
+    icon: MATERIAL_ICONS[stone.material]?.path ?? '',
+    color: rarityColor(stone.rarity),
+    owned: stone.owned,
+    fits: stone.fits,
+  })),
+)
+/** La réponse du moteur à la dernière refonte demandée : la table attend sa venue pour montrer les nouveaux bonus. */
+const enchantResult = ref(null)
+let enchantSeq = 0
+
+async function handleReforge({ stone, lock }) {
+  if (!run.value || !forgeSelectedItemId.value) return
+  const result = await act('reforgeItem', forgeSelectedItemId.value, stone, lock ?? null)
+  enchantSeq += 1
+  enchantResult.value = { seq: enchantSeq, ok: Boolean(result?.ok) }
+  if (!result?.ok) {
+    if (result?.reason) setInfo(result.reason)
+    playSfx('deny')
+  }
+  persistRun()
+}
+
+async function handleChooseReforge(index) {
+  if (!run.value) return
+  const result = await act('chooseReforge', index === 1 ? 1 : 0)
+  if (!result?.ok && result?.reason) setInfo(result.reason)
+  persistRun()
+}
 
 const chestMoved = ref('')
 let chestMovedTimer = null
@@ -9593,7 +9661,21 @@ onBeforeUnmount(() => {
 
       <BuildingWorks v-else-if="hubTab === 'works' && worksView" :works="worksView" :flash="worksFlash === worksView.id" @give="handleContribute" />
 
-      <CampChest v-else-if="hubTab === 'chest' && chestView" :chest="chestView" :moved="chestMoved" @store="moveChestItem('storeItem', $event)" @take="moveChestItem('takeStoredItem', $event)" />
+      <CampChest v-else-if="hubTab === 'chest' && chestView" :chest="chestView" :moved="chestMoved" @take="moveChestItem('takeStoredItem', $event)" />
+
+      <div v-else-if="hubTab === 'reforge'" class="camp-forge">
+        <EnchantBench
+          :items="enchantItemsView"
+          :selected-id="enchantDetailView?.id ?? null"
+          :detail="enchantDetailView"
+          :stones="enchantStonesView"
+          :pending="enchantPlan?.pending ?? null"
+          :result="enchantResult"
+          @select="forgeSelectedItemId = $event"
+          @reforge="handleReforge"
+          @choose="handleChooseReforge"
+        />
+      </div>
 
       <div v-else-if="hubTab === 'character'" class="camp-home">
         <CharacterSheet

@@ -404,8 +404,8 @@ export function campaignProblems(engine, run) {
   }
 
   // le campement : tous les bâtiments connus, à un niveau possible ; un chantier ne garde que ce que
-  // demande le niveau suivant ; un objet n'est qu'une fois dans le coffre ; un artisan installé n'est
-  // plus sur aucune carte (les places du coffre : voir camp.test.mjs)
+  // demande le niveau suivant ; un objet n'est qu'une fois dans la vieille malle ; un artisan installé
+  // n'est plus sur aucune carte
   const camp = run.world.camp
   if (!camp?.buildings || !Array.isArray(camp.storage)) fail('pas de campement')
   else {
@@ -421,7 +421,7 @@ export function campaignProblems(engine, run) {
         if (!(given > 0) || given > (plan.cost[material] ?? 0)) fail(`campement : ${id} a reçu ${given} ${material} pour ${plan.cost[material] ?? 0}`)
       }
     }
-    if (new Set(camp.storage.map((item) => item.id)).size !== camp.storage.length) fail('campement : objet en double dans le coffre')
+    if (new Set(camp.storage.map((item) => item.id)).size !== camp.storage.length) fail('campement : objet en double dans la malle')
   }
 
   for (const [mapId, state] of Object.entries(run.world.maps ?? {})) {

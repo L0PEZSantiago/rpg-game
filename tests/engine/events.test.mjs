@@ -513,6 +513,11 @@ function siegeFoes(run, pid = 'p1') {
   return engine.combatFoes(battle).map((foe) => ({ ...foe, onMap: state.enemies.find((enemy) => enemy.id === foe.enemyRefId) }))
 }
 
+/** Les pierres de refonte de `me`, une entrée par pierre. */
+function reforgeStones(me) {
+  return Object.entries(me.materials).flatMap(([material, owned]) => (material.startsWith('reforge_stone_') ? new Array(owned).fill(material) : []))
+}
+
 /** Donne la main à `pid` dans son combat (les ennemis, désarmés, jouent s'il le faut ; les alliés passent). */
 function handTo(run, pid) {
   const { engine } = game
@@ -683,6 +688,12 @@ test('autel à défendre : les vagues s’enchaînent dans le même combat, sans
   assert.equal(modal.gold, me.gold - goldBefore, 'l’or des six combats')
   assert.ok(modal.items.length >= 1, 'la pièce du meneur')
   assert.ok(modal.xp > 0)
+  // l'autel laisse une pierre de refonte à celui qui l'a défendu, à la rareté de l'étage : dans sa bourse, au bilan, au journal
+  const stones = reforgeStones(me)
+  assert.equal(stones.length, 1, 'une pierre, une seule')
+  assert.ok(Object.keys(game.data.reforgeWeightsAt(game.data.MAP_ORDER.indexOf(mapId))).includes(stones[0].replace('reforge_stone_', '')), stones[0])
+  assert.deepEqual(modal.materials.filter((entry) => entry.material.startsWith('reforge_stone_')), [{ material: stones[0], quantity: 1 }])
+  assert.ok(me.eventLog.some((line) => /L’autel te laisse une pierre de refonte/.test(line)))
   assert.deepEqual(campaignProblems(engine, run), [])
 
   // amoindri : 70 % de la vie et 85 % de l'attaque du vrai boss
@@ -819,6 +830,32 @@ test('autel à plusieurs : un allié rejoint le siège par l’autel, les vagues
   assert.equal(engine.combatOf(run, 'p1'), null)
   assert.equal(state.chests.at(-1).rarityBias, 'legendary')
   assert.ok(!state.bossDefeated)
+  // la pierre de refonte de l'autel : à celui qui l'a défendu jusqu'au bout, pas à celui qui a fui
+  assert.deepEqual([reforgeStones(run.players.p1).length, reforgeStones(run.players.p2).length], [1, 0])
+  assert.deepEqual(campaignProblems(engine, run), [])
+})
+
+test('autel à plusieurs : chacun de ceux qui l’ont défendu reçoit sa pierre de refonte', () => {
+  const { engine } = game
+  const { run, state, event } = withEvent('altar', 2)
+  const npc = state.npcs.find((entry) => entry.id === event.npcId)
+  for (const enemy of state.enemies.filter((entry) => !entry.isBoss)) Object.assign(enemy, { x: -40, y: -40 })
+  standBeside(run, 'p1', npc)
+  for (const pid of ['p1', 'p2']) engine.syncVitals(run, pid, true)
+  assert.equal(engine.defendAltar(run, 'p1', npc.id).ok, true)
+  run.players.p2.position = { ...run.players.p1.position }
+  assert.equal(engine.defendAltar(run, 'p2', npc.id).ok, true)
+  for (let guard = 0; guard < 12 && event.status === 'active'; guard += 1) {
+    for (const foe of siegeFoes(run)) fell(run, foe.enemyRefId)
+  }
+  assert.equal(event.status, 'done')
+  for (const pid of ['p1', 'p2']) {
+    const me = run.players[pid]
+    const stones = reforgeStones(me)
+    assert.equal(stones.length, 1, `${pid} : une pierre, une seule`)
+    assert.ok(me.pendingLootModal.materials.some((entry) => entry.material === stones[0] && entry.quantity === 1), `${pid} : son bilan la montre`)
+    assert.ok(me.eventLog.some((line) => /L’autel te laisse une pierre de refonte/.test(line)))
+  }
   assert.deepEqual(campaignProblems(engine, run), [])
 })
 

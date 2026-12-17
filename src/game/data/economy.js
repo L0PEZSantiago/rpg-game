@@ -164,6 +164,10 @@ export const MATERIAL_LABELS = {
   revive_charm: 'Idole de renaissance',
   resurrection_stone: 'Pierre de résurrection',
   jeweler_loupe: 'Loupe de sertisseur',
+  reforge_stone_epic: 'Pierre de refonte épique',
+  reforge_stone_legendary: 'Pierre de refonte légendaire',
+  reforge_stone_mythic: 'Pierre de refonte mythique',
+  reforge_stone_unique: 'Pierre de refonte unique',
   // (rangée à la ceinture, pas avec les matériaux : voir BELT_MATERIALS)
   bomb: 'Bombe',
 }
@@ -768,6 +772,39 @@ export const RARITY_BONUS_RULES = {
   legendary: { min: 1, max: 2, secondChance: 0.36 },
   mythic: { min: 3, max: 3 },
   unique: { min: 5, max: 5 },
+}
+
+/*
+ * Les pierres de refonte : elles défont les bonus aléatoires d'une pièce et en tirent de nouveaux,
+ * à la table d'enchantement du campement. Une pierre vaut pour les pièces de sa rareté et en dessous.
+ *   rarities   : les raretés qui ont des bonus aléatoires (RARITY_BONUS_RULES), de la plus basse à la plus haute
+ *   dropChance : la chance d'en trouver une sur un boss vaincu, et dans un coffre ouvert (l'utilisateur : 5 %)
+ *   byMap      : la rareté de la pierre trouvée, selon le rang de la carte (`fromIndex` : 0 pour la première).
+ *                Cartes 1 à 3, 4 à 8, 9 à 14, puis 15 et au-delà. Parts proposées par Claude.
+ */
+export const REFORGE_RULES = Object.freeze({
+  rarities: Object.freeze(['epic', 'legendary', 'mythic', 'unique']),
+  dropChance: 0.05,
+  byMap: Object.freeze([
+    Object.freeze({ fromIndex: 0, weights: Object.freeze({ epic: 85, legendary: 15 }) }),
+    Object.freeze({ fromIndex: 3, weights: Object.freeze({ epic: 55, legendary: 35, mythic: 10 }) }),
+    Object.freeze({ fromIndex: 8, weights: Object.freeze({ epic: 30, legendary: 40, mythic: 25, unique: 5 }) }),
+    Object.freeze({ fromIndex: 14, weights: Object.freeze({ epic: 15, legendary: 35, mythic: 35, unique: 15 }) }),
+  ]),
+})
+
+/** Le matériau qu'est la pierre de refonte de la rareté `rarity`. */
+export function reforgeStoneKey(rarity) {
+  return `reforge_stone_${rarity}`
+}
+
+/** Les parts des raretés de pierre à la carte de rang `mapIndex`. */
+export function reforgeWeightsAt(mapIndex) {
+  let weights = REFORGE_RULES.byMap[0].weights
+  for (const step of REFORGE_RULES.byMap) {
+    if (mapIndex >= step.fromIndex) weights = step.weights
+  }
+  return weights
 }
 
 export const EQUIPMENT_BONUS_POOL = [

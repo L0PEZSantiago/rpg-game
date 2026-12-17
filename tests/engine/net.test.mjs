@@ -1201,7 +1201,7 @@ test('blocs chez un invité : il pousse, il tire, il touche la rune — par l’
   host.close()
 })
 
-test('campement chez un invité : il libère le forgeron, aide l’artificier, apporte au chantier et se sert du coffre commun, par l’hôte', async () => {
+test('campement chez un invité : il libère le forgeron, aide l’artificier, apporte au chantier, refond une pièce et vide la vieille malle, par l’hôte', async () => {
   await modules()
   const { engine, data } = game
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal', camp: 'bare' })
@@ -1211,8 +1211,9 @@ test('campement chez un invité : il libère le forgeron, aide l’artificier, a
   const me = () => holder.run.players.p2
   const camp = () => holder.run.world.camp
   const levels = (source) => Object.fromEntries(Object.entries(source.world.camp.buildings).map(([id, building]) => [id, building.level]))
-  for (const name of ['helpArtisan', 'contributeToBuilding', 'storeItem', 'takeStoredItem']) assert.ok(net.GUEST_ACTIONS.has(name), `${name} est ouverte aux invités`)
-  assert.deepEqual(levels(mirror.run), { tent: 1, forge: 0, apothecary: 0, workshop: 0, storage: 0 }, 'l’invité voit le campement nu')
+  for (const name of ['helpArtisan', 'contributeToBuilding', 'takeStoredItem', 'reforgeItem', 'chooseReforge']) assert.ok(net.GUEST_ACTIONS.has(name), `${name} est ouverte aux invités`)
+  assert.equal(net.GUEST_ACTIONS.has('storeItem'), false, 'plus de stockage commun')
+  assert.deepEqual(levels(mirror.run), { tent: 1, forge: 0, apothecary: 0, workshop: 0, enchanting: 0 }, 'l’invité voit le campement nu')
 
   // le forgeron est en cage sur la première carte : l'invité se place devant, la clé trouvée, et ouvre
   const first = holder.run.world.maps[me().mapId]
@@ -1250,44 +1251,73 @@ test('campement chez un invité : il libère le forgeron, aide l’artificier, a
   assert.deepEqual([me().materials.saltpeter, holder.run.players.p1.materials.saltpeter, mirror.run.players.p2.materials.saltpeter], [6 - data.ARTISANS.artificer.wants.saltpeter, 9, 6 - data.ARTISANS.artificer.wants.saltpeter])
   assert.equal(levels(mirror.run).workshop, 1)
 
-  // le chantier du coffre : pas depuis la carte ; au campement, il n'apporte que ses matériaux à lui
-  const cost = data.BUILDINGS.storage.levels[1].cost
-  Object.assign(me().materials, { wood: 6, ore: 1 })
-  Object.assign(holder.run.players.p1.materials, { wood: 50, ore: 50 })
+  // le chantier de la table d'enchantement (ouverte par l'enchanteresse) : pas depuis la carte ; au campement, il n'apporte que ses matériaux à lui
+  engine.unlockBuilding(holder.run, 'enchanting')
+  const cost = data.BUILDINGS.enchanting.levels[2].cost
+  for (const material of Object.keys(cost)) {
+    me().materials[material] = 0
+    holder.run.players.p1.materials[material] = 50
+  }
+  Object.assign(me().materials, { ether_drop: 6, gem: 1 })
   host.flush()
-  assert.equal((await guest.act('contributeToBuilding', ['storage'])).ok, false, 'les chantiers se mènent au campement')
+  assert.equal((await guest.act('contributeToBuilding', ['enchanting'])).ok, false, 'les chantiers se mènent au campement')
   engine.enterHub(holder.run, 'p2', null)
   engine.enterHub(holder.run, 'p1', null)
   host.flush()
-  assert.equal((await guest.act('contributeToBuilding', [{ id: 'storage' }])).ok, false)
-  const part = await guest.act('contributeToBuilding', ['storage', 'p1'])
-  assert.deepEqual([part.ok, part.built, part.given], [true, false, { wood: 6, ore: 1 }])
-  assert.deepEqual([camp().buildings.storage.paid, me().materials.wood, me().materials.ore, holder.run.players.p1.materials.wood], [{ wood: 6, ore: 1 }, 0, 0, 50])
-  assert.deepEqual(mirror.run.world.camp.buildings.storage.paid, { wood: 6, ore: 1 }, 'sa copie voit ce que le groupe a apporté')
-  assert.equal((await guest.act('contributeToBuilding', ['storage'])).ok, false, 'plus rien à apporter')
-  // l'hôte finit : le coffre est bâti chez les deux
-  const done = engine.contributeToBuilding(holder.run, 'p1', 'storage')
-  assert.deepEqual([done.ok, done.built, done.given], [true, true, { wood: cost.wood - 6, ore: cost.ore - 1 }])
+  assert.equal((await guest.act('contributeToBuilding', [{ id: 'enchanting' }])).ok, false)
+  const part = await guest.act('contributeToBuilding', ['enchanting', 'p1'])
+  assert.deepEqual([part.ok, part.built, part.given], [true, false, { ether_drop: 6, gem: 1 }])
+  assert.deepEqual([camp().buildings.enchanting.paid, me().materials.ether_drop, me().materials.gem, holder.run.players.p1.materials.ether_drop], [{ ether_drop: 6, gem: 1 }, 0, 0, 50])
+  assert.deepEqual(mirror.run.world.camp.buildings.enchanting.paid, { ether_drop: 6, gem: 1 }, 'sa copie voit ce que le groupe a apporté')
+  assert.equal((await guest.act('contributeToBuilding', ['enchanting'])).ok, false, 'plus rien à apporter')
+  // l'hôte finit : la table monte au niveau 2 chez les deux
+  const done = engine.contributeToBuilding(holder.run, 'p1', 'enchanting')
+  assert.deepEqual([done.ok, done.built, done.given], [true, true, { ether_drop: cost.ether_drop - 6, gem: cost.gem - 1, mist_crystal: cost.mist_crystal }])
   host.flush()
-  await until(() => levels(mirror.run).storage === 1, 'le coffre bâti chez l’invité')
+  await until(() => levels(mirror.run).enchanting === 2, 'la table de niveau 2 chez l’invité')
 
-  // le coffre commun : il range un objet à lui, jamais celui d'un autre ; il reprend ce que l'hôte a rangé
+  // la refonte : sa pièce, sa pierre — jamais celles de l'hôte
+  const stone = data.reforgeStoneKey('unique')
   const mine = engine.buildUniqueItem(holder.run, 'p2', 'weapon')
   const hers = engine.buildUniqueItem(holder.run, 'p1', 'armor')
   me().inventory.push(mine)
   holder.run.players.p1.inventory.push(hers)
+  me().materials[stone] = 0
+  holder.run.players.p1.materials[stone] = 5
   host.flush()
-  assert.equal((await guest.act('storeItem', [hers.id])).ok, false, 'l’objet de l’hôte n’est pas dans son sac')
-  assert.equal((await guest.act('storeItem', [{ id: mine.id }])).ok, false)
-  const stored = await guest.act('storeItem', [mine.id, 'p1'])
-  assert.equal(stored.ok, true)
-  assert.deepEqual([camp().storage.map((item) => item.id), me().inventory.some((item) => item.id === mine.id)], [[mine.id], false])
-  assert.equal(engine.storeItem(holder.run, 'p1', hers.id).ok, true)
+  assert.equal((await guest.act('reforgeItem', [mine.id, 'unique'])).ok, false, 'les pierres de l’hôte ne comptent pas')
+  me().materials[stone] = 2
   host.flush()
-  await until(() => mirror.run.world.camp.storage.length === 2, 'le coffre à deux objets chez l’invité')
-  const taken = await guest.act('takeStoredItem', [hers.id])
+  assert.equal((await guest.act('reforgeItem', [hers.id, 'unique'])).ok, false, 'la pièce de l’hôte n’est pas la sienne')
+  assert.equal((await guest.act('reforgeItem', [{ id: mine.id }, 'unique'])).ok, false, 'un identifiant, rien d’autre')
+  const old = [...mine.affixes]
+  const lock = Object.keys(mine.bonusStats)[0]
+  const reforged = await guest.act('reforgeItem', [mine.id, 'unique', lock, 'p1'])
+  assert.deepEqual([reforged.ok, reforged.kept, reforged.before, reforged.choose], [true, lock, old, false])
+  assert.deepEqual([me().materials[stone], holder.run.players.p1.materials[stone], mine.affixes[0], mine.affixes.length], [1, 5, old[0], 5])
+  assert.notDeepEqual(mine.affixes, old)
+  await until(() => JSON.stringify(mirror.run.players.p2.inventory.find((item) => item.id === mine.id)?.affixes) === JSON.stringify(mine.affixes), 'sa copie voit les nouveaux bonus')
+  // au niveau 3, le second tirage se choisit aussi par l'hôte
+  camp().buildings.enchanting.level = 3
+  host.flush()
+  const twice = await guest.act('reforgeItem', [mine.id, 'unique', { key: lock }])
+  assert.deepEqual([twice.ok, twice.choose, twice.rolls.length, twice.kept], [true, true, 2, undefined], 'un bonus à garder se désigne par son nom, rien d’autre')
+  const chosen = await guest.act('chooseReforge', ['1'])
+  assert.deepEqual([chosen.ok, chosen.kept, mine.affixes], [true, 0, twice.rolls[0]], 'le premier tirage ou le second, rien d’autre : le reste vaut le premier')
+  assert.equal((await guest.act('chooseReforge', [1])).ok, false, 'plus rien à choisir')
+  assert.equal(me().materials[stone], 0)
+
+  // la vieille malle d'une ancienne campagne : il y reprend ce qu'il veut, et ne peut rien y ranger
+  camp().storage.push(hers)
+  holder.run.players.p1.inventory = holder.run.players.p1.inventory.filter((item) => item.id !== hers.id)
+  host.flush()
+  await until(() => mirror.run.world.camp.storage.length === 1, 'la malle chez l’invité')
+  assert.equal((await guest.act('storeItem', [mine.id])).ok, false, 'on ne range plus rien')
+  assert.equal(me().inventory.some((item) => item.id === mine.id), true)
+  assert.equal((await guest.act('takeStoredItem', [{ id: hers.id }])).ok, false)
+  const taken = await guest.act('takeStoredItem', [hers.id, 'p1'])
   assert.equal(taken.ok, true)
-  assert.deepEqual([camp().storage.map((item) => item.id), me().inventory.some((item) => item.id === hers.id), holder.run.players.p1.inventory.some((item) => item.id === hers.id)], [[mine.id], true, false])
+  assert.deepEqual([camp().storage, me().inventory.some((item) => item.id === hers.id)], [[], true])
   assert.equal((await guest.act('takeStoredItem', [hers.id])).ok, false, 'on ne reprend pas deux fois le même objet')
   assert.deepEqual(mirror.run, sharedView(holder.run))
   host.close()

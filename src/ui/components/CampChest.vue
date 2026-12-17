@@ -2,27 +2,27 @@
 import ItemSlot from './ItemSlot.vue'
 
 /**
- * Le coffre du campement, commun au groupe : ce qu'il contient, et le sac de celui qui regarde.
- * On touche un objet pour le faire passer de l'un à l'autre.
+ * La vieille malle du campement : ce que contenait le coffre commun d'une ancienne campagne, et le
+ * sac de celui qui regarde. On touche un objet de la malle pour le reprendre ; on n'y range plus rien.
  *
- *   chest : { slots, used, items: [fiche d'objet], bag: [fiche d'objet] }
- *   moved : l'identifiant de l'objet qui vient de changer de côté (sa case s'illumine)
+ *   chest : { used, items: [fiche d'objet], bag: [fiche d'objet] }
+ *   moved : l'identifiant de l'objet qui vient d'arriver dans le sac (sa case s'illumine)
  */
 defineProps({
   chest: { type: Object, required: true },
   moved: { type: String, default: '' },
 })
 
-const emit = defineEmits(['store', 'take'])
+const emit = defineEmits(['take'])
 </script>
 
 <template>
   <div class="chest">
-    <section class="chest__side rpg-well-dark" aria-label="Coffre commun">
+    <section class="chest__side rpg-well-dark" aria-label="Vieille malle">
       <header class="chest__head">
         <img src="/assets/sprites/camp/icon_chest.svg" alt="" />
-        <strong>Coffre</strong>
-        <span class="rpg-chip chest__count" :class="{ 'is-full': chest.used >= chest.slots }">{{ chest.used }} / {{ chest.slots }}</span>
+        <strong>Malle</strong>
+        <span class="rpg-chip chest__count">{{ chest.used }}</span>
       </header>
       <div class="chest__grid rpg-scroll">
         <ItemSlot
@@ -35,7 +35,7 @@ const emit = defineEmits(['store', 'take'])
           data-sfx="none"
           @click="emit('take', item.id)"
         />
-        <ItemSlot v-for="n in Math.max(0, chest.slots - chest.items.length)" :key="`vide-${n}`" as="span" />
+        <ItemSlot v-for="n in Math.max(0, 6 - chest.items.length)" :key="`vide-${n}`" as="span" />
       </div>
     </section>
 
@@ -45,17 +45,7 @@ const emit = defineEmits(['store', 'take'])
         <strong>Sac</strong>
       </header>
       <div class="chest__grid rpg-scroll">
-        <ItemSlot
-          v-for="item in chest.bag"
-          :key="item.id"
-          :item="item"
-          :class="{ 'is-moved': moved === item.id }"
-          :dim="chest.used >= chest.slots"
-          :label="`Ranger : ${item.name}`"
-          v-tip="item.name"
-          data-sfx="none"
-          @click="emit('store', item.id)"
-        />
+        <ItemSlot v-for="item in chest.bag" :key="item.id" as="span" :item="item" :class="{ 'is-moved': moved === item.id }" v-tip="item.name" />
         <ItemSlot v-for="n in Math.max(0, 6 - chest.bag.length)" :key="`vide-${n}`" as="span" />
       </div>
     </section>
@@ -103,10 +93,6 @@ const emit = defineEmits(['store', 'take'])
 .chest__count {
   margin-left: auto;
   font: 700 1rem/1.2 var(--font-ui);
-}
-
-.chest__count.is-full {
-  color: var(--hp-hi);
 }
 
 .chest__grid {

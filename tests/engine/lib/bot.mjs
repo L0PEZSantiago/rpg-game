@@ -373,7 +373,7 @@ export function createBot({ session: S, data, rng }) {
     return ['appendLog', S.call('appendLog', `note ${int(1, 999)}`)]
   }
 
-  /** Au campement : un chantier (avec, parfois, de quoi le payer), ou le coffre commun. */
+  /** Au campement : un chantier (avec, parfois, de quoi le payer), une refonte, ou la vieille malle. */
   function campStep() {
     const me = S.me()
     if (roll(0.5)) {
@@ -385,9 +385,14 @@ export function createBot({ session: S, data, rng }) {
       return ['contributeToBuilding', [id, plan?.next ?? null, S.call('contributeToBuilding', id)?.ok ?? null, S.call('buildingLevelOf', id)]]
     }
     const storage = S.call('campStorageOf')
-    if (roll(0.5)) {
-      const item = pick(me.inventory)
-      return ['storeItem', [storage.slots, item ? S.call('storeItem', item.id)?.ok ?? null : null]]
+    if (roll(0.6)) {
+      // une refonte : une pièce au hasard (portée ou dans le sac), une pierre au hasard — qu'il a parfois —, un bonus gardé de temps en temps
+      const item = pick([...me.inventory, ...Object.values(me.equipment ?? {})].filter((entry) => entry?.kind === 'equipment'))
+      const rarity = pick(data.REFORGE_RULES.rarities)
+      if (roll(0.5)) me.materials[data.reforgeStoneKey(rarity)] = (me.materials[data.reforgeStoneKey(rarity)] ?? 0) + 1
+      if (me.pendingReforge && roll(0.5)) return ['chooseReforge', [S.call('chooseReforge', int(0, 1))?.ok ?? null]]
+      const lock = roll(0.3) ? pick(Object.keys(item?.bonusStats ?? {})) ?? null : null
+      return ['reforgeItem', [rarity, item ? S.call('reforgeItem', item.id, rarity, lock)?.ok ?? null : null]]
     }
     const item = pick(storage.items)
     return ['takeStoredItem', [storage.used, item ? S.call('takeStoredItem', item.id)?.ok ?? null : null]]

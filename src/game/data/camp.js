@@ -3,7 +3,7 @@
  * tout le monde en profite et chacun peut apporter des matériaux.
  *
  * Un bâtiment s'ouvre (niveau 1) quand son artisan rejoint le campement — on le sauve de sa cage
- * sur une carte, ou on lui rend le service qu'il demande — ou, pour le coffre, quand on l'a bâti.
+ * sur une carte, ou on lui rend le service qu'il demande.
  * Il monte ensuite de niveau avec des matériaux, de plus en plus lointains : pas d'or. Le niveau 2
  * de la forge demande l'obsidienne de la carte 3, le niveau 3 le cristal de brume de la carte 6 :
  * ce sont eux qui ouvrent les recettes rares, puis épiques et légendaires (data/economy.js).
@@ -58,6 +58,20 @@ export const ARTISANS = Object.freeze({
     // (ce qu'il dit quand on revient le voir les mains vides)
     again: 'Alors, ce salpêtre ? Il blanchit les parois, on ne voit que lui.',
     freed: 'Odran l’Artificier monte son atelier au campement.',
+  }),
+  // (carte, matériau et quantité proposés par Claude : l'éther ne se trouve qu'à partir de la troisième carte)
+  enchanter: Object.freeze({
+    id: 'enchanter',
+    sprite: '/assets/sprites/camp/artisan_enchanter.svg',
+    portrait: '/assets/sprites/camp/artisan_enchanter_portrait.svg',
+    name: 'Ysolde l’Enchanteresse',
+    building: 'enchanting',
+    way: 'quest',
+    fromMap: 2,
+    wants: Object.freeze({ ether_drop: 6 }),
+    asks: 'Mes runes se sont éteintes en chemin. Six gouttes d’éther les rallumeraient : apporte-les-moi, et je dresse ma table à ton campement. J’y referai les bonus de tes plus belles pièces.',
+    again: 'L’éther perle sur les pierres de ces étages. Six gouttes, pas une de moins.',
+    freed: 'Ysolde l’Enchanteresse dresse sa table d’enchantement au campement.',
   }),
 })
 
@@ -119,30 +133,37 @@ export const BUILDINGS = Object.freeze({
       3: Object.freeze({ cost: Object.freeze({ saltpeter: 14, obsidian_fragment: 8, boss_shard: 1 }), grants: 'Trois bombes par fabrication', batch: 3 }),
     }),
   }),
-  storage: Object.freeze({
-    id: 'storage',
-    name: 'Coffre commun',
+  // la table d'enchantement, à la place de l'ancien coffre commun (l'utilisateur, le 2026-12-17) : on y
+  // refond les bonus d'une pièce avec une pierre de refonte (REFORGE_RULES, data/economy.js).
+  // Coûts des niveaux 2 et 3 proposés par Claude.
+  enchanting: Object.freeze({
+    id: 'enchanting',
+    name: 'Enchantement',
     start: 0,
     maxLevel: 3,
-    build: true,
-    locked: 'Un emplacement vide, bon pour un coffre.',
+    artisan: 'enchanter',
+    locked: 'Un socle de pierre nu. Une enchanteresse cherche de l’éther quelque part sur la route.',
     levels: Object.freeze({
-      1: Object.freeze({ cost: Object.freeze({ wood: 10, ore: 4 }), grants: '12 places' }),
-      2: Object.freeze({ cost: Object.freeze({ wood: 16, ore: 10, resin: 4 }), grants: '24 places' }),
-      3: Object.freeze({ cost: Object.freeze({ wood: 24, obsidian_fragment: 8, boss_shard: 1 }), grants: '36 places' }),
+      1: Object.freeze({ cost: Object.freeze({}), grants: 'Refondre les bonus d’une pièce' }),
+      2: Object.freeze({ cost: Object.freeze({ ether_drop: 12, gem: 8, mist_crystal: 3 }), grants: 'Garder un bonus pendant la refonte' }),
+      3: Object.freeze({ cost: Object.freeze({ mist_crystal: 10, ancient_bone: 8, boss_shard: 3 }), grants: 'Deux tirages, on garde le préféré' }),
     }),
   }),
 })
 
 export const BUILDING_IDS = Object.freeze(Object.keys(BUILDINGS))
 
-/** Les places du coffre du campement, selon son niveau. */
-export const STORAGE_SLOTS = Object.freeze([0, 12, 24, 36])
+/** À partir de quel niveau la table d'enchantement sait garder un bonus, puis montrer deux tirages. */
+export const ENCHANTING_LEVELS = Object.freeze({ lock: 2, twoRolls: 3 })
 
 /** Le rang d'outil le plus haut que la forge sait faire, selon son niveau (0 : rien). */
 export const FORGE_TOOL_TIERS = Object.freeze([0, 2, 3, 4])
 
-/** Un campement neuf : la tente seule. */
+/**
+ * Un campement neuf : la tente seule. `storage` : ce que contenait l'ancien coffre commun d'une
+ * campagne d'avant la table d'enchantement — une vieille malle près de la tente, où l'on ne fait
+ * plus que reprendre (jamais ranger) ; vide dans une campagne neuve.
+ */
 export function createCamp() {
   return {
     buildings: Object.fromEntries(BUILDING_IDS.map((id) => [id, { level: BUILDINGS[id].start, paid: {} }])),

@@ -77,7 +77,7 @@ const FLIES = Array.from({ length: 7 }, (_, index) => ({
       type="button"
       class="campsite__spot"
       :class="[`campsite__spot--${spot.id}`, { 'is-ruin': !spot.built, 'is-shut': !spot.open, 'is-told': told === spot.id }]"
-      :aria-label="spot.built ? `${spot.name}, niveau ${spot.level}` : `${spot.name} : ${spot.line}`"
+      :aria-label="!spot.built ? `${spot.name} : ${spot.line}` : spot.maxLevel > 1 ? `${spot.name}, niveau ${spot.level}` : spot.name"
       :aria-expanded="spot.open ? undefined : told === spot.id"
       data-sfx="open"
       @click="tap(spot)"
@@ -229,7 +229,9 @@ const FLIES = Array.from({ length: 7 }, (_, index) => ({
 .campsite__spot--workshop { left: 50%; top: 57%; }
 .campsite__spot--apothecary { left: 82%; top: 62%; }
 .campsite__spot--tent { left: 27%; top: 99%; }
-.campsite__spot--storage { left: 73%; top: 99%; }
+.campsite__spot--enchanting { left: 73%; top: 99%; }
+/* la vieille malle, moitié moins large qu'un bâtiment, posée à gauche de la tente */
+.campsite .campsite__spot--trunk { left: 7.5%; top: 99%; width: calc(var(--art) * 0.5); }
 
 .campsite__art {
   position: relative;
@@ -250,7 +252,8 @@ const FLIES = Array.from({ length: 7 }, (_, index) => ({
 .campsite__sprite.is-still { animation: none; }
 .campsite__spot--apothecary .campsite__sprite { animation-duration: 1.28s; }
 .campsite__spot--workshop .campsite__sprite { animation-duration: 1.12s; }
-.campsite__spot--storage .campsite__sprite { animation-duration: 2.4s; }
+.campsite__spot--enchanting .campsite__sprite { animation-duration: 1.36s; }
+.campsite__spot--trunk .campsite__sprite { animation-duration: 2.4s; }
 .campsite__spot--tent .campsite__sprite { animation-duration: 1.2s; }
 
 .campsite__spot.is-ruin .campsite__art { filter: saturate(0.75) brightness(0.9); }
@@ -374,7 +377,9 @@ const FLIES = Array.from({ length: 7 }, (_, index) => ({
   .campsite__spot--apothecary { left: 73%; top: 41%; }
   .campsite__spot--workshop { left: 71%; top: 70%; }
   .campsite__spot--tent { left: 27%; top: 99%; }
-  .campsite__spot--storage { left: 71%; top: 99%; }
+  .campsite__spot--enchanting { left: 71%; top: 99%; }
+  /* (en hauteur, la malle attend entre la forge et le feu : en bas, sa plaque mordrait sur celles de la tente et de la table) */
+  .campsite .campsite__spot--trunk { left: 13%; top: 53%; width: calc(var(--art) * 0.36); }
   .campsite__light { left: 27%; top: 60%; }
   .campsite__fire { left: 27%; top: 66%; }
   .campsite__party { left: 27%; top: 68%; }

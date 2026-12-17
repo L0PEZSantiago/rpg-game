@@ -45,7 +45,7 @@ function expected(value) {
 }
 
 /** Les matériaux apparus depuis : une ancienne partie les reçoit à zéro. */
-const NEW_MATERIALS = { saltpeter: 0, bomb: 0, mushroom: 0, gem: 0, mist_crystal: 0, ancient_bone: 0, queen_silk: 0, jeweler_loupe: 0 }
+const NEW_MATERIALS = { saltpeter: 0, bomb: 0, mushroom: 0, gem: 0, mist_crystal: 0, ancient_bone: 0, queen_silk: 0, jeweler_loupe: 0, reforge_stone_epic: 0, reforge_stone_legendary: 0, reforge_stone_mythic: 0, reforge_stone_unique: 0 }
 
 /** Ce que l'ancien format rangeait dans la campagne ou le monde, et où le personnage le porte désormais. */
 const MOVED = {
