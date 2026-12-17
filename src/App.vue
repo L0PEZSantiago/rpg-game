@@ -86,7 +86,7 @@ import {
   getFleeChance,
   getNpcRiddle,
   findRecipe,
-  getWanderingMerchantStock,
+  merchantStockFor,
   hydrateRun,
   isQuestComplete,
   isTileDiscovered,
@@ -147,7 +147,7 @@ import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId
 import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
 import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
-import { FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
+import { GEAR_BY_ID, FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
 import { CERBERUS_FORMS, MONSTER_SPRITES, monsterSheet, monsterSpritesForSource } from './game/data/monsterSprites.js'
 import WarriorWardrobe from './ui/components/WarriorWardrobe.vue'
 import { wornSprites } from './ui/heroes/wornSprites'
@@ -613,9 +613,6 @@ const partyView = computed(() => {
     })
 })
 
-/** Teinte de chaque allié sur la carte (le héros de l'appareil garde ses couleurs). */
-const ALLY_TINTS = ['hue-rotate(150deg) saturate(1.25)', 'hue-rotate(260deg) saturate(1.2)', 'hue-rotate(70deg) saturate(1.4)']
-
 /**
  * Chaque classe a son personnage : deux joueurs se distinguent d'eux-mêmes. Une teinte ne sert plus
  * qu'à départager deux joueurs de la même classe — le premier arrivé garde ses couleurs.
@@ -627,16 +624,9 @@ function classRank(pid) {
   return Math.max(0, twins.indexOf(pid))
 }
 
-function playerTint(pid) {
-  if (run.value?.players?.[pid]?.classId === 'warrior') return ''
-  const rank = classRank(pid)
-  return rank > 0 ? ALLY_TINTS[(rank - 1) % ALLY_TINTS.length] : ''
-}
-
-// La couleur du guerrier ne porte que sur le tissu, jamais sur la rareté des pièces.
 function sheetsFor(pid) {
   const player = run.value?.players?.[pid]
-  return wornSprites(player, player?.classId === 'warrior' ? classRank(pid) : 0)
+  return wornSprites(player, classRank(pid))
 }
 
 /** Le personnage d'un joueur sur la carte (de face) : { idleSrc, walkSrc }. */
@@ -749,7 +739,7 @@ const caveAllies = computed(() => {
       swing: toolSwings[pid] ?? null,
       ...fieldLookOf(player),
       ...mapSpritesOf(pid),
-      filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(pid),
+      filter: player.dead ? 'grayscale(1) brightness(0.55)' : '',
     }))
 })
 
@@ -1207,6 +1197,7 @@ const leverJustReset = reactive(new Set())
  */
 const ADMIN_KEY = 'rpg.outils-de-test'
 const wardrobeOpen = ref(false)
+const wardrobeGallery = ref(false)
 const adminOpen = ref(false)
 const adminUnlocked = ref(typeof sessionStorage !== 'undefined' && sessionStorage.getItem(ADMIN_KEY) === '1')
 const adminLogin = reactive({ id: '', password: '', error: '' })
@@ -1252,6 +1243,7 @@ function useTestTool(tool) {
   const result = runTestTool({ engine: gameEngine, run: run.value, pid: heroId.value }, tool.id)
   if (result.openWardrobe) {
     adminOpen.value = false
+    wardrobeGallery.value = Boolean(result.gallery)
     wardrobeOpen.value = true
     return
   }
@@ -1612,7 +1604,9 @@ const npcDialogueSceneEnabled = computed(() => {
 })
 const wanderingMerchantStock = computed(() => {
   if (!run.value || !wanderingMerchantModal.value) return []
-  return getWanderingMerchantStock(run.value, heroId.value, wanderingMerchantModal.value.npcId)
+  const id = wanderingMerchantModal.value.npcId
+  const npc = activeMapState.value?.npcs.find(npc => npc.id === id && npc.role === 'wandering_merchant')
+  return merchantStockFor(npc?.stock, hero.value.classId)
 })
 const npcIdleSprite = computed(() => {
   const source = currentNpc.value?.portrait ?? ''
@@ -1624,9 +1618,9 @@ const merchantIdleSprite = computed(() => {
 })
 
 const INVENTORY_GROUP_DEFS = [
-  { id: 'weapon', label: 'Armes', icon: '/assets/Icons/sword.png' },
-  { id: 'armor', label: 'Armures', icon: '/assets/Icons/armor.png' },
-  { id: 'trinket', label: 'Anneaux', icon: '/assets/Icons/anneau.png' },
+  { id: 'weapon', label: 'Armes', icon: '/assets/Icons/gear/sword.png' },
+  { id: 'armor', label: 'Armures', icon: '/assets/Icons/gear/armor.png' },
+  { id: 'trinket', label: 'Bijoux', icon: '/assets/Icons/gear/trinket.png' },
   { id: 'consumable', label: 'Consommables', icon: '/assets/Icons/potion.png' },
   { id: 'other', label: 'Divers', icon: '/assets/Icons/backpack.png' },
 ]
@@ -1634,7 +1628,7 @@ const AZERTY_SKILL_KEYS = ['&', 'é', '"', "'", '(']
 const COMBAT_CONSUMABLE_GROUP_DEFS = [
   { id: 'regen', label: 'Soins et mana', icon: '/assets/Icons/potion.png' },
   { id: 'buff', label: 'Renforts', icon: '/assets/Icons/skills.png' },
-  { id: 'utility', label: 'Utilitaire', icon: '/assets/Icons/armor.png' },
+  { id: 'utility', label: 'Utilitaire', icon: '/assets/Icons/gear/armor.png' },
 ]
 
 
@@ -2922,7 +2916,7 @@ const combatGroupView = computed(() => {
     const state = stateOf(pid)
     const sprites = sheetsFor(pid)
     const mark = combatMarks['member:' + pid]
-    const gesture = player?.classId === 'warrior' && mark?.acting ? mark.pose : null
+    const gesture = sprites && mark?.acting ? mark.pose : null
     return {
       pid,
       me: pid === me,
@@ -2932,7 +2926,7 @@ const combatGroupView = computed(() => {
       action: gesture ? sprites[gesture] : null,
       poseKey: mark?.actionSeq,
       // un allié garde dans la scène la teinte qu'il a sur la carte
-      filter: playerTint(pid),
+      filter: '',
       hp: player?.hp ?? 0,
       maxHp: derivedStats(run.value, pid).maxHp,
       state,
@@ -3278,7 +3272,7 @@ const spectatorMap = computed(() => {
         dead: Boolean(player.dead),
         burning: Boolean(player.burning),
         ...mapSpritesOf(id),
-        filter: player.dead ? 'grayscale(1) brightness(0.55)' : playerTint(id),
+        filter: player.dead ? 'grayscale(1) brightness(0.55)' : '',
       })),
     hazards: hazardsOf(state),
     ...caveSkyOf(pid, map.id),
@@ -4804,7 +4798,7 @@ const TELEKINESIS_ICONS = {
   resource: '/assets/Icons/backpack.png',
   barrel: MAP_BARREL_SPRITE,
   bomb: BOMB_ICON,
-  enemy: '/assets/Icons/sword.png',
+  enemy: '/assets/Icons/gear/sword.png',
 }
 // (un combat, une autre carte, le sort qui n'est plus prêt : la fenêtre se referme)
 watch(() => [Boolean(heroCombat.value), hero.value?.mapId, fieldSkillView.value?.ready], () => { telekinesisPick.value = false })
@@ -5821,19 +5815,16 @@ function itemIcon(item) {
     // un consommable sans icône attitrée garde celle que lui donne sa recette ; à défaut, une potion
     return item.icon || '/assets/Icons/potion.png'
   }
-  if (item.kind === 'equipment' && item.rarity === UNIQUE_RARITY && item.icon) {
-    // l'arsenal flamboyant des Enfers a ses propres dessins
-    return item.icon
-  }
+  if (item.kind === 'equipment' && GEAR_BY_ID[item.gearId]?.icon) return GEAR_BY_ID[item.gearId].icon
   if (isWeapon(item)) {
     // une icône par type d'arme : on voit d'un coup d'œil ce qu'on peut manier
     return WEAPON_TYPES[item.weaponType]?.icon ?? WEAPON_TYPES.sword.icon
   }
   if (item.kind === 'equipment' && item.slot === 'armor') {
-    return '/assets/Icons/armor.png'
+    return '/assets/Icons/gear/armor.png'
   }
   if (item.kind === 'equipment' && item.slot === 'trinket') {
-    return '/assets/Icons/anneau.png'
+    return '/assets/Icons/gear/trinket.png'
   }
   return item.icon || '/assets/Icons/backpack.png'
 }
@@ -8098,9 +8089,9 @@ function exportSqliteBase64() {
 }
 
 const EQUIP_SLOTS = [
-  { id: 'weapon', label: 'Arme', icon: '/assets/Icons/sword.png' },
-  { id: 'armor', label: 'Armure', icon: '/assets/Icons/armor.png' },
-  { id: 'trinket', label: 'Anneau', icon: '/assets/Icons/anneau.png' },
+  { id: 'weapon', label: 'Arme', icon: '/assets/Icons/gear/sword.png' },
+  { id: 'armor', label: 'Armure', icon: '/assets/Icons/gear/armor.png' },
+  { id: 'trinket', label: 'Bijou', icon: '/assets/Icons/gear/trinket.png' },
 ]
 
 /* ───────── Talents, compétences, fiche de personnage : vues « prêtes à afficher » ───────── */
@@ -8461,7 +8452,7 @@ const CAMP_SECTIONS = {
     { id: 'craft', label: 'Provisions', icon: '/assets/Icons/torche-runique.png' },
   ],
   forge: [
-    { id: 'craft', label: 'Forger', icon: '/assets/Icons/weapons/sword.png' },
+    { id: 'craft', label: 'Forger', icon: '/assets/Icons/gear/sword.png' },
     { id: 'upgrade', label: 'Enclume', icon: GLYPHS.hammer },
     { id: 'socket', label: 'Pierres', icon: '/assets/Icons/spirit_stone.svg' },
     { id: 'tools', label: 'Établi', icon: TOOLS.pickaxe.icon(2) },
@@ -9053,7 +9044,7 @@ const combatHint = computed(() => {
 })
 
 /* ───────── Inventaire en grille : objets « prêts à afficher » pour InventoryPanel ───────── */
-const STAT_ICONS = { atk: '/assets/Icons/sword.png', def: '/assets/Icons/armor.png' }
+const STAT_ICONS = { atk: '/assets/Icons/gear/sword.png', def: '/assets/Icons/gear/armor.png' }
 const STAT_NAMES = { atk: 'Attaque', def: 'Défense' }
 const ITEM_KIND_LABELS = { spirit_stone: 'Pierre d’esprit', material: 'Matériau' }
 
@@ -10520,7 +10511,7 @@ onBeforeUnmount(() => {
       </RpgModal>
 
       <!-- Outils de test : réservés (identifiant et mot de passe), un bouton par fonctionnalité -->
-      <WarriorWardrobe v-if="wardrobeOpen" @close="wardrobeOpen = false" />
+      <WarriorWardrobe v-if="wardrobeOpen" :initial-class="hero.classId" :gallery="wardrobeGallery" @close="wardrobeOpen = false" />
       <RpgModal :open="adminOpen" title="Outils de test" width="760px" @close="adminOpen = false">
         <form v-if="!adminUnlocked" class="admin-login" @submit.prevent="submitAdminLogin">
           <p class="admin-note">Ce menu est réservé. Identifie-toi pour l’ouvrir.</p>
@@ -10561,7 +10552,7 @@ onBeforeUnmount(() => {
         </div>
         <template v-if="adminUnlocked" #actions>
           <RpgButton variant="slate" size="sm" @click="lockAdminTools">Verrouiller</RpgButton>
-          <RpgButton variant="gold" icon="/assets/Icons/sword.png" @click="adminOpen = false">Fermer</RpgButton>
+          <RpgButton variant="gold" icon="/assets/Icons/gear/sword.png" @click="adminOpen = false">Fermer</RpgButton>
         </template>
       </RpgModal>
 
@@ -10881,7 +10872,7 @@ onBeforeUnmount(() => {
                 <strong>Tous au campement</strong>
               </button>
               <button type="button" class="rpg-choice" @click="proposeGroupTravelAction('next')">
-                <img src="/assets/Icons/sword.png" alt="" />
+                <img src="/assets/Icons/gear/sword.png" alt="" />
                 <strong>Partir directement</strong>
                 <small v-if="hubNextLevel">{{ hubNextLevel.name }}</small>
               </button>
@@ -10896,7 +10887,7 @@ onBeforeUnmount(() => {
                 <strong>Aller au campement</strong>
               </button>
               <button type="button" class="rpg-choice" @click="chooseExitNextLevel">
-                <img src="/assets/Icons/sword.png" alt="" />
+                <img src="/assets/Icons/gear/sword.png" alt="" />
                 <strong>{{ exitChoiceModal.portalType === 'secret' ? 'Entrer directement' : 'Avancer directement' }}</strong>
                 <small v-if="exitChoiceModal.portalType !== 'secret' && hubNextLevel">{{ hubNextLevel.name }}</small>
               </button>
@@ -11042,7 +11033,7 @@ onBeforeUnmount(() => {
           >
             <div class="rpg-gains">
               <span class="rpg-gain" v-tip="'Niveau atteint'"><img class="rpg-gain__icon" :src="GLYPHS.up" alt="" />Niveau <strong>{{ hero.level }}</strong></span>
-              <span class="rpg-gain" v-tip="'Classe'"><img class="rpg-gain__icon" src="/assets/Icons/sword.png" alt="" />{{ classDisplayName(hero.classId) }}</span>
+              <span class="rpg-gain" v-tip="'Classe'"><img class="rpg-gain__icon" src="/assets/Icons/gear/sword.png" alt="" />{{ classDisplayName(hero.classId) }}</span>
               <span class="rpg-gain" v-tip="'Morts'"><img class="rpg-gain__icon" :src="GLYPHS.skull" alt="" /><strong>{{ hero.deaths }}</strong></span>
             </div>
             <template #actions>
@@ -11184,7 +11175,7 @@ onBeforeUnmount(() => {
         >
           <template #actions>
             <RpgButton variant="slate" @click="returnToMenuFromTutorial">Menu principal</RpgButton>
-            <RpgButton variant="gold" icon="/assets/Icons/sword.png" :disabled="campaignSlotsFull" @click="startGameFromTutorial">Lancer la partie</RpgButton>
+            <RpgButton variant="gold" icon="/assets/Icons/gear/sword.png" :disabled="campaignSlotsFull" @click="startGameFromTutorial">Lancer la partie</RpgButton>
           </template>
         </WinFrame>
       </article>
@@ -12717,10 +12708,6 @@ img[data-rarity="unique"] {
 .exit-btn-stay:hover  { border-color: rgba(255,217,156,0.3); background: rgba(255,217,156,0.05); opacity: 1; }
 
 
-/* L'image des bijoux contient beaucoup de marge transparente : on l'agrandit partout. */
-img[src$="anneau.png"] {
-  transform: scale(1.7);
-}
 
 
 /* ── TAB CRAFT (CAMP) ── */

@@ -35,7 +35,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Arcaniste de rupture',
     intro: 'Un mage aguéri, servant le bien et contrôlant la puissance du mana.',
     portrait: heroSprites('mage').idle,
-    weapon: '/assets/Weapons/Wood/Wood.png',
+    weapon: '/assets/Icons/gear/staff.png',
     baseStats: {
       maxHp: 92,
       maxMana: 162,
@@ -136,7 +136,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Gardien du cycle sauvage',
     intro: 'La forêt parle en lui, les ruines tremblent.',
     portrait: heroSprites('druid').idle,
-    weapon: '/assets/Weapons/Wood/Wood.png',
+    weapon: '/assets/Icons/gear/staff.png',
     baseStats: {
       maxHp: 116,
       maxMana: 134,
@@ -234,7 +234,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Lame du crépuscule',
     intro: 'Il frappe avant que le combat commence.',
     portrait: heroSprites('assassin').idle,
-    weapon: '/assets/Weapons/Bone/Bone.png',
+    weapon: '/assets/Icons/gear/dagger.png',
     baseStats: {
       maxHp: 97,
       maxMana: 108,
@@ -341,7 +341,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Briseur de bastions',
     intro: 'Un mur d\'acier contre les tempêtes du Voile.',
     portrait: heroSprites('warrior').idle,
-    weapon: '/assets/Weapons/Hands/Hands.png',
+    weapon: '/assets/Icons/gear/sword.png',
     baseStats: {
       maxHp: 138,
       maxMana: 88,
@@ -447,7 +447,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Tireur des lignes perdues',
     intro: 'Chaque flèche corrige une erreur de l\'histoire.',
     portrait: heroSprites('archer').idle,
-    weapon: '/assets/Weapons/Wood/Wood.png',
+    weapon: '/assets/Icons/gear/bow.png',
     baseStats: {
       maxHp: 102,
       maxMana: 114,
@@ -555,7 +555,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Architecte des os et des dettes',
     intro: 'Maître dans la magie occulte',
     portrait: heroSprites('necromancer').idle,
-    weapon: '/assets/Weapons/Bone/Bone.png',
+    weapon: '/assets/Icons/gear/scepter.png',
     baseStats: {
       maxHp: 104,
       maxMana: 156,
@@ -656,7 +656,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Chef d\'orchestre des ruines',
     intro: 'Ses accords plient les nerfs, les lames et la brume elle-même.',
     portrait: heroSprites('bard').idle,
-    weapon: '/assets/Weapons/Wood/Wood.png',
+    weapon: '/assets/Icons/gear/instrument.png',
     baseStats: {
       maxHp: 108,
       maxMana: 132,
@@ -767,7 +767,7 @@ const RAW_CLASS_DEFINITIONS = [
     fantasy: 'Lumière des ruines',
     intro: 'Il referme les plaies du groupe et ramène ceux qui tombent.',
     portrait: heroSprites('healer').idle,
-    weapon: '/assets/Weapons/Wood/Wood.png',
+    weapon: '/assets/Icons/gear/mace.png',
     baseStats: {
       maxHp: 114,
       maxMana: 140,

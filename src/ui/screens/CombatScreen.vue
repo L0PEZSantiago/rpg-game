@@ -466,8 +466,8 @@ watch(itemCount, (count) => {
             </span>
             <span class="ps__sprite-box" :data-fx="`member:${fighter.pid}`" :data-auras="(fighter.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(fighter.sprite, false)">
-                <img v-if="fighter.action" :key="'pose-' + fighter.poseKey" :src="fighter.action" class="ps__warrior-action" alt="" :style="{ filter: fighter.filter }" />
-                <img v-else :src="fighter.sprite" alt="" :style="[spriteStrip(fighter.sprite), fighter.filter ? { filter: fighter.filter } : null]" />
+                <img v-if="fighter.action" :key="'pose-' + fighter.poseKey" :src="fighter.action" class="ps__hero-action" alt="" />
+                <img v-else :src="fighter.sprite" alt="" :style="spriteStrip(fighter.sprite)" />
               </span>
               <StatusAuras :kinds="fighter.auras ?? []" facing="right" />
               <SummonBadge v-if="fighter.summon && fighter.state !== 'down'" class="ps__pet" :summon="fighter.summon" />
@@ -3333,8 +3333,8 @@ watch(itemCount, (count) => {
     animation-name: ps-lunge-up;
   }
 
-  .ps__actor.is-acting .ps__sprite-box:has(.ps__warrior-action) {
-    animation-name: ps-warrior-lunge;
+  .ps__actor.is-acting .ps__sprite-box:has(.ps__hero-action) {
+    animation-name: ps-hero-lunge;
   }
 
   .ps__actor--foe.is-acting .ps__sprite-box {
@@ -3678,7 +3678,7 @@ watch(itemCount, (count) => {
   .ps__side--allies:is([data-count='3'], [data-count='4']) .ps__you { display: none; }
 }
 
-@keyframes ps-warrior-lunge {
+@keyframes ps-hero-lunge {
   0%, 100% { transform: none; }
   45% { transform: translate(-4%, -8%); }
 }
@@ -3717,8 +3717,8 @@ watch(itemCount, (count) => {
   }
 }
 
-.ps__warrior-action { width: 800%; animation: ps-warrior 504ms steps(7) forwards; }
-@keyframes ps-warrior {
+.ps__hero-action { width: 800%; animation: ps-hero 504ms steps(7) forwards; }
+@keyframes ps-hero {
   to { transform: translateX(-87.5%); }
 }
 .ps__pose { width: 1000%; animation: ps-pose 800ms steps(10); }

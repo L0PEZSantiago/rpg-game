@@ -159,7 +159,8 @@ export function testTools(engine) {
     {
       title: 'Cartes et lieux',
       tools: [
-        { id: 'wardrobe', label: 'Tenues du guerrier', hint: 'Essaie les armes et les tenues sans modifier ton sac.' },
+        { id: 'wardrobe', label: 'Essayage des huit classes', hint: 'Essaie les armes et les tenues sans modifier ton sac.' },
+        { id: 'gearGallery', label: 'Catalogue d’équipement', hint: 'Toutes les pièces par rareté et par emplacement.' },
         { id: 'atlas', label: 'Caméra et mini-carte', hint: 'Ouvre le plan avec le champ de la caméra et les alliés, sans dévoiler l’étage.' },
         { id: 'assembled', label: 'Étage assemblé', hint: 'Un étage fait de quatre salles et de couloirs.' },
         { id: 'cache', label: 'Cache secrète', hint: 'Te pose à côté du levier qui fait sortir un coffre.' },
@@ -221,7 +222,7 @@ export function runTestTool(ctx, id) {
   const [family, name] = String(id).split(':')
   const many = engine.isGroupCampaign(run)
 
-  if (id === 'wardrobe') return { ...ok('Tenues du guerrier.'), openWardrobe: true }
+  if (id === 'wardrobe' || id === 'gearGallery') return { ...ok('Arsenal ouvert.'), openWardrobe: true, gallery: id === 'gearGallery' }
   if (id === 'atlas') {
     if (me.phase === 'hub') return fail('Rejoins un étage pour ouvrir la carte.')
     return { ...ok('Plan de l’étage ouvert.'), openAtlas: true }

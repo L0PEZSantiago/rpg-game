@@ -1,3 +1,5 @@
+import { forgedGear } from './gear'
+
 /*
  * Ce qu'on récolte sur les cartes. Une ressource se récolte en un temps donné, pendant lequel le
  * personnage ne fait rien d'autre (voir startHarvest dans le moteur) : au bout de ce temps elle
@@ -260,7 +262,7 @@ export const REGIONAL_NODES = Object.freeze([
  */
 const FORGE = (level) => Object.freeze({ building: 'forge', level })
 
-export const RECIPES = [
+const recipes = [
   // ── Tente ─────────────────────────────────────────────────────────────
   {
     id: 'recipe_torch',
@@ -399,7 +401,6 @@ export const RECIPES = [
       defense: 10,
       value: 120,
       rarity: 'uncommon',
-      icon: '/assets/Weapons/Hands/Hands.png',
     },
   },
   {
@@ -417,7 +418,6 @@ export const RECIPES = [
       defense: 5,
       value: 120,
       rarity: 'uncommon',
-      icon: '/assets/Icons/anneau.png',
     },
   },
   // Rare — niveau 2, obsidienne et éther des Marches d'obsidienne (carte 3)
@@ -441,7 +441,7 @@ export const RECIPES = [
   },
   {
     id: 'recipe_bark_armor',
-    name: 'Armure d\'écorce',
+    name: 'Cuirasse d\'écorce',
     rarity: 'rare',
     description: 'Armure polyvalente légère.',
     camp: FORGE(2),
@@ -449,12 +449,11 @@ export const RECIPES = [
     result: {
       kind: 'equipment',
       slot: 'armor',
-      baseName: 'Armure d\'écorce',
+      baseName: 'Cuirasse d\'écorce',
       attack: 0,
       defense: 15,
       value: 230,
       rarity: 'rare',
-      icon: '/assets/Weapons/Hands/Hands.png',
     },
   },
   {
@@ -472,7 +471,6 @@ export const RECIPES = [
       defense: 8,
       value: 220,
       rarity: 'rare',
-      icon: '/assets/Icons/anneau.png',
     },
   },
   {
@@ -523,7 +521,6 @@ export const RECIPES = [
       defense: 19,
       value: 330,
       rarity: 'epic',
-      icon: '/assets/Weapons/Hands/Hands.png',
     },
   },
   {
@@ -541,7 +538,6 @@ export const RECIPES = [
       defense: 10,
       value: 320,
       rarity: 'epic',
-      icon: '/assets/Icons/anneau.png',
     },
   },
   {
@@ -594,7 +590,6 @@ export const RECIPES = [
       defense: 24,
       value: 500,
       rarity: 'legendary',
-      icon: '/assets/Weapons/Hands/Hands.png',
     },
   },
   {
@@ -612,7 +607,6 @@ export const RECIPES = [
       defense: 12,
       value: 520,
       rarity: 'legendary',
-      icon: '/assets/Icons/anneau.png',
     },
   },
   /*
@@ -683,6 +677,13 @@ export const RATIONS = Object.freeze({
   name: 'Ration de route',
   icon: '/assets/Icons/materials/ration.svg',
   value: 4,
+})
+
+export const RECIPES = recipes.map(recipe => {
+  const result = recipe.result
+  if (result?.kind !== 'equipment' || result.slot === 'weapon') return recipe
+  const model = forgedGear(result.slot, recipe.rarity)
+  return { ...recipe, name: model.name, result: { ...result, gearId: model.id, baseName: model.name, icon: model.icon } }
 })
 
 export const CONSUMABLES_SHOP = [
@@ -830,56 +831,6 @@ export const EQUIPMENT_BONUS_POOL = [
   // d'esprit le donnent aussi.
   { id: 'bonus_move_speed', label: 'Vitesse de déplacement', key: 'moveSpeedFlat', min: 0.04, max: 0.08, weight: 10, percent: true },
 ]
-
-export const LOOT_BASES = {
-  // Armes : chaque type a ses paliers, car une classe ne manie que les siens (voir weapons.js).
-  weapon: [
-    { name: 'Lame fendue', attack: 6, defense: 0, value: 60, weaponType: 'sword' },
-    { name: 'Glaive du voile', attack: 7, defense: 1, value: 78, weaponType: 'sword' },
-    { name: 'Espadon des cendres', attack: 10, defense: 1, value: 140, weaponType: 'sword' },
-    { name: 'Hache d\'éclaireur', attack: 6, defense: 0, value: 64, weaponType: 'axe' },
-    { name: 'Fendoir des catacombes', attack: 7, defense: 1, value: 96, weaponType: 'axe' },
-    { name: 'Hache du fossoyeur', attack: 10, defense: 0, value: 136, weaponType: 'axe' },
-    { name: 'Surin rouillé', attack: 6, defense: 0, value: 58, weaponType: 'dagger' },
-    { name: 'Stylet du crépuscule', attack: 8, defense: 0, value: 92, weaponType: 'dagger' },
-    { name: 'Griffe d\'os ancien', attack: 10, defense: 0, value: 115, weaponType: 'dagger' },
-    { name: 'Dague de vide', attack: 11, defense: 0, value: 148, weaponType: 'dagger' },
-    { name: 'Arc osseux', attack: 5, defense: 0, value: 88, weaponType: 'bow' },
-    { name: 'Arc des ancêtres', attack: 8, defense: 1, value: 126, weaponType: 'bow' },
-    { name: 'Arc long du guet', attack: 10, defense: 0, value: 142, weaponType: 'bow' },
-    { name: 'Bâton de pèlerin', attack: 5, defense: 1, value: 62, weaponType: 'staff' },
-    { name: 'Bâton des brumes', attack: 7, defense: 1, value: 96, weaponType: 'staff' },
-    { name: 'Bâton d\'obsidienne', attack: 10, defense: 2, value: 144, weaponType: 'staff' },
-    { name: 'Serpe émoussée', attack: 5, defense: 1, value: 60, weaponType: 'sickle' },
-    { name: 'Faucille de gui', attack: 7, defense: 1, value: 94, weaponType: 'sickle' },
-    { name: 'Faucille lunaire', attack: 10, defense: 1, value: 140, weaponType: 'sickle' },
-    { name: 'Sceptre fêlé', attack: 5, defense: 1, value: 64, weaponType: 'scepter' },
-    { name: 'Sceptre des veilleurs', attack: 7, defense: 1, value: 98, weaponType: 'scepter' },
-    { name: 'Sceptre des ossements', attack: 9, defense: 2, value: 132, weaponType: 'scepter' },
-    { name: 'Sceptre du Néant', attack: 11, defense: 1, value: 150, weaponType: 'scepter' },
-    { name: 'Masse de pèlerin', attack: 5, defense: 1, value: 62, weaponType: 'mace' },
-    { name: 'Masse de l’aube', attack: 7, defense: 2, value: 98, weaponType: 'mace' },
-    { name: 'Marteau de la vigile', attack: 10, defense: 2, value: 144, weaponType: 'mace' },
-    { name: 'Flûte d\'os', attack: 5, defense: 0, value: 60, weaponType: 'instrument' },
-    { name: 'Luth des veillées', attack: 7, defense: 1, value: 96, weaponType: 'instrument' },
-    { name: 'Harpe du voile', attack: 10, defense: 1, value: 142, weaponType: 'instrument' },
-  ],
-  armor: [
-    { name: 'Cuir recousu', attack: 0, defense: 4, value: 58, icon: '/assets/Weapons/Hands/Hands.png' },
-    { name: 'Plastron noirci', attack: 1, defense: 6, value: 82, icon: '/assets/Weapons/Hands/Hands.png' },
-    { name: 'Armure nervuree', attack: 0, defense: 8, value: 110, icon: '/assets/Weapons/Hands/Hands.png' },
-    { name: 'Armure de cristal brisé', attack: 1, defense: 11, value: 148, icon: '/assets/Weapons/Hands/Hands.png' },
-    { name: 'Cuirasse des ombres', attack: 2, defense: 13, value: 190, icon: '/assets/Weapons/Hands/Hands.png' },
-  ],
-  trinket: [
-    { name: 'Talisman fendu', attack: 2, defense: 2, value: 70, icon: '/assets/Icons/anneau.png' },
-    { name: 'Anneau de cendre', attack: 3, defense: 1, value: 84, icon: '/assets/Icons/anneau.png' },
-    { name: 'Idole des ruines', attack: 4, defense: 2, value: 122, icon: '/assets/Icons/anneau.png' },
-    { name: 'Pendentif de cristal', attack: 5, defense: 4, value: 168, icon: '/assets/Icons/anneau.png' },
-    { name: 'Sceau du vide', attack: 6, defense: 5, value: 210, icon: '/assets/Icons/anneau.png' },
-    { name: 'Orbe d\'Onyx', attack: 8, defense: 6, value: 280, icon: '/assets/Icons/anneau.png' },
-  ],
-}
 
 export const EQUIPMENT_SLOTS = ['weapon', 'armor', 'trinket']
 

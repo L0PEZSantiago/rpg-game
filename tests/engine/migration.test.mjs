@@ -21,7 +21,7 @@ const FIXTURES = {
 }
 
 /**
- * Seul changement attendu dans les objets : les armes passent des trois anciens types (mêlée,
+ * En plus des nouvelles apparences, les armes passent des trois anciens types (mêlée,
  * bâton, arc) à leur type actuel. La correspondance est écrite ici à la main, pour les armes
  * que contiennent ces sauvegardes.
  */
@@ -40,6 +40,22 @@ function expected(value) {
   if (copy.kind === 'equipment' && copy.slot === 'weapon') {
     assert.ok(WEAPON_TYPE_NOW[copy.name], `arme inattendue dans la sauvegarde : ${copy.name}`)
     copy.weaponType = WEAPON_TYPE_NOW[copy.name]
+  }
+  if (copy.kind === 'equipment') {
+    // Référence indépendante du tirage et des règles de migration du moteur.
+    const expectedId = {
+      'Glaive du voile': 'weapon_rare_lame_des_cendriers',
+      'Luth ferrugineux': 'weapon_common_luth_ferrugineux',
+      "Baton d'os": 'weapon_common_sceptre_d_os',
+      'Armure nervuree': copy.rarity === 'rare' ? 'armor_rare_armure_nervuree' : 'armor_uncommon_pelisse_de_chasseur',
+      'Plastron noirci': 'armor_rare_plastron_noirci',
+      'Idole des ruines': 'trinket_epic_anneau_d_ether',
+      'Anneau de cendre': 'trinket_common_bracelet_de_corde',
+      'Lame fendue': copy.rarity === 'uncommon' ? 'weapon_uncommon_epee_longue_du_guet' : 'weapon_rare_' + (copy.id === 'loot_6xm3he8a_1767268800000' ? 'espadon_de_la_marche' : 'lame_des_cendriers'),
+    }[copy.name]
+    const model = game.data.GEAR_BY_ID[expectedId]
+    assert.equal(model.rarity, copy.rarity)
+    Object.assign(copy, { gearId: expectedId, name: model.name, icon: model.icon })
   }
   return copy
 }

@@ -634,7 +634,11 @@ test('anciennes sauvegardes : ce qui a déjà été forgé reste, et ce qui a d�
   const run = engine.hydrateRun(old)
   const me = run.players.p1
   assert.deepEqual(campaignProblems(engine, run), [])
-  // les deux pièces sont dans le sac, à l'identique, et se portent
+  // Le modèle change, tout le reste doit rester strictement identique.
+  for (const piece of forged) {
+    const model = game.data.forgedGear(piece.slot, piece.rarity)
+    Object.assign(piece, { gearId: model.id, name: model.name, icon: model.icon })
+  }
   for (const piece of forged) assert.deepEqual(saved(me.inventory.find((item) => item.id === piece.id)), piece)
   for (const [material, quantity] of Object.entries(owned)) assert.equal(me.materials[material], quantity, material)
   for (const piece of forged) {
