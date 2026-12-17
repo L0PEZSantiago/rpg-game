@@ -1323,6 +1323,52 @@ test('campement chez un invité : il libère le forgeron, aide l’artificier, a
   host.close()
 })
 
+test('Duel des mèches chez un invité : il ouvre et clôt son propre duel par l’hôte, jamais celui d’un autre', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  for (const name of ['startDuel', 'finishDuel']) assert.ok(net.GUEST_ACTIONS.has(name), `${name} est ouverte aux invités`)
+  const me = () => holder.run.players.p2
+  const ana = holder.run.players.p1
+  const mapId = data.MAP_ORDER[3]
+  for (const pid of ['p1', 'p2']) engine.navigateToMap(holder.run, pid, mapId)
+  const npc = npcOn(holder.run, mapId, (entry) => entry.role === 'duelist', { id: 'duelist_test', name: data.DUELIST.name, role: 'duelist', portrait: data.DUELIST.portrait, dialogue: data.DUELIST.dialogue, completedBy: [] })
+  host.flush()
+  await until(() => mirror.run.players.p2.mapId === mapId, 'l’invité sur la carte')
+  const gold = [ana.gold, me().gold]
+  assert.equal((await guest.act('finishDuel', [true])).ok, false, 'pas de récompense sans duel')
+  assert.equal((await guest.act('startDuel', [{ id: npc.id }])).ok, false, 'un identifiant, rien d’autre')
+  // (un second argument ne désigne personne d'autre : c'est son duel à lui qui s'ouvre)
+  const start = await guest.act('startDuel', [npc.id, 'p1'])
+  assert.equal(start.ok, true)
+  assert.deepEqual([Boolean(me().duel), Boolean(ana.duel), me().duel.seed], [true, false, start.seed])
+  await until(() => mirror.run.players.p2.duel, 'sa copie le sait en duel')
+  // l'hôte joue le sien pendant ce temps, et le perd
+  assert.equal(engine.startDuel(holder.run, 'p1', npc.id).ok, true)
+  for (let n = 0; n < 20; n += 1) engine.tickWorld(holder.run, 500)
+  assert.equal(engine.finishDuel(holder.run, 'p1', false).won, false)
+  // « vrai » doit être vrai : toute autre réponse vaut une défaite
+  const lost = await guest.act('finishDuel', ['true', 'p1'])
+  assert.deepEqual([lost.ok, lost.won, me().gold - gold[1], ana.gold - gold[0]], [true, false, 0, 0])
+  assert.equal((await guest.act('startDuel', [npc.id])).ok, false, 'pas de revanche')
+  // un autre Boutefeu : cette fois il gagne, et lui seul est payé
+  const other = { ...npc, id: 'duelist_suivant', completedBy: [], x: npc.x, y: npc.y }
+  holder.run.world.maps[mapId].npcs = holder.run.world.maps[mapId].npcs.filter((entry) => entry.id !== npc.id).concat(other)
+  host.flush()
+  assert.equal((await guest.act('startDuel', [other.id])).ok, true)
+  for (let n = 0; n < 20; n += 1) engine.tickWorld(holder.run, 500)
+  const won = await guest.act('finishDuel', [true])
+  assert.deepEqual([won.ok, won.won, won.gold, won.xp], [true, true, 250, 400])
+  assert.deepEqual([me().gold - gold[1], ana.gold - gold[0], me().materials.bomb, ana.materials.bomb ?? 0], [250, 0, 4, 0])
+  host.flush()
+  await until(() => mirror.run.players.p2.gold === me().gold && !mirror.run.players.p2.duel, 'sa copie voit sa récompense')
+  assert.deepEqual(campaignProblems(engine, holder.run), [])
+  host.close()
+})
+
 test('gemmes chez un invité : il vend les siennes par l’hôte, jamais celles d’un autre ni plus qu’il n’en a', async () => {
   await modules()
   const { engine } = game

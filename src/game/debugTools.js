@@ -11,7 +11,7 @@
  * étage « neuf » est simplement recréé jusqu'à ce que le hasard donne ce qu'on demande.
  * À plusieurs, seul l'hôte s'en sert : c'est lui qui tient la campagne.
  */
-import { BUILDINGS, MAP_ORDER, MAPS, REFORGE_RULES, reforgeStoneKey } from './data'
+import { BUILDINGS, DUELIST, MAP_ORDER, MAPS, REFORGE_RULES, reforgeStoneKey } from './data'
 
 const ADMIN_ID = 'admin'
 const ADMIN_SALT = 'voile-brise|outils-de-test|'
@@ -195,6 +195,7 @@ export function testTools(engine) {
         { id: 'reveal', label: 'Dévoiler l’étage', hint: 'Toute la carte devient connue.' },
         { id: 'clear', label: 'Vider l’étage', hint: 'Plus aucun monstre de base : il ne reste que le boss.' },
         { id: 'boss', label: 'Vaincre le boss', hint: 'Le boss de l’étage tombe, la sortie s’ouvre.' },
+        { id: 'duelist', label: 'Duel des mèches', hint: 'Le Boutefeu apparaît à côté de toi, prêt pour une partie.' },
       ],
     },
     {
@@ -470,6 +471,19 @@ export function runTestTool(ctx, id) {
   if (id === 'clear') {
     for (const enemy of state.enemies) if (!enemy.isBoss) enemy.alive = false
     return ok('Plus aucun monstre de base sur l’étage.')
+  }
+  if (id === 'duelist') {
+    if (me.phase === 'hub') return fail('Rejoins un étage pour y faire venir le Boutefeu.')
+    const taken = (x, y) =>
+      [...state.npcs, ...state.chests, ...state.resources, ...(state.obstacles ?? []), ...state.enemies.filter((enemy) => enemy.alive)].some((entry) => entry.x === x && entry.y === y) ||
+      Object.values(run.players).some((player) => player.mapId === me.mapId && player.position?.x === x && player.position?.y === y)
+    const spots = [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1], [2, 0], [-2, 0], [0, 2], [0, -2]]
+      .map(([dx, dy]) => ({ x: me.position.x + dx, y: me.position.y + dy }))
+      .filter((spot) => state.tiles[spot.y]?.[spot.x] === '.' && !taken(spot.x, spot.y))
+    if (!spots.length) return fail('Pas de place à côté de toi : fais un pas et recommence.')
+    state.npcs = state.npcs.filter((npc) => npc.role !== 'duelist')
+    state.npcs.push({ id: `duelist-test-${Date.now().toString(36)}`, name: DUELIST.name, role: 'duelist', portrait: DUELIST.portrait, dialogue: DUELIST.dialogue, completedBy: [], x: spots[0].x, y: spots[0].y })
+    return ok(`${DUELIST.name} t’attend à côté de toi.`)
   }
   if (id === 'boss') {
     for (const enemy of state.enemies) if (enemy.isBoss) enemy.alive = false

@@ -748,7 +748,9 @@ test('la première carte a toujours sa leçon, tout près du départ : un bloc d
 test('les cartes dessinées suivantes ont parfois leur dallage — deux ou trois blocs — et il se résout par les gestes du jeu', () => {
   const { engine, data } = game
   const seen = { floors: 0, puzzles: 0, pair: 0, trio: 0 }
-  for (let seed = 1; seed <= 30; seed += 1) {
+  // (quatre-vingt-dix graines : un dallage sort sur une carte sur douze, à trois blocs une fois sur six — mesuré
+  // sur 1 787 étages le 2026-12-17 ; à trente graines, les trois dallages à trois blocs attendus tenaient du hasard)
+  for (let seed = 1; seed <= 90; seed += 1) {
     for (let mapIndex = 7; mapIndex < data.MAP_ORDER.length - 1; mapIndex += 1) {
       seeded(seed * 53 + mapIndex, () => {
         const ctx = groupOn(mapIndex)

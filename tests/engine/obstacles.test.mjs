@@ -230,7 +230,10 @@ test('le passage clé : toujours un éboulis sur la première carte, une carte s
   let floors = 0
   let withOne = 0
   let barrels = 0
-  for (let seed = 1; seed <= 50; seed += 1) {
+  // (cinquante graines, puis autant qu'il en faut pour voir chaque sorte de passage : la rivière à pont ne sort
+  // que là où le plan s'y prête, 9 à 14 fois sur 4 803 étages — mesuré le 2026-12-17)
+  const allSeen = () => data.PASSAGE_RULES.kinds.every((rule) => kinds.get(rule.kind) >= 1)
+  for (let seed = 1; seed <= 300 && (seed <= 50 || !allSeen()); seed += 1) {
     for (const [mapIndex, mapId] of data.MAP_ORDER.entries()) {
       seeded(seed * 7 + mapIndex, () => {
         const { run, state, map } = groupOn(mapIndex)

@@ -120,6 +120,8 @@ export const GUEST_ACTIONS = new Set([
   'takeStoredItem',
   'reforgeItem',
   'chooseReforge',
+  'startDuel',
+  'finishDuel',
   'sellMaterial',
 ])
 
@@ -162,6 +164,16 @@ function resolveArgs(engine, run, pid, name, args) {
     args[1] = String(args[1] ?? '').slice(0, 20)
     args[2] = lock
     args.length = 3
+  }
+  if (name === 'startDuel') {
+    // le Boutefeu, rien d'autre
+    args[0] = String(args[0] ?? '').slice(0, 80)
+    args.length = 1
+  }
+  if (name === 'finishDuel') {
+    // gagné ou perdu, rien d'autre
+    args[0] = args[0] === true
+    args.length = 1
   }
   if (name === 'chooseReforge') {
     // le premier tirage ou le second, rien d'autre

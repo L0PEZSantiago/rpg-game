@@ -1026,11 +1026,11 @@ export function createCaveRenderer(canvas) {
     for (const ally of allies) {
       const cx = (ally.x + 0.5) * tile
       const y = ally.y * tile - tile * 0.55
-      const label = ally.dead ? `✝ ${ally.name}` : ally.fighting ? `⚔ ${ally.name}` : ally.name
+      const label = ally.dead ? `✝ ${ally.name}` : ally.fighting ? `⚔ ${ally.name}` : ally.duelling ? `✹ ${ally.name}` : ally.name
       ctx.lineWidth = Math.max(3, size * 0.32)
       ctx.strokeStyle = 'rgba(20, 10, 4, 0.9)'
       ctx.strokeText(label, cx, y)
-      ctx.fillStyle = ally.dead ? '#c9c9c9' : ally.fighting ? '#ffb199' : ally.color ?? '#f6e2b0'
+      ctx.fillStyle = ally.dead ? '#c9c9c9' : ally.fighting ? '#ffb199' : ally.duelling ? '#ffc56b' : ally.color ?? '#f6e2b0'
       ctx.fillText(label, cx, y)
     }
     ctx.restore()

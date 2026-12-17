@@ -4,6 +4,9 @@ import {
   CLASS_BY_ID,
   CONSUMABLES_SHOP,
   DIFFICULTY_CONFIG,
+  DUELIST,
+  DUEL_RULES,
+  duelTierAt,
   EQUIPMENT_BONUS_POOL,
   ENEMY_TEMPLATES,
   KNIGHT_ASSET,
@@ -2140,6 +2143,8 @@ function keepFewNpcs(npcs, modifiers, counters, { secretPortal = false } = {}) {
     if (npcStays(npc, modifiers)) return 0
     if (npc.role === 'artisan') return 1
     if (npc.role === 'lore' && secretPortal) return 2
+    // (le Boutefeu passe avant les autres : son duel est le niveau bonus de l'étage)
+    if (npc.role === 'duelist') return 2.5
     return 3
   }
   const ordered = shuffled(people).sort((a, b) => rank(a) - rank(b))
@@ -2153,8 +2158,27 @@ function keepFewNpcs(npcs, modifiers, counters, { secretPortal = false } = {}) {
     removed.push(...npcs.splice(at, 1))
     if (npc.role === 'spirit_socketer') counters.sinceSocketer = SPIRIT_SOCKETER_MIN_GAP - 1
     if (npc.role === 'spirit_identifier') counters.sinceIdentifier = SPIRIT_IDENTIFIER_MIN_GAP - 1
+    // (le Boutefeu écarté faute de place garde un peu d'avance pour l'étage suivant)
+    if (npc.role === 'duelist') counters.sinceDuelist = 1
   }
   return removed
+}
+
+/**
+ * Le Boutefeu et son Duel des mèches : au hasard à partir de la troisième carte, de plus en plus
+ * probable tant qu'il n'est pas venu. Il compte parmi les deux ou trois personnages de l'étage.
+ */
+function rollDuelistSpawn(mapId, pool, blocked, start, npcs, counters) {
+  if (MAP_ORDER.indexOf(mapId) < DUEL_RULES.fromMap) return
+  const missed = counters.sinceDuelist ?? 0
+  const cell = chance(Math.min(1, DUEL_RULES.spawnChance + DUEL_RULES.spawnChanceStep * missed)) ? takeCellFromPool(pool, blocked, start, 2) : null
+  if (!cell) {
+    counters.sinceDuelist = missed + 1
+    return
+  }
+  blocked.add(toKey(cell.x, cell.y))
+  counters.sinceDuelist = 0
+  npcs.push({ id: uid('duelist'), name: DUELIST.name, role: 'duelist', portrait: DUELIST.portrait, dialogue: DUELIST.dialogue, completedBy: [], x: cell.x, y: cell.y })
 }
 
 /**
@@ -3502,6 +3526,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
       npcs.push({ id: uid('artisan'), name: asker.name, role: 'artisan', artisan: asker.id, portrait: asker.portrait, dialogue: asker.asks, x: cell.x, y: cell.y })
     }
   }
+  rollDuelistSpawn(mapId, pool, blocked, start, npcs, spawnCounters)
 
   // ce qui se mine et ce qui se fait sauter, après tout le reste (rien de ce qui précède ne change) :
   // des parois de salpêtre, des murs fissurés sur leurs niches, parfois un tonneau de poudre devant
@@ -6321,7 +6346,7 @@ function rollingBoulderAt(mapState, x, y) {
 function boulderCrush(run, mapId, trap, events) {
   for (const player of playersOnMap(run, mapId)) {
     if (player.position.x !== trap.boulder.x || player.position.y !== trap.boulder.y) continue
-    if (combatOf(run, player.id) || trap.boulder.hit.includes(player.id)) continue
+    if (combatOf(run, player.id) || player.duel || trap.boulder.hit.includes(player.id)) continue
     events.push({ type: 'trapHit', mapId, pid: player.id, trap: boulderHit(run, player.id, trap) })
   }
 }
@@ -10076,7 +10101,7 @@ function explode(run, mapId, mapState, charge, chain = new Set()) {
     }
   }
   for (const player of playersOnMap(run, mapId)) {
-    if (player.dead || player.away || player.phase === 'hub' || combatOf(run, player.id) || !hit(player.position)) continue
+    if (player.dead || player.away || player.phase === 'hub' || combatOf(run, player.id) || player.duel || !hit(player.position)) continue
     const { hpLost, fell } = woundOnMap(run, player.id, derivedStats(run, player.id).maxHp * BOMB_RULES.playerDamage)
     appendLog(run, player.id, `L’explosion te souffle ! (−${hpLost} PV)`)
     if (fell) fallOnMap(run, player.id, 'L’explosion t’a tué.', `${player.name} a été soufflé par une explosion.`)
@@ -10272,6 +10297,9 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   }
   if (me.dead) {
     return { ok: false, reason: 'Tu es tombé : un allié peut te relever avec une pierre de résurrection.' }
+  }
+  if (me.duel) {
+    return { ok: false, reason: 'Le duel n’est pas fini.' }
   }
   if (me.snared) {
     return snaredAnswer()
@@ -11901,7 +11929,8 @@ function resurrectAllyNow(run, pid, targetPid) {
 
 export function startCombat(run, pid, enemy) {
   const me = playerOf(run, pid)
-  if (combatOf(run, pid) || !enemy || !enemy.alive) {
+  // (dans l'arène du Boutefeu, on n'est plus sur la carte : aucun monstre ne vient chercher le duelliste)
+  if (combatOf(run, pid) || me.duel || !enemy || !enemy.alive) {
     return
   }
   // Déjà aux prises avec un autre joueur : on rejoint son combat.
@@ -13657,7 +13686,7 @@ function tickMap(run, mapId, events) {
       if (options.length) {
         const prey = enemy.elite
           ? playersOnMap(run, mapId)
-            .filter((player) => !combatOf(run, player.id) && !player.dead && !player.stealth && player.phase !== 'hub')
+            .filter((player) => !combatOf(run, player.id) && !player.dead && !player.stealth && !player.duel && player.phase !== 'hub')
             .map((player) => ({ player, far: Math.abs(player.position.x - enemy.x) + Math.abs(player.position.y - enemy.y) }))
             .filter((entry) => entry.far <= EVENT_RULES.eliteScent)
             .sort((a, b) => a.far - b.far)[0]?.player
@@ -13707,7 +13736,7 @@ function tickTraps(run, mapId, mapState, mapClock, now, events) {
       }
       for (const player of playersOnMap(run, mapId)) {
         // en plein combat, on a d'autres soucis : le jet épargne ceux qui se battent
-        if (player.position.x !== trap.x || player.position.y !== trap.y || combatOf(run, player.id)) continue
+        if (player.position.x !== trap.x || player.position.y !== trap.y || combatOf(run, player.id) || player.duel) continue
         events.push({ type: 'trapHit', mapId, pid: player.id, trap: flameBurn(run, player.id, trap) })
       }
     } else if (trap.type === 'gate' && trap.closed) {
@@ -13876,8 +13905,10 @@ export function tickWorld(run, elapsedMs) {
   const elapsed = clamp(Number(elapsedMs) || 0, 0, WORLD_TIMING.maxTick)
   clock.t += elapsed
 
-  const inhabited = new Set(playerList(run).filter((player) => !player.away).map((player) => player.mapId))
-  if (inhabited.size && elapsed > 0) {
+  const present = playerList(run).filter((player) => !player.away)
+  // (un duelliste est dans l'arène du Boutefeu, pas sur la carte : seul, sa carte l'attend sans bouger)
+  const inhabited = new Set(present.filter((player) => !player.duel).map((player) => player.mapId))
+  if (present.length && elapsed > 0) {
     // temps de jeu de la campagne : il ne compte que lorsqu'un personnage est présent
     run.metadata.playTimeMs = (run.metadata.playTimeMs ?? 0) + elapsed
   }
@@ -14190,6 +14221,72 @@ export function leaveTwentyOne(run, pid) {
   }
   delete me.twentyOne
   return { ok: true, forfeited: game.turn !== 'over' }
+}
+
+/*
+ * Le Duel des mèches (PNJ `duelist`, le Boutefeu) : un duel à la bombe, en temps réel, dans une arène à
+ * part. Le duel lui-même se joue sur l'écran du joueur (src/game/duel.js) ; le moteur ouvre la partie,
+ * tient le duelliste à l'abri de la carte tant qu'elle dure, et donne la récompense.
+ *
+ *   player.duel   { npcId, mapId, seed, tier, since } — le duel en cours de ce joueur
+ *
+ * Décidé par l'utilisateur (2026-12-17) : une seule partie par joueur et par Boutefeu — gagnée, perdue
+ * ou abandonnée, il faut le retrouver sur une autre carte ; à plusieurs, chacun joue son propre duel ;
+ * la victoire rapporte quatre bombes, trois pierres de refonte, 250 or et 400 XP. Perdre ne coûte rien.
+ */
+export function startDuel(run, pid, npcId) {
+  const me = playerOf(run, pid)
+  if (run.gameOver || me.dead || me.phase === 'hub' || combatOf(run, pid)) {
+    return { ok: false, reason: 'Pas maintenant.' }
+  }
+  if (me.duel) {
+    return { ok: false, reason: 'Le duel est déjà engagé.' }
+  }
+  const npc = currentMapState(run, pid).npcs.find((entry) => entry.id === npcId && entry.role === 'duelist')
+  if (!npc || npcStateFor(npc, pid).completed) {
+    return { ok: false, reason: `${DUELIST.name} n’a plus de partie à t’offrir ici.` }
+  }
+  // la partie est comptée dès qu'on descend : la quitter, c'est la perdre
+  markNpcFor(npc, 'completed', pid)
+  const tier = duelTierAt(Math.max(0, findingMapIndex(run, pid)))
+  me.duel = { npcId, mapId: me.mapId, seed: randomInt(1, 2147483646), tier, since: clockOf(run).t }
+  appendLog(run, pid, `Tu descends dans l’arène de ${npc.name}.`)
+  for (const player of playersOnMap(run, me.mapId)) {
+    if (player.id !== pid) writeLog(run, player.id, `${me.name} descend dans l’arène de ${npc.name}.`)
+  }
+  return { ok: true, seed: me.duel.seed, tier }
+}
+
+/** Le duel de `pid` est fini : `won` vaut vrai s'il l'a gagné. Rend { won, gold, xp, materials } — ce qu'il reçoit. */
+export function finishDuel(run, pid, won) {
+  const me = playerOf(run, pid)
+  const duel = me.duel
+  if (!duel) {
+    return { ok: false, reason: 'Aucun duel en cours.' }
+  }
+  delete me.duel
+  // (une victoire annoncée plus vite que deux manches ne peuvent se jouer n'est pas crue)
+  const elapsed = clockOf(run).t - duel.since
+  const tooFast = elapsed >= 0 && elapsed < DUEL_RULES.minWinMs
+  if (won !== true || tooFast) {
+    appendLog(run, pid, `${DUELIST.name} l’emporte. Pas de revanche ici : il faudra le retrouver sur une autre carte.`)
+    return { ok: true, won: false, gold: 0, xp: 0, materials: [] }
+  }
+  const { bombs, stones, gold, xp } = DUEL_RULES.reward
+  const got = new Map([['bomb', bombs]])
+  for (let n = 0; n < stones; n += 1) {
+    const stone = rollReforgeStone(run, pid)
+    got.set(stone, (got.get(stone) ?? 0) + 1)
+  }
+  const materials = [...got].map(([material, quantity]) => ({ material, quantity }))
+  for (const entry of materials) addMaterial(run, pid, entry.material, entry.quantity)
+  me.gold += gold
+  appendLog(run, pid, `Duel des mèches gagné : +${gold} or, +${xp} XP, ${materials.map((entry) => `${entry.quantity} × ${MATERIAL_LABELS[entry.material] ?? entry.material}`).join(', ')}.`)
+  for (const player of playersOnMap(run, me.mapId)) {
+    if (player.id !== pid) writeLog(run, player.id, `${me.name} a battu ${DUELIST.name} au Duel des mèches.`)
+  }
+  grantXp(run, pid, xp)
+  return { ok: true, won: true, gold, xp, materials }
 }
 
 export function claimChallengeReward(run, pid, gold, xp) {

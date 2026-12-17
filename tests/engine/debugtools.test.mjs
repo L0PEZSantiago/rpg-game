@@ -162,6 +162,14 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           assert.ok(state.enemies.every((enemy) => !enemy.isBoss || !enemy.alive))
         } else if (tool.id === 'reveal') {
           assert.ok(state.discovered.length >= state.tiles.length * 16, label)
+        } else if (tool.id === 'duelist') {
+          // le Boutefeu est à portée de main, sur une case libre, prêt pour une partie
+          const duelist = state.npcs.filter((npc) => npc.role === 'duelist')
+          assert.equal(duelist.length, 1, label)
+          assert.equal(state.tiles[duelist[0].y][duelist[0].x], '.', label)
+          assert.ok(Math.abs(duelist[0].x - me.position.x) + Math.abs(duelist[0].y - me.position.y) <= 2, label)
+          assert.equal(engine.startDuel(run, 'p1', duelist[0].id).ok, true, label)
+          assert.equal(engine.finishDuel(run, 'p1', false).ok, true, label)
         }
         // à plusieurs, le groupe suit le héros sur un étage refait ; personne ne reste dans le vide
         for (const player of engine.playerList(run)) {

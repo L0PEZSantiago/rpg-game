@@ -546,7 +546,8 @@ test('la porte à deux : seul on bute dessus, à deux devant elle cède pour de 
     run.players.p1.position = { ...approachGate.cell }
     assert.equal(engine.attemptMove(run, 'p1', approachGate.dx, approachGate.dy).ok, true)
     assert.deepEqual(at(run, 'p1'), coop.gate)
-    assert.equal(engine.openNearbyChest(run, 'p1').chest.id, coop.chestId)
+    // (un coffre ordinaire peut se trouver contre la porte, de l'autre côté : on désigne celui du défi, comme le fait un clic)
+    assert.equal(engine.openNearbyChest(run, 'p1', state.chests.find((chest) => chest.id === coop.chestId)).chest.id, coop.chestId)
     assert.equal(coop.status, 'done')
     assert.deepEqual(campaignProblems(engine, run), [])
   })

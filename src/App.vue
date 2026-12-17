@@ -57,6 +57,7 @@ import ToolBench from './ui/components/ToolBench.vue'
 import BuildingWorks from './ui/components/BuildingWorks.vue'
 import CampChest from './ui/components/CampChest.vue'
 import EnchantBench from './ui/components/EnchantBench.vue'
+import DuelArena from './ui/components/DuelArena.vue'
 import RecipePicker from './ui/components/RecipePicker.vue'
 import ItemPicker from './ui/components/ItemPicker.vue'
 import ItemSheet from './ui/components/ItemSheet.vue'
@@ -150,7 +151,7 @@ import { FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, 
 import { CERBERUS_FORMS, MONSTER_SPRITES, monsterSheet, monsterSpritesForSource } from './game/data/monsterSprites.js'
 import WarriorWardrobe from './ui/components/WarriorWardrobe.vue'
 import { wornSprites } from './ui/heroes/wornSprites'
-import { HERO_SPRITE_BODY, heroSpritesFromSource, isHeroSprite } from './game/data'
+import { DUELIST, HERO_SPRITE_BODY, heroSpritesFromSource, isHeroSprite } from './game/data'
 import { ARTISANS, BELT_MATERIALS, BUILDINGS, TOOLS, TOOL_IDS, TOOL_MAX_TIER, toolLabel } from './game/data'
 import { createGuestSession, createHostSession } from './net/coop'
 import { applyOps } from './net/patch'
@@ -741,6 +742,8 @@ const caveAllies = computed(() => {
       walking: Boolean(allyVisuals[pid]?.walking),
       stepMs: allyVisuals[pid]?.stepMs,
       fighting: Boolean(combatOf(run.value, pid)),
+      // (descendu dans l'arène du Boutefeu : il ne répond plus sur la carte)
+      duelling: Boolean(player.duel),
       dead: Boolean(player.dead),
       burning: Boolean(player.burning),
       swing: toolSwings[pid] ?? null,
@@ -823,6 +826,10 @@ const spiritSocketerModal = ref(/** @type {{ npcId: string, npcName: string } | 
 const spiritIdentifierModal = ref(/** @type {{ npcId: string, npcName: string } | null} */(null))
 const challengeModal = ref(/** @type {{ npcId: string, npcName: string, result: null | { won: boolean, playerRoll: number, npcRoll: number, gold: number, xp: number, penalty: number } } | null} */(null))
 const challengeRolling = ref(false)
+/** Le Duel des mèches en cours sur cet écran : { npcId, seed, tier, outcome } — `outcome` vient du moteur, à la fin. */
+const duelArena = ref(null)
+/** Vrai le temps que le moteur ouvre le duel (chez un invité, la réponse de l'hôte peut tarder). */
+const duelPending = ref(false)
 const wanderingMerchantModal = ref(/** @type {{ npcId: string, npcName: string, portrait: string } | null} */(null))
 const merchantArrivalModal = ref(/** @type {{ npcName: string } | null} */(null))
 const merchantDepartedModal = ref(/** @type {{ npcName: string } | null} */(null))
@@ -1036,7 +1043,7 @@ function npcStatus(npc) {
   }
   // « déjà fait » se lit pour le héros de cet écran : un autre joueur peut avoir fini, pas lui
   const mine = npcStateFor(npc, heroId.value)
-  if (npc.role === 'challenger') {
+  if (npc.role === 'challenger' || npc.role === 'duelist') {
     return mine.completed ? 'done' : 'todo'
   }
   if (npc.role === 'shrine') {
@@ -1076,6 +1083,7 @@ function npcStatus(npc) {
 
 const NPC_DONE_LINES = {
   challenger: (name) => `${name} a rangé ses dés : la partie est jouée.`,
+  duelist: () => DUELIST.done,
   shrine: () => 'L’autel est apaisé : sa bénédiction est déjà en toi.',
   defense_altar: () => 'L’autel est sauvé : sa flamme brûle, tranquille.',
   ritual: () => 'Le cercle est éteint.',
@@ -5267,6 +5275,10 @@ function buildMapCellSprite(cell, mapId) {
     // la forge runique : une planche de huit images (runes qui pulsent, foyer, étincelles)
     return { src: '/assets/Icons/runic_forge_sheet.svg', frames: 8, className: 'entity-npc entity-runic-forge' }
   }
+  if (cell.npc?.role === 'duelist') {
+    // le Boutefeu : sa planche de quatre images (il respire, la mèche de sa bombe crépite)
+    return { src: DUELIST.sprite, frames: 4, className: `entity-npc entity-artisan${cell.npcMark === 'done' ? ' is-done' : ''}` }
+  }
   if (ARTISANS[cell.npc?.artisan]) {
     // un artisan : sa propre planche (en cage, il secoue ses barreaux)
     return { src: ARTISANS[cell.npc.artisan].sprite, frames: 4, className: 'entity-npc entity-artisan' }
@@ -7497,6 +7509,73 @@ async function turnInQuestAction(questId) {
   persistRun()
 }
 
+/* ───────── Le Duel des mèches ───────── */
+
+/** Le héros accepte le défi du Boutefeu : le moteur ouvre la partie, l'arène prend tout l'écran. */
+async function enterDuel(npc) {
+  if (!npc || duelArena.value || duelPending.value) return
+  duelPending.value = true
+  const result = await act('startDuel', npc.id)
+  if (result?.ok) {
+    npcOpen.value = false
+    duelArena.value = { npcId: npc.id, seed: result.seed, tier: result.tier, outcome: null }
+    persistRun()
+  } else {
+    setInfo(result?.reason ?? 'Le duel ne peut pas commencer.')
+    playSfx('deny')
+  }
+  duelPending.value = false
+}
+
+/** Ce que le héros donne à voir dans l'arène : son nom et ses planches de carte. */
+const duelHeroView = computed(() => {
+  const sheets = playerSheets.value
+  return {
+    name: hero.value?.name ?? '',
+    idle: sheets?.mapIdle ?? MAP_PLAYER_SPRITES.idle,
+    walk: sheets?.mapWalk ?? MAP_PLAYER_SPRITES.walk,
+    death: sheets?.death ?? sheets?.mapIdle ?? MAP_PLAYER_SPRITES.idle,
+  }
+})
+
+/** La partie est jouée (ou abandonnée) : le moteur donne la récompense, l'arène la montre. */
+async function finishDuelArena(won) {
+  const arena = duelArena.value
+  if (!arena || arena.outcome) return
+  // (l'hôte injoignable : la partie est perdue, mais on sort toujours de l'arène)
+  const result = await Promise.resolve(act('finishDuel', won)).catch(() => null)
+  if (duelArena.value !== arena) return
+  const rewards = []
+  if (result?.won) {
+    for (const entry of result.materials ?? []) {
+      rewards.push({ key: entry.material, label: MATERIAL_LABELS[entry.material] ?? entry.material, quantity: entry.quantity, style: materialIconStyle(entry.material), times: true })
+    }
+    rewards.push({ key: 'gold', label: 'Or', quantity: result.gold, style: { backgroundImage: "url('/assets/Icons/gold_coin.png')" } })
+    rewards.push({ key: 'xp', label: 'XP', quantity: result.xp, style: { backgroundImage: `url('${GLYPHS.up}')` } })
+  }
+  duelArena.value = { ...arena, outcome: { won: Boolean(result?.won), rewards } }
+  persistRun()
+}
+
+function closeDuelArena() {
+  duelArena.value = null
+}
+
+// Un duel resté ouvert dans la campagne sans arène à l'écran (page rechargée, invité revenu) : il est perdu.
+watch(
+  () => Boolean(hero.value?.duel) && !duelArena.value && !duelPending.value,
+  (stale) => {
+    if (stale) void act('finishDuel', false)
+  },
+  { immediate: true },
+)
+watch(
+  () => Boolean(run.value && hero.value),
+  (playing) => {
+    if (!playing) duelArena.value = null
+  },
+)
+
 async function npcAction(action, payload = null) {
   if (!run.value || !currentNpc.value) {
     return
@@ -7520,6 +7599,11 @@ async function npcAction(action, payload = null) {
         npcDialogueText.value = hint
       }
     }
+  }
+
+  if (action === 'duel') {
+    await enterDuel(currentNpc.value)
+    return
   }
 
   if (action === 'heal') {
@@ -8091,6 +8175,9 @@ const npcServicesView = computed(() => {
   const npc = currentNpc.value
   const player = hero.value
   if (!npc || !player) return []
+  if (npc.role === 'duelist') {
+    return [{ id: 'duel', label: 'Descendre dans l’arène', icon: MATERIAL_ICONS.bomb.path }]
+  }
   if (npc.role === 'hell_keeper') {
     // une énigme, une seule tentative pour tout le groupe ; la bonne réponse ouvre le portail des Enfers
     const riddle = heroRiddle(npc)
@@ -10926,6 +11013,17 @@ onBeforeUnmount(() => {
           </WinFrame>
         </article>
       </div>
+
+      <DuelArena
+        v-if="duelArena && hero"
+        :key="duelArena.seed"
+        :seed="duelArena.seed"
+        :tier="duelArena.tier"
+        :hero="duelHeroView"
+        :outcome="duelArena.outcome"
+        @finish="finishDuelArena"
+        @close="closeDuelArena"
+      />
 
       <div v-if="levelUpView" class="overlay-meta">
         <article class="meta-modal rpg-win levelup-modal">

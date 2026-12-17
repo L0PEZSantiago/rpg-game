@@ -26,7 +26,7 @@ const props = defineProps({
   player: { type: Object, required: true },
   /** [{ id, src, frames, x, y, walking }] */
   enemies: { type: Array, default: () => [] },
-  /** Les autres joueurs sur cette carte : [{ id, name, x, y, walking, fighting, filter }]. */
+  /** Les autres joueurs sur cette carte : [{ id, name, x, y, walking, fighting, duelling, filter }]. */
   allies: { type: Array, default: () => [] },
   /** Ce qui bouge tout seul sur la carte, hors monstres : [{ kind: 'boulder', id, x, y, dx, dy, falling }]. */
   hazards: { type: Array, default: () => [] },
