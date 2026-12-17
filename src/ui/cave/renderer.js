@@ -176,6 +176,9 @@ export function createCaveRenderer(canvas) {
   let lastScene = null
 
   const images = new Map()
+  // Les bandes d'équipement sont recomposées en PNG au changement de tenue.
+  // Limiter aussi les copies décodées par le navigateur (16 tenues × 5 gestes).
+  const wornImages = new Map()
   const terrains = new Map()
   let terrain = null
   let terrainKey = ''
@@ -221,12 +224,14 @@ export function createCaveRenderer(canvas) {
 
   function image(src) {
     if (!src) return null
-    let entry = images.get(src)
+    const cache = src.startsWith('data:image/png') ? wornImages : images
+    let entry = cache.get(src)
     if (!entry) {
       entry = new Image()
       entry.decoding = 'async'
       entry.src = src
-      images.set(src, entry)
+      if (cache === wornImages && cache.size >= 80) cache.delete(cache.keys().next().value)
+      cache.set(src, entry)
     }
     return entry.complete && entry.naturalWidth > 0 ? entry : null
   }
