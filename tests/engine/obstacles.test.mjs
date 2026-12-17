@@ -606,6 +606,184 @@ test('jamais contourné : un étage créé d’emblée pour plusieurs joueurs (s
   assert.ok(wide > cases.length * 0.8, `${wide} cartes agrandies sur ${cases.length}`)
 })
 
+/* ───────── Jamais contourné, même à la bombe : tous les murs ordinaires tombent ───────── */
+
+/** Une bombe posée pour de bon sur la case `cell`, et qui saute tout de suite : rend le compte rendu de l'explosion. */
+function blastAt(run, mapId, cell) {
+  const { engine } = game
+  const me = run.players.p1
+  const back = { ...me.position }
+  place(me, cell)
+  me.materials.bomb = 1
+  const placed = engine.placeBomb(run, 'p1')
+  place(me, back)
+  if (!placed.ok) return null
+  // (la mèche est au bout : le prochain tic de l'horloge fait sauter la charge)
+  run.clock.maps[mapId].bombs[placed.bomb.id] = run.clock.t
+  const blast = engine.tickWorld(run, 1).find((event) => event.type === 'blast' && event.mapId === mapId)?.blast ?? null
+  engine.syncVitals(run, 'p1', true)
+  return blast
+}
+
+/**
+ * Le pire des démolisseurs : il pose une bombe sur chaque case de sol de la carte dont le souffle
+ * touche un mur — y compris là où il n'est pas encore allé —, et recommence tant qu'un mur tombe.
+ * `spare` : il épargne ce qu'une explosion ouvre d'ordinaire (éboulis, ronces, toiles, tonneaux), pour
+ * que passage clé, zones et recoins restent fermés jusqu'au bout — c'est là qu'on voit s'ils tiennent.
+ * Rend { fallen, held, blasts }.
+ */
+function bombEverywhere(run, mapId, { spare = true } = {}) {
+  const { data } = game
+  const state = run.world.maps[mapId]
+  const stats = { fallen: 0, held: 0, blasts: 0 }
+  if (spare) state.barrels = []
+  const opens = (cell) => state.resources.some((entry) => entry.x === cell.x && entry.y === cell.y && entry.charges > 0 && (data.WORK_TABLE[entry.type]?.blast || data.WORK_TABLE[entry.type]?.burns))
+  let solid = new Set()
+  let proven = false
+  for (let pass = 0; pass < 80; pass += 1) {
+    let changed = false
+    for (let y = 0; y < state.tiles.length; y += 1) {
+      for (let x = 0; x < state.tiles[y].length; x += 1) {
+        if (state.tiles[y][x] !== '.') continue
+        const walls = []
+        let spared = false
+        for (const [dx, dy] of AROUND) {
+          for (let n = 1; n <= data.BOMB_RULES.reach; n += 1) {
+            const cell = { x: x + dx * n, y: y + dy * n }
+            const tile = state.tiles[cell.y]?.[cell.x]
+            if (tile === '.') continue
+            if (tile === '#' && !solid.has(keyOf(cell)) && !state.cracks.some((crack) => !crack.broken && crack.x === cell.x && crack.y === cell.y)) walls.push(cell)
+            if (spare && (opens(cell) || state.cracks.some((crack) => !crack.broken && crack.x === cell.x && crack.y === cell.y))) spared = true
+            break
+          }
+        }
+        if (!walls.length || spared) continue
+        const blast = blastAt(run, mapId, { x, y })
+        assert.ok(blast, `une bombe saute en ${x},${y}`)
+        stats.blasts += 1
+        for (const wall of walls) {
+          const fell = tileAt(state, wall) === '.'
+          // le compte rendu dit la même chose que la carte
+          assert.equal(blast.walls.some(([wx, wy]) => wx === wall.x && wy === wall.y), fell, `mur ${keyOf(wall)} : tombé = ${fell}`)
+          assert.equal(blast.bounced.some(([wx, wy]) => wx === wall.x && wy === wall.y), !fell, `mur ${keyOf(wall)} : la bombe ricoche = ${!fell}`)
+          if (fell) {
+            stats.fallen += 1
+            changed = true
+          } else {
+            solid.add(keyOf(wall))
+          }
+        }
+      }
+    }
+    if (changed) {
+      proven = false
+      continue
+    }
+    // plus rien ne tombe : un dernier tour sur tous les murs, y compris ceux qui avaient tenu
+    if (proven) break
+    proven = true
+    stats.held = solid.size
+    solid = new Set()
+  }
+  assert.ok(proven, 'les explosions finissent par ne plus rien abattre')
+  return stats
+}
+
+/**
+ * Ce qui, de la carte, ne doit jamais bouger sous les bombes : son bord, et les murs de la salle du boss
+ * (un mur fissuré y garde son rôle : il cède, et livre sa niche).
+ */
+function standingWalls(state) {
+  const walls = []
+  state.tiles.forEach((row, y) => [...row].forEach((tile, x) => {
+    const edge = x === 0 || y === 0 || y === state.tiles.length - 1 || x === row.length - 1
+    const boss = (state.bossRooms ?? []).some((room) => x >= room.x && x < room.x + room.width && y >= room.y && y < room.y + room.height)
+    const cracked = (state.cracks ?? []).some((crack) => crack.x === x && crack.y === y)
+    if (tile === '#' && (edge || boss) && !cracked) walls.push(key(x, y))
+  }))
+  return walls
+}
+
+/**
+ * Ce qui se contourne après des explosions. Ce que le souffle a ouvert pour de bon — l'éboulis ou les
+ * ronces d'un passage clé, d'une zone, d'un recoin — n'est plus à contourner : on passe par la brèche.
+ */
+function bypassesAfterBombs(run, mapId) {
+  const state = run.world.maps[mapId]
+  const breached = (cells) => cells.some((cell) => state.tiles[cell.y][cell.x] === '.')
+  const open = []
+  if (breached((state.passage?.cells ?? []).map(([x, y]) => ({ x, y })))) open.push('passage clé')
+  for (const zone of zonesOf(state)) if (breached(zone.gates)) open.push(`la zone « ${zone.id} » (${zone.where})`)
+  for (const chest of state.chests.filter((entry) => String(entry.id).startsWith('chest_nook'))) {
+    if (breached(state.resources.filter((entry) => ['rubble', 'brambles', 'web'].includes(entry.type) && !entry.passage && steps(entry, chest) === 1))) open.push(`le recoin scellé en ${keyOf(chest)}`)
+  }
+  return bypassesOn(run, mapId).filter((line) => !open.some((name) => line.includes(name)))
+}
+
+/** Le sol qu'on rejoint depuis le départ, tout ce qui s'ouvre étant ouvert (obstacles, fissures, murs à levier, herses). */
+const openReach = (run, mapId) => reach(allOpenBut(run, mapId, []), run.world.maps[mapId].start)
+
+/**
+ * Sur la carte `mapId`, où l'hôte se trouve : toutes les bombes du monde ne contournent rien. Rend ce
+ * qu'elles ont abattu.
+ */
+function demolish(run, mapId, label, options) {
+  const { engine } = game
+  const state = run.world.maps[mapId]
+  calmFloor(state)
+  state.event = null
+  state.enemies = []
+  const floor = new Set()
+  state.tiles.forEach((row, y) => [...row].forEach((tile, x) => { if (tile === '.') floor.add(key(x, y)) }))
+  const before = { standing: standingWalls(state), reach: [...openReach(run, mapId)].filter((cell) => floor.has(cell)).sort() }
+  const stats = bombEverywhere(run, mapId, options)
+  assert.deepEqual(bypassesAfterBombs(run, mapId), [], `${label} : après les bombes`)
+  assert.deepEqual(standingWalls(state), before.standing, `${label} : le bord et la salle du boss n’ont pas bougé`)
+  // rien de ce qu'on ne rejoignait pas — même tout ouvert — ne se rejoint à présent (une cache, une réserve, une poche de roche)
+  assert.deepEqual([...openReach(run, mapId)].filter((cell) => floor.has(cell)).sort(), before.reach, `${label} : aucune poche de roche ne s’est ouverte`)
+  // les gravats : un par mur tombé, sur du sol
+  assert.equal(state.brokenWalls.length, new Set(state.brokenWalls.map(([x, y]) => key(x, y))).size, `${label} : pas de gravats en double`)
+  // (sur du sol, ou sous ce qu'on y a posé depuis : la herse d'un défi à plusieurs — jamais dans un mur)
+  assert.ok(state.brokenWalls.every(([x, y]) => state.tiles[y][x] !== '#'), `${label} : pas de gravats dans un mur`)
+  if (state.exit) assert.equal(engine.exitStaysOpen(run, mapId), true, `${label} : la sortie se rejoint toujours`)
+  return stats
+}
+
+test('jamais contourné, même à la bombe : tous les murs ordinaires abattus, passage clé, zones et recoins tiennent', () => {
+  const { engine, data } = game
+  const stats = { floors: 0, passages: 0, zones: 0, nooks: 0, fallen: 0, held: 0, blasts: 0, wide: 0 }
+  const add = (more) => { for (const [name, value] of Object.entries(more)) stats[name] += value }
+  for (let seed = 1; seed <= 5; seed += 1) {
+    for (const [mapIndex, mapId] of data.MAP_ORDER.entries()) {
+      for (const players of [1, 2, 4]) {
+        if (players > 1 && (seed + mapIndex + players) % 3) continue
+        const number = seed * 613 + mapIndex * 29 + players
+        const label = `${mapId}, graine ${number}, ${players} joueur(s)`
+        seeded(number, () => {
+          const run = engine.createRun({ name: 'Ana', classId: CLASSES[0], difficulty: 'normal' })
+          if (mapIndex > 0) engine.navigateToMap(run, 'p1', mapId)
+          const state = run.world.maps[mapId]
+          stats.floors += 1
+          if (state.passage) stats.passages += 1
+          stats.zones += zonesOf(state).length
+          stats.nooks += state.chests.filter((chest) => String(chest.id).startsWith('chest_nook')).length
+          // seul d'abord : tout ce qui peut tomber tombe (une graine sur deux, les bombes ouvrent aussi éboulis et ronces)
+          add(demolish(run, mapId, label, { spare: seed % 2 === 1 }))
+          if (players === 1) return
+          // puis les autres arrivent : la carte s'agrandit sur ses murs abattus, et l'on recommence
+          for (let index = 1; index < players; index += 1) engine.addPlayer(run, { name: ['Bo', 'Cy', 'Dee'][index - 1], classId: CLASSES[index], join: 'p1' })
+          if (state.width > W) stats.wide += 1
+          assert.deepEqual(bypassesAfterBombs(run, mapId), [], `${label} : la carte agrandie sur ses murs abattus`)
+          add(demolish(run, mapId, `${label}, agrandie`, { spare: seed % 2 === 1 }))
+        })
+      }
+    }
+  }
+  assert.ok(stats.floors >= 140 && stats.passages >= 50 && stats.zones >= 50 && stats.nooks >= 25 && stats.wide >= 50, JSON.stringify(stats))
+  // les murs tombent pour de bon, en nombre — et ceux qui doivent tenir tiennent
+  assert.ok(stats.fallen >= stats.floors * 30 && stats.held >= stats.floors * 60, JSON.stringify(stats))
+})
+
 test('jamais contourné : tué par la brume, on ne reprend pas sur la rive qu’un pont à bâtir garde', () => {
   const { engine } = game
   onZone('river', ({ run, state, me, at }) => {

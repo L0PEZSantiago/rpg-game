@@ -702,7 +702,7 @@ test('un mur fissuré cède sous le souffle et découvre sa niche : un coffre, o
   burn(engine, run)
   const vein = state.resources.find((entry) => entry.x === veinWall.x && entry.y === veinWall.y)
   assert.deepEqual([vein.type, vein.charges, tileAt(state, veinWall)], ['ore', data.CRACK_RULES.veinCharges, '.'])
-  // un mur ordinaire ne bouge pas
+  // un mur que le souffle n'a pas touché ne bouge pas (un mur ordinaire qu'il touche tombe : voir walls.test.mjs)
   assert.equal(state.tiles[room[0][0].y - 1][room[0][0].x], '#')
   assert.deepEqual(campaignProblems(engine, run), [])
 })

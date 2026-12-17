@@ -107,6 +107,18 @@ export const CRACK_RULES = Object.freeze({
   veinCharges: 5,
 })
 
+/**
+ * Les murs à la bombe (décision de l'utilisateur, 2026-12-16) : tout mur tombe sous une explosion,
+ * sans que rien ne le signale. Tiennent seulement le bord de la carte, les murs de la salle du boss,
+ * et ceux qui entourent un passage, une zone, un recoin ou une énigme — la bombe ricoche dessus.
+ *   bossRing : sur une carte dessinée, la salle du boss, ce sont les murs à cette distance (en cases,
+ *              diagonales comprises) de la case où il est né ; sur un étage assemblé, c'est sa salle
+ *              dégagée et le mur qui l'entoure. [Proposé par Claude.]
+ */
+export const WALL_RULES = Object.freeze({
+  bossRing: 2,
+})
+
 /** Les parois de salpêtre : une par carte du parcours, parfois deux. */
 export const SALTPETER_RULES = Object.freeze({
   chance: 0.7,

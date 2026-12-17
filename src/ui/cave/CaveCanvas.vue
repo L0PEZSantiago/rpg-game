@@ -109,7 +109,7 @@ const viewBlasts = computed(() => {
   const from = origin.value
   if (!from) return props.blasts
   const shifted = (cells) => (cells ?? []).map(([x, y]) => [x - from, y])
-  return props.blasts.map((blast) => ({ ...blast, x: blast.x - from, cells: shifted(blast.cells), broken: shifted(blast.broken) }))
+  return props.blasts.map((blast) => ({ ...blast, x: blast.x - from, cells: shifted(blast.cells), broken: shifted(blast.broken), walls: shifted(blast.walls), bounced: shifted(blast.bounced) }))
 })
 
 /** Ce qui arrive aux obstacles, ramené aux colonnes de la partie montrée. */

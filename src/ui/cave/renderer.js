@@ -97,6 +97,36 @@ const RUBBLE_ART = [
   [0, 12, 3, 3, '#6a6258'], [1, 11, 2, 1, '#8f8576'], [13, 11, 3, 4, '#5f584e'], [12, 13, 2, 2, '#8f8576'],
   [5, 14, 2, 2, '#544d44'], [9, 13, 2, 2, '#6a6258'], [0, 1, 2, 2, '#5f584e'], [14, 0, 2, 3, '#6a6258'], [7, 15, 3, 1, '#8f8576'],
 ]
+/**
+ * Ce qui reste d'un mur ordinaire qu'une bombe a abattu : de petites pierres au contour irrégulier,
+ * éclairées d'en haut comme les rochers du jeu, sur le pourtour de la case (le milieu reste dégagé :
+ * on y marche). Chaque pierre : [x, y, ses rangées], une lettre par pixel d'art —
+ * o contour, d ombre, m pierre, l lumière, espace : rien.
+ */
+const DEBRIS_TONES = { o: '#1d1613', d: '#51463e', m: '#82766a', l: '#b8ab9a' }
+const DEBRIS_ART = [
+  [0, 10, [' ooo ', 'ollmo', 'olmmdo', 'ommddo', ' oooo ']],
+  [10, 11, ['  oo  ', ' olmo ', 'olmmdo', 'omdddo', ' oooo ']],
+  [5, 13, [' oo ', 'olmo', 'omdo', ' oo ']],
+  [1, 1, [' oo ', 'olmo', 'ommdo', ' ooo ']],
+  [11, 2, [' ooo', 'olmo', 'omdo', ' oo ']],
+  [7, 0, ['oo', 'lo']],
+  [4, 7, ['lo']],
+  [12, 8, ['o', 'm']],
+  [8, 9, ['mo']],
+]
+/** Un mur ordinaire s'effondre : ses blocs se détachent et tombent pendant… */
+const COLLAPSE_MS = 620
+/** Les blocs d'un mur qui s'effondre : [x, y, largeur, hauteur] en pixels d'art, du bas vers le haut. */
+const COLLAPSE_BLOCKS = [
+  [0, 11, 6, 5], [6, 11, 5, 5], [11, 11, 5, 5],
+  [0, 6, 4, 5], [4, 6, 6, 5], [10, 6, 6, 5],
+  [0, 0, 6, 6], [6, 0, 5, 6], [11, 0, 5, 6],
+]
+/** Un mur qui tient : la fine fissure que laisse l'explosion s'efface en… */
+const BOUNCE_MS = 1500
+/** Cette fissure, en pixels d'art : un trait d'un pixel, qui part du point d'impact. */
+const HAIRLINE = [[8, 3], [8, 4], [7, 5], [7, 6], [8, 7], [9, 8], [9, 9], [8, 10], [8, 11], [7, 12], [6, 6], [5, 7], [10, 9], [11, 10]]
 /** Les chiffres du compte à rebours d'une mèche (3 × 5). */
 const DIGITS = { 1: ['.o.', 'oo.', '.o.', '.o.', 'ooo'], 2: ['oo.', '..o', '.o.', 'o..', 'ooo'], 3: ['oo.', '..o', '.o.', '..o', 'oo.'] }
 
@@ -170,6 +200,9 @@ export function createCaveRenderer(canvas) {
   /** Les explosions qu'on anime : identifiant → { start, x, y, cells } ; `blastsSeen` : celles qu'on connaît déjà. */
   const blasts = new Map()
   let blastsSeen = null
+  /** Les murs qu'une explosion vient d'abattre ({ x, y, start }), et ceux sur lesquels elle a ricoché ({ x, y, dx, dy, start }). */
+  const collapses = []
+  const bounces = []
   /** Ce qui arrive aux obstacles (voir `mapState.fx`) : identifiant → { …fx, start } ; `gearFxSeen` : ce qu'on connaît déjà. */
   const gearFx = new Map()
   let gearFxSeen = null
@@ -1615,6 +1648,19 @@ export function createCaveRenderer(canvas) {
   /** Les murs fissurés (une lézarde, de la poussière qui s'en échappe) et les gravats des murs tombés. */
   function drawCracks(scene, now) {
     for (const cell of scene.cells) {
+      if (cell.rubble && cell.discovered) {
+        // (un mur ordinaire abattu : ses pierres, tournées d'une case à l'autre pour ne pas se répéter)
+        // (retournées de gauche à droite une case sur deux, jamais de haut en bas : la lumière vient d'en haut)
+        const mirror = hash2(cell.x, cell.y, 4) > 0.5
+        for (const [sx, sy, rows] of DEBRIS_ART) {
+          rows.forEach((row, dy) => {
+            for (let dx = 0; dx < row.length; dx += 1) {
+              const color = DEBRIS_TONES[row[dx]]
+              if (color) art(cell.x * tile, cell.y * tile, mirror ? 15 - sx - dx : sx + dx, sy + dy, 1, 1, color)
+            }
+          })
+        }
+      }
       if (!cell.crack || !cell.discovered) continue
       const x = cell.x * tile
       const y = cell.y * tile
@@ -1663,6 +1709,99 @@ export function createCaveRenderer(canvas) {
       if (scene.reducedMotion) continue
       shake = { start: now, power: tile * 0.16 }
       for (const [bx, by] of blast.broken ?? []) rubbleBurst(bx, by)
+      // (le souffle met un instant à gagner le bout de son bras : le mur réagit quand il l'atteint)
+      const delay = (wx, wy) => (Math.abs(wx - blast.x) + Math.abs(wy - blast.y)) * BLAST_ARM_MS
+      for (const [wx, wy] of blast.walls ?? []) collapses.push({ x: wx, y: wy, start: now + delay(wx, wy), burst: false })
+      for (const [wx, wy] of blast.bounced ?? []) bounces.push({ x: wx, y: wy, dx: Math.sign(blast.x - wx), dy: Math.sign(blast.y - wy), start: now + delay(wx, wy), burst: false })
+    }
+  }
+
+  /**
+   * Les murs touchés par une explosion. Celui qui tombe : ses blocs se détachent un à un, du haut
+   * vers le bas, et s'écroulent dans la poussière. Celui qui tient : une gerbe d'étincelles au point
+   * d'impact, un peu de poussière, et une fine fissure claire qui s'efface.
+   */
+  function drawWallFx(scene, now) {
+    if (!collapses.length && !bounces.length) return
+    const calm = scene.reducedMotion
+    // (les teintes d'un biome sont des triplets : on en fait des couleurs de pinceau, les trois tons de la paroi et son arête)
+    const biome = biomeFor(scene.mapId)
+    const tone = (rgb) => `rgb(${rgb.map((value) => Math.max(0, Math.min(255, Math.round(value)))).join(',')})`
+    const face = biome.face.map(tone)
+    const rim = tone(biome.rim)
+    const top = biome.top.map(tone)
+    for (let i = collapses.length - 1; i >= 0; i -= 1) {
+      const fall = collapses[i]
+      // (tant que le souffle n'est pas arrivé, le mur est encore debout, blocs en place)
+      const raw = (now - fall.start) / COLLAPSE_MS
+      const t = Math.max(0, raw)
+      if (t >= 1 || calm) {
+        collapses.splice(i, 1)
+        continue
+      }
+      if (raw >= 0 && !fall.burst) {
+        fall.burst = true
+        rubbleBurst(fall.x, fall.y)
+      }
+      const x = fall.x * tile
+      const y = fall.y * tile
+      COLLAPSE_BLOCKS.forEach(([ax, ay, aw, ah], index) => {
+        // les blocs du haut partent les premiers ; chacun tombe, s'écarte un peu et pâlit
+        const row = Math.floor(index / 3)
+        const own = Math.max(0, (t - (2 - row) * 0.12) / (1 - (2 - row) * 0.12))
+        if (own >= 1) return
+        const side = (index % 3) - 1
+        const drop = own * own * 9
+        const drift = side * own * 3 + (hash2(fall.x + index, fall.y, 5) - 0.5) * own * 2
+        ctx.globalAlpha = 1 - own * own
+        // (le dessus de la roche pour les blocs du haut, la paroi pour ceux du bas ; une arête claire, un dessous sombre)
+        art(x, y, ax + drift, ay + drop, aw, ah, row === 0 ? face[1] : top[row === 2 ? top.length - 1 : 0])
+        art(x, y, ax + drift, ay + drop, aw, 1, row === 0 ? face[2] : rim)
+        art(x, y, ax + drift, ay + drop + ah - 1, aw, 1, face[0])
+        art(x, y, ax + drift + aw - 1, ay + drop, 1, ah, face[0])
+      })
+      ctx.globalAlpha = 1
+      if (raw >= 0 && Math.random() < 0.5) puff(fall.x + Math.random(), fall.y + 0.4 + Math.random() * 0.6, { vx: (Math.random() - 0.5) * 0.8, vy: -0.2 - Math.random() * 0.5, span: 0.6 + Math.random() * 0.4, color: [196, 184, 162], size: 2, gravity: -0.2 })
+    }
+    for (let i = bounces.length - 1; i >= 0; i -= 1) {
+      const hit = bounces[i]
+      const t = (now - hit.start) / BOUNCE_MS
+      if (t < 0) continue
+      if (t >= 1) {
+        bounces.splice(i, 1)
+        continue
+      }
+      const cell = scene.cells[hit.y * cols + hit.x]
+      if (!cell?.discovered) continue
+      const x = hit.x * tile
+      const y = hit.y * tile
+      // le point d'impact : le milieu de la face qui regarde l'explosion
+      const ix = hit.x + 0.5 + hit.dx * 0.5
+      const iy = hit.y + 0.5 + hit.dy * 0.5
+      if (!hit.burst) {
+        hit.burst = true
+        if (!calm) {
+          for (let n = 0; n < 16; n += 1) {
+            const spread = (Math.random() - 0.5) * 2.4
+            puff(ix, iy, { vx: hit.dx * (1 + Math.random() * 2.4) + (hit.dx ? 0 : spread), vy: hit.dy * (1 + Math.random() * 2.4) + (hit.dy ? 0 : spread) - 0.6, span: 0.22 + Math.random() * 0.3, color: n % 3 ? [255, 236, 170] : [255, 255, 255], size: n % 4 === 0 ? 2 : 1, gravity: 4 })
+          }
+          for (let n = 0; n < 10; n += 1) puff(ix + (Math.random() - 0.5) * 0.5, iy + (Math.random() - 0.5) * 0.5, { vx: hit.dx * 0.5 + (Math.random() - 0.5) * 0.6, vy: hit.dy * 0.4 + 0.2 + Math.random() * 0.5, span: 0.7 + Math.random() * 0.5, color: [206, 194, 170], size: 1, gravity: 1.2 })
+        }
+      }
+      // un éclair blanc sur le mur, très bref : le coup a porté, et n'a rien entamé
+      if (t < 0.12) {
+        ctx.globalAlpha = (1 - t / 0.12) * 0.55
+        art(x, y, 0, 0, 16, 16, '#fff6dc')
+      }
+      // la fine fissure, tournée vers l'impact, qui pâlit puis disparaît
+      const fade = t < 0.25 ? 1 : 1 - (t - 0.25) / 0.75
+      const turn = ([ax, ay]) => (hit.dx ? [hit.dx > 0 ? 15 - ay : ay, ax] : [ax, hit.dy > 0 ? 15 - ay : ay])
+      ctx.globalAlpha = fade * 0.9
+      for (const point of HAIRLINE) {
+        const [ax, ay] = turn(point)
+        art(x, y, ax, ay, 1, 1, '#f4e6c4')
+      }
+      ctx.globalAlpha = 1
     }
   }
 
@@ -1851,6 +1990,7 @@ export function createCaveRenderer(canvas) {
     drawBoulders(scene, now, 0.5)
     drawFlames(scene, now)
     drawBlasts(scene, now)
+    drawWallFx(scene, now)
     drawFields(scene, now)
     drawHaze(scene, now)
     drawMist(scene, now)
@@ -1883,6 +2023,8 @@ export function createCaveRenderer(canvas) {
       works.clear()
       blasts.clear()
       blastsSeen = null
+      collapses.length = 0
+      bounces.length = 0
       gearFx.clear()
       gearFxSeen = null
       wakes.clear()
@@ -1903,6 +2045,8 @@ export function createCaveRenderer(canvas) {
         works.clear()
         blasts.clear()
         blastsSeen = null
+        collapses.length = 0
+        bounces.length = 0
         gearFx.clear()
         gearFxSeen = null
         wakes.clear()

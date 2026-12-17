@@ -71,6 +71,24 @@ function obstacleProblems(engine, run, mapId, state) {
     else if (state.levers?.[lever.id] && !(target.open || target.cleared)) problems.push(`levier en ${lever.x},${lever.y} : actionné, et ce qu'il commande est resté fermé`)
   }
   if (!Array.isArray(state.fx) || state.fx.length > 8) problems.push(`effets à montrer : ${state.fx?.length}`)
+  // les murs à la bombe : un mur abattu est du sol (jamais le bord de la carte, jamais deux fois le même),
+  // et chaque boss a sa salle, dont les murs tiennent
+  if (!Array.isArray(state.brokenWalls) || !Array.isArray(state.bossRooms)) problems.push('murs à la bombe : listes absentes')
+  else {
+    const rows = state.tiles ?? []
+    const seen = new Set()
+    for (const cell of state.brokenWalls) {
+      const [x, y] = Array.isArray(cell) ? cell : []
+      const tile = rows[y]?.[x]
+      if (tile === undefined || tile === '#') problems.push(`mur abattu en ${x},${y} : la case vaut « ${tile} »`)
+      else if (x <= 0 || y <= 0 || y >= rows.length - 1 || x >= String(rows[y]).length - 1) problems.push(`mur abattu en ${x},${y} : c'est le bord de la carte`)
+      if (seen.has(`${x},${y}`)) problems.push(`mur abattu en ${x},${y} : noté deux fois`)
+      seen.add(`${x},${y}`)
+    }
+    const bosses = (state.enemies ?? []).filter((enemy) => enemy.isBoss)
+    // (une salle par boss posé sur la carte ; elle reste quand il est mort)
+    if (state.bossRooms.length < bosses.length) problems.push(`${state.bossRooms.length} salle(s) de boss pour ${bosses.length} boss`)
+  }
   // un obstacle retarde, il n'enferme pas : si la sortie se rejoint obstacles ouverts (herses levées, murs
   // à levier ouverts), elle se rejoint aussi avec les seuls outils de départ
   if (state.exit && state.start && !engine.exitStaysOpen(run, mapId)) {

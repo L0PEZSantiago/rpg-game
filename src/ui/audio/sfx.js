@@ -333,6 +333,15 @@ const RECIPES = {
     tone({ type: 'sine', from: 70, to: 40, at: 0.1, dur: 0.5, gain: 0.16 })
     ;[0.22, 0.34, 0.43, 0.55].forEach((at, index) => noise({ from: 1500 - index * 200, to: 500, at, dur: 0.06, gain: 0.07, q: 1.4 }))
   },
+  /** l'explosion ricoche sur un mur qui tient : un coup de métal, clair, qui résonne */
+  ricochet: () => {
+    noise({ from: 5200, to: 2200, dur: 0.05, gain: 0.14, q: 1.6 })
+    tone({ type: 'square', from: 1480, to: 1440, dur: 0.07, gain: 0.07 })
+    tone({ type: 'triangle', from: 987, to: 968, dur: 0.55, gain: 0.13 })
+    tone({ type: 'sine', from: 2637, to: 2590, dur: 0.42, gain: 0.07 })
+    tone({ type: 'sine', from: 3951, to: 3890, at: 0.01, dur: 0.3, gain: 0.04 })
+    tone({ type: 'sine', from: 180, to: 120, dur: 0.12, gain: 0.12 })
+  },
   /** un dormeur se réveille en sursaut */
   startle: () => {
     tone({ type: 'square', from: 620, to: 930, dur: 0.08, gain: 0.06 })

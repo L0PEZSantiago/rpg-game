@@ -73,6 +73,7 @@ import {
   HELL_RIDDLES,
   BOMB_RULES,
   CRACK_RULES,
+  WALL_RULES,
   HARVEST_RULES,
   SALTPETER_RULES,
   REGIONAL_NODES,
@@ -3253,6 +3254,7 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
   )
 
   let bossDefeatedInitial = false
+  const bossRooms = []
   if (map.boss) {
     let bossCell
     if (map.boss.fixed && map.boss.x != null && map.boss.y != null && mapIsWalkable(map, map.boss.x, map.boss.y, tiles)) {
@@ -3267,6 +3269,9 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     }
     blocked.add(toKey(bossCell.x, bossCell.y))
     enemies.push(createEnemyInstance(map.boss, bossCell, true))
+    // sa salle : des murs qu'aucune bombe n'abat (voir wallHolds)
+    const inside = (room) => Boolean(room) && bossCell.x >= room.x && bossCell.x < room.x + room.width && bossCell.y >= room.y && bossCell.y < room.y + room.height
+    bossRooms.push(bossRoomAround(map, bossCell, { arena: inside(assembly?.arena) ? assembly.arena : null, whole: Boolean(map.boss.fixed) || Boolean(map.isHell) }))
   } else {
     bossDefeatedInitial = true
   }
@@ -3522,6 +3527,9 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     bombs: [],
     blasts: [],
     blastSeq: 0,
+    // les murs qu'une bombe a abattus (des gravats y restent), et la salle du boss, dont les murs tiennent
+    brokenWalls: [],
+    bossRooms,
     // les obstacles à mécanisme (ponts, galeries obscures, portes runiques, rochers…), leurs leviers,
     // et les derniers effets à montrer sur chaque écran (voir pushFx)
     obstacles,
@@ -3886,6 +3894,8 @@ function addTwinBoss(run, mapId) {
   const cell = randomChoice(choice.slice(0, Math.max(1, Math.ceil(choice.length / 3))))
   state.enemies.push(createEnemyInstance({ id: `${map.boss.id ?? 'boss'}_bis_${uid('b')}`, templateId: map.boss.templateId }, cell, true))
   state.twinBoss = true
+  // le second boss a sa salle, lui aussi : les murs autour de lui tiennent
+  state.bossRooms = [...(state.bossRooms ?? []), bossRoomAround(wide, cell)]
   // ceux qui sont déjà sur la carte (ancienne sauvegarde, campagne qui devient une campagne à plusieurs) l'apprennent
   for (const player of players) {
     if (run.players?.[player.id] === player && player.phase !== 'hub' && Array.isArray(player.eventLog)) writeLog(run, player.id, TWIN_BOSS_LINE)
@@ -4070,6 +4080,8 @@ function addCoopChallenge(run, mapId) {
   }
   for (const wall of spot.walls) setTile(wall, '#')
   setTile(spot.gate, GATE_TILE)
+  // (un mur rebâti sur les gravats d'un mur abattu : il n'y a plus de gravats)
+  state.brokenWalls = (state.brokenWalls ?? []).filter(([x, y]) => !spot.walls.some((wall) => wall.x === x && wall.y === y))
   const chest = { id: uid('chest_coop'), x: spot.vault.x, y: spot.vault.y, opened: false, icon: CHEST_ICON, rarityBias: 'epic', reward: true, coop: true }
   state.chests.push(chest)
   state.coop = {
@@ -5203,6 +5215,16 @@ export function hydrateRun(rawSnapshot) {
     state.cracks = (Array.isArray(state.cracks) ? state.cracks : []).filter((crack) => onMap(crack) && (crack.broken || state.tiles[crack.y][crack.x] === '#'))
     state.barrels = (Array.isArray(state.barrels) ? state.barrels : []).filter(onMap)
     state.bombs = (Array.isArray(state.bombs) ? state.bombs : []).filter((bomb) => onMap(bomb) && Number.isFinite(bomb.fuse))
+    // étages d'avant les murs à la bombe : aucun mur abattu ; la salle du boss se retrouve autour de
+    // chaque boss, là où il est (toute la carte s'il ne quitte pas sa place)
+    const inGrid = (x, y) => Number.isInteger(x) && Number.isInteger(y) && typeof state.tiles?.[y]?.[x] === 'string'
+    state.brokenWalls = (Array.isArray(state.brokenWalls) ? state.brokenWalls : []).filter((cell) => Array.isArray(cell) && inGrid(cell[0], cell[1]) && state.tiles[cell[1]][cell[0]] !== '#')
+    if (!Array.isArray(state.bossRooms)) {
+      const wide = { ...(map ?? {}), width: String(state.tiles?.[0] ?? '').length, height: state.tiles?.length ?? 0 }
+      state.bossRooms = state.enemies.filter((enemy) => enemy?.isBoss && inGrid(enemy.x, enemy.y)).map((boss) => bossRoomAround(wide, boss, { whole: Boolean(map?.boss?.fixed) || Boolean(map?.isHell) }))
+    } else {
+      state.bossRooms = state.bossRooms.filter((room) => room && ['x', 'y', 'width', 'height'].every((field) => Number.isInteger(room[field])))
+    }
     // étages d'avant les obstacles : aucun ; ce qui est abîmé est écarté
     state.obstacles = (Array.isArray(state.obstacles) ? state.obstacles : []).filter((obstacle) => onMap(obstacle) && OBSTACLES[obstacle.kind])
     state.obstacleLevers = (Array.isArray(state.obstacleLevers) ? state.obstacleLevers : []).filter((lever) => onMap(lever) && typeof lever.opens === 'string')
@@ -9298,6 +9320,133 @@ function breakCrack(run, mapId, mapState, crack) {
   return true
 }
 
+/* ───────── Murs qui tombent, murs qui tiennent (voir WALL_RULES) ───────── */
+
+/** Les huit cases autour de (x, y), diagonales comprises. */
+function cellsAround(x, y) {
+  return [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1], [x + 1, y + 1], [x + 1, y - 1], [x - 1, y + 1], [x - 1, y - 1]]
+}
+
+/**
+ * La salle du boss d'un étage : un rectangle de cases dont les murs tiennent toujours.
+ * `arena` : la salle dégagée d'un étage assemblé (on y ajoute le mur qui l'entoure) ; sinon, les
+ * cases à WALL_RULES.bossRing de `cell`, là où le boss est né. `whole` : toute la carte (un boss qui
+ * ne quitte pas sa place — Cerbère, le boss du tutoriel — tient la carte entière).
+ */
+function bossRoomAround(map, cell, { arena = null, whole = false } = {}) {
+  if (whole) return { x: 0, y: 0, width: map.width, height: map.height }
+  if (arena) return { x: arena.x - 1, y: arena.y - 1, width: arena.width + 2, height: arena.height + 2 }
+  const ring = WALL_RULES.bossRing
+  return { x: cell.x - ring, y: cell.y - ring, width: ring * 2 + 1, height: ring * 2 + 1 }
+}
+
+/**
+ * Ce qu'il faut savoir d'un étage pour dire si un mur tient :
+ *   gears  : les cases de tout ce qui s'ouvre ou se ferme autrement que par une bombe sur un mur
+ *            ordinaire — obstacles d'un passage ou d'une zone (ouverts ou non), seuil d'un recoin, murs
+ *            fissurés, murs à levier, herses, rigole d'un rocher ;
+ *   held   : les murs qui portent quelque chose (un levier, la réserve d'un défi à plusieurs, le
+ *            rocher d'un piège) ;
+ *   rooms  : pour chaque case de sol, le numéro de sa « salle » — ce qu'on rejoint à pied quand tout
+ *            cela est fermé. Deux salles différentes ne doivent jamais se rejoindre par un mur tombé.
+ */
+function wallSurvey(map, state) {
+  const tiles = state.tiles
+  const gears = new Set()
+  const held = new Set()
+  const gear = (cell) => { if (cell) gears.add(toKey(cell.x, cell.y)) }
+  const hold = (cell) => { if (cell) held.add(toKey(cell.x, cell.y)) }
+  for (const obstacle of state.obstacles ?? []) {
+    if (OBSTACLES[obstacle.kind]?.closed || obstacle.kind === 'plate') gear(obstacle)
+    for (const cell of obstacle.lane ?? []) gear(cell)
+  }
+  for (const resource of state.resources ?? []) if (WORK_TABLE[resource.type]?.obstacle) gear(resource)
+  for (const [x, y] of state.passage?.cells ?? []) gears.add(toKey(x, y))
+  for (const crack of state.cracks ?? []) gear(crack)
+  for (const lever of leversOf(map, state)) {
+    hold(lever)
+    for (const wall of lever.opensWalls ?? []) gear(wall)
+  }
+  for (const wall of map?.leverPuzzle?.opensWalls ?? []) gear(wall)
+  gear(state.coop?.gate)
+  for (const wall of state.coop?.walls ?? []) hold(wall)
+  for (const trap of state.traps ?? []) {
+    gear(trap.gate)
+    hold(trap.from)
+  }
+  tiles.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) if (row[x] === OBSTACLE_TILE || row[x] === GATE_TILE) gears.add(toKey(x, y))
+  })
+  // les salles : le sol qu'on rejoint de proche en proche, tout mécanisme fermé
+  const rooms = new Map()
+  const floor = (x, y) => tiles[y]?.[x] === '.' && !gears.has(toKey(x, y))
+  let count = 0
+  tiles.forEach((row, y) => {
+    for (let x = 0; x < row.length; x += 1) {
+      if (!floor(x, y) || rooms.has(toKey(x, y))) continue
+      count += 1
+      rooms.set(toKey(x, y), count)
+      const queue = [[x, y]]
+      while (queue.length) {
+        const [cx, cy] = queue.pop()
+        for (const [nx, ny] of mapNeighbors(cx, cy)) {
+          if (!floor(nx, ny) || rooms.has(toKey(nx, ny))) continue
+          rooms.set(toKey(nx, ny), count)
+          queue.push([nx, ny])
+        }
+      }
+    }
+  })
+  return { gears, held, rooms }
+}
+
+/**
+ * Pourquoi le mur (x, y) de l'étage `state` tient sous une explosion — ou null s'il tombe :
+ *   'edge'      : le bord de la carte ;
+ *   'boss'      : un mur de la salle du boss ;
+ *   'mechanism' : un mur qui porte ou qui touche un passage, l'obstacle d'une zone, le seuil d'un
+ *                 recoin, un mur à levier, une herse — de face ou en coin ;
+ *   'between'   : le dernier mur entre deux salles que rien d'autre ne relie (les deux rives d'un
+ *                 passage, l'intérieur d'une zone ou d'un recoin) : s'il tombait, on contournerait.
+ * `survey` : ce que rend wallSurvey, pour ne pas le recalculer.
+ */
+function wallHolds(map, state, x, y, survey = wallSurvey(map, state)) {
+  const tiles = state.tiles
+  if (tiles[y]?.[x] !== '#') return null
+  if (x <= 0 || y <= 0 || y >= tiles.length - 1 || x >= String(tiles[y]).length - 1) return 'edge'
+  if ((state.bossRooms ?? []).some((room) => x >= room.x && x < room.x + room.width && y >= room.y && y < room.y + room.height)) return 'boss'
+  const key = toKey(x, y)
+  if (survey.held.has(key) || survey.gears.has(key)) return 'mechanism'
+  const touched = new Set()
+  for (const [nx, ny] of cellsAround(x, y)) {
+    const near = toKey(nx, ny)
+    if (survey.gears.has(near)) return 'mechanism'
+    if (survey.rooms.has(near)) touched.add(survey.rooms.get(near))
+  }
+  return touched.size > 1 ? 'between' : null
+}
+
+/**
+ * Ce que ferait une explosion au mur (x, y) de la carte `mapId` : 'falls' (il tombe), ou la raison
+ * pour laquelle il tient ('edge', 'boss', 'mechanism', 'between' — voir wallHolds) ; null si ce n'est
+ * pas un mur. Rien de cela ne se montre au joueur : aucun mur ne se distingue d'un autre.
+ */
+export function wallFate(run, mapId, x, y) {
+  const state = run.world?.maps?.[mapId]
+  if (state?.tiles?.[y]?.[x] !== '#') return null
+  if (standingCracks(state).some((crack) => crack.x === x && crack.y === y)) return 'falls'
+  return wallHolds(mapOf(run, mapId), state, x, y) ?? 'falls'
+}
+
+/** Le mur (x, y) s'effondre : la case devient du sol, des gravats y restent (`brokenWalls`). */
+function breakWall(run, mapState, x, y) {
+  if (mapState.tiles[y]?.[x] !== '#') return false
+  setTile(mapState.tiles, x, y, '.')
+  mapState.brokenWalls = [...(mapState.brokenWalls ?? []), [x, y]]
+  discoverCell(run, mapState, x, y)
+  return true
+}
+
 /** Les cases que souffle une explosion partie de (x, y) : une croix, dont chaque bras s'arrête au premier mur (qu'il touche). */
 function blastCells(map, mapState, x, y) {
   const cells = [{ x, y, wall: false }]
@@ -9316,7 +9465,8 @@ function blastCells(map, mapState, x, y) {
 }
 
 /**
- * La bombe ou le tonneau `charge` explose sur la carte `mapId`. Le souffle : casse les murs fissurés,
+ * La bombe ou le tonneau `charge` explose sur la carte `mapId`. Le souffle : abat les murs qu'il
+ * touche (fissurés ou non ; il ricoche sur ceux qui tiennent toujours, voir wallHolds),
  * blesse les joueurs (hors combat) et les monstres qu'il touche, fait sauter les autres charges,
  * désamorce les pieux, décroche le rocher d'une dalle, et réveille les dormeurs alentour.
  * Rend le compte rendu de l'explosion (aussi gardé dans `mapState.blasts`, pour que chaque écran l'anime).
@@ -9330,12 +9480,20 @@ function explode(run, mapId, mapState, charge, chain = new Set()) {
   const cells = blastCells(map, mapState, charge.x, charge.y)
   const hit = (entity) => cells.some((cell) => !cell.wall && cell.x === entity.x && cell.y === entity.y)
   const owner = run.players[charge.owner]
-  const blast = { x: charge.x, y: charge.y, barrel: Boolean(charge.barrel), owner: charge.owner ?? null, cells: cells.filter((cell) => !cell.wall).map((cell) => [cell.x, cell.y]), broken: [], hurt: [], enemies: [], traps: [], woke: [], chain: [] }
+  const blast = { x: charge.x, y: charge.y, barrel: Boolean(charge.barrel), owner: charge.owner ?? null, cells: cells.filter((cell) => !cell.wall).map((cell) => [cell.x, cell.y]), broken: [], walls: [], bounced: [], hurt: [], enemies: [], traps: [], woke: [], chain: [] }
 
+  // chaque bras touche un mur : fissuré, il livre sa niche ; ordinaire, il tombe — sauf ceux qui
+  // tiennent toujours (voir wallHolds), sur lesquels la bombe ricoche
   for (const cell of cells) {
-    if (!cell.wall) continue
+    if (!cell.wall || mapState.tiles[cell.y]?.[cell.x] !== '#') continue
     const crack = standingCracks(mapState).find((entry) => entry.x === cell.x && entry.y === cell.y)
-    if (crack && breakCrack(run, mapId, mapState, crack)) blast.broken.push({ x: crack.x, y: crack.y, hides: crack.hides })
+    if (crack) {
+      if (breakCrack(run, mapId, mapState, crack)) blast.broken.push({ x: crack.x, y: crack.y, hides: crack.hides })
+    } else if (wallHolds(map, mapState, cell.x, cell.y)) {
+      blast.bounced.push([cell.x, cell.y])
+    } else if (breakWall(run, mapState, cell.x, cell.y)) {
+      blast.walls.push([cell.x, cell.y])
+    }
   }
   // le souffle balaie les éboulis et met le feu aux ronces et aux toiles qu'il touche
   for (const cell of cells) {
@@ -9373,14 +9531,18 @@ function explode(run, mapId, mapState, charge, chain = new Set()) {
       blast.traps.push({ id: trap.id, type: trap.type })
     }
   }
+  if (owner && owner.mapId === mapId && !owner.away) {
+    if (blast.walls.length) appendLog(run, owner.id, blast.walls.length > 1 ? 'Les murs s’effondrent.' : 'Le mur s’effondre.')
+    else if (blast.bounced.length && !blast.broken.length) appendLog(run, owner.id, 'L’explosion ricoche sur le mur : celui-là ne cédera pas.')
+  }
   blast.woke = makeNoise(run, mapId, charge, BOMB_RULES.noise)
   // les voisins voient ce qui a sauté, sauf en brouillard total
   mapState.blastSeq = (mapState.blastSeq ?? 0) + 1
   blast.id = mapState.blastSeq
   mapState.blasts = [
     ...(mapState.blasts ?? []).slice(-5),
-    // (ce que chaque écran doit en montrer : la croix, les murs tombés, et qui a été soufflé)
-    { id: blast.id, x: blast.x, y: blast.y, barrel: blast.barrel, cells: blast.cells, broken: blast.broken.map((cell) => [cell.x, cell.y]), hurt: blast.hurt.map((entry) => ({ ...entry })) },
+    // (ce que chaque écran doit en montrer : la croix, les murs tombés, ceux qui ont tenu, et qui a été soufflé)
+    { id: blast.id, x: blast.x, y: blast.y, barrel: blast.barrel, cells: blast.cells, broken: blast.broken.map((cell) => [cell.x, cell.y]), walls: blast.walls, bounced: blast.bounced, hurt: blast.hurt.map((entry) => ({ ...entry })) },
   ]
   // les autres charges prises dans le souffle sautent à leur tour
   for (const other of [...(mapState.bombs ?? []), ...(mapState.barrels ?? [])]) {

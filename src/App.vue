@@ -5394,7 +5394,9 @@ watch(mapNoiseKey, (key) => {
     if (before.blasts.has(blast.id)) continue
     if (!quiet) {
       playSfx('boom')
-      if (blast.broken?.length) window.setTimeout(() => playSfx('rubble'), 200)
+      if (blast.broken?.length || blast.walls?.length) window.setTimeout(() => playSfx('rubble'), 200)
+      // un mur qui tient : l'explosion sonne dessus comme sur du métal
+      if (blast.bounced?.length) window.setTimeout(() => playSfx('ricochet'), 90)
     }
     const mine = (blast.hurt ?? []).find((entry) => entry.pid === heroId.value)
     if (!mine) continue
@@ -5476,6 +5478,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   const fx = interactive ? openedChestFx.value : null
   // les monstres que ce joueur distingue : la nuit et la brume épaisse cachent ceux qui sont loin
   const inSight = new Set(mapState.enemies.filter((entry) => entry.alive && enemyInSight(run.value, viewerId, entry)).map((entry) => entry.id))
+  const brokenWalls = new Set((mapState.brokenWalls ?? []).map(([wx, wy]) => toKey(wx, wy)))
 
   for (let y = 0; y < map.height; y += 1) {
     for (let x = 0; x < map.width; x += 1) {
@@ -5568,6 +5571,8 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
           ? { hits: resource.hits ?? 0, progress: Math.min(1, Number(resource.progress) || 0), busy: Boolean(resource.workers?.length), crits: resource.crits ?? 0, chips: WORK_TABLE[resource.type]?.chips ?? [200, 190, 170] }
           : null,
         crack: crack ? (crack.broken ? 'broken' : 'standing') : null,
+        // un mur ordinaire qu'une bombe a abattu : du sol, avec ses gravats
+        rubble: discovered && ground === '.' && brokenWalls.has(toKey(x, y)),
         // les obstacles à mécanisme, la dalle d'abord (elle est au sol) ; un gué comblé
         gears: discovered ? gearViews(mapState, gears, ford, x, y) : [],
         barrel,

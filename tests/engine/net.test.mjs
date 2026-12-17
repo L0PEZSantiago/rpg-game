@@ -1020,6 +1020,79 @@ test('ceinture d’outils chez un invité : il récolte, pose sa bombe et allume
   host.close()
 })
 
+test('murs à la bombe chez un invité : c’est l’hôte qui abat le mur, et la brèche arrive chez l’invité — gravats compris', async () => {
+  await modules()
+  const { engine, data } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo' })
+  await until(() => mirror.run, 'arrivée')
+  const me = () => holder.run.players.p2
+  const mapId = me().mapId
+  const state = holder.run.world.maps[mapId]
+  const copy = () => mirror.run.world.maps[mapId]
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  Object.assign(state, { traps: [], barrels: [], bombs: [] })
+  // un mur qui tombe et un mur qui tient, chacun avec une case de sol d'où le souffle le touche seul
+  const spots = { falls: null, holds: null }
+  const tileAt = (x, y) => state.tiles[y]?.[x]
+  for (let y = 1; y < state.tiles.length - 1; y += 1) {
+    for (let x = 1; x < state.tiles[y].length - 1; x += 1) {
+      if (tileAt(x, y) !== '.') continue
+      const hit = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([dx, dy]) => {
+        for (let n = 1; n <= data.BOMB_RULES.reach; n += 1) if (tileAt(x + dx * n, y + dy * n) !== '.') return { x: x + dx * n, y: y + dy * n }
+        return null
+      }).filter(Boolean)
+      if (hit.length !== 1 || tileAt(hit[0].x, hit[0].y) !== '#' || state.cracks.some((crack) => crack.x === hit[0].x && crack.y === hit[0].y)) continue
+      const fate = engine.wallFate(holder.run, mapId, hit[0].x, hit[0].y) === 'falls' ? 'falls' : 'holds'
+      spots[fate] ??= { from: { x, y }, wall: hit[0] }
+    }
+  }
+  assert.ok(spots.falls && spots.holds, 'un mur de chaque sorte sur la carte')
+
+  const blow = async (spot) => {
+    // l'hôte et l'invité à l'écart du souffle ; l'invité pose sa bombe par l'hôte, là où il se tient
+    holder.run.players.p1.position = { ...state.start }
+    me().position = { ...spot.from }
+    me().materials.bomb = 1
+    host.flush()
+    const placed = await guest.act('placeBomb', [{ x: 0, y: 0 }, 'p1'])
+    assert.equal(placed.ok, true)
+    assert.deepEqual([state.bombs[0].x, state.bombs[0].y, state.bombs[0].owner], [spot.from.x, spot.from.y, 'p2'])
+    me().position = { ...state.start }
+    const seen = state.blastSeq
+    for (let beat = 0; beat < 90 && state.blastSeq === seen; beat += 1) host.shareEvents(engine.tickWorld(holder.run, 50))
+    for (const pid of ['p1', 'p2']) engine.syncVitals(holder.run, pid, true)
+    host.flush()
+    await until(() => copy().blastSeq === state.blastSeq, 'l’explosion arrive chez l’invité')
+    return state.blasts.at(-1)
+  }
+
+  // le mur qui tient : l'explosion ricoche, chez l'un comme chez l'autre
+  const held = await blow(spots.holds)
+  assert.deepEqual([held.walls, held.bounced], [[], [[spots.holds.wall.x, spots.holds.wall.y]]])
+  assert.deepEqual(copy().blasts.at(-1).bounced, [[spots.holds.wall.x, spots.holds.wall.y]])
+  assert.deepEqual([tileAt(spots.holds.wall.x, spots.holds.wall.y), copy().tiles[spots.holds.wall.y][spots.holds.wall.x], copy().brokenWalls], ['#', '#', []])
+
+  // le mur qui tombe : la case s'ouvre et les gravats restent, des deux côtés
+  const fell = await blow(spots.falls)
+  const { x, y } = spots.falls.wall
+  assert.deepEqual([fell.walls, fell.bounced], [[[x, y]], []])
+  assert.deepEqual([tileAt(x, y), copy().tiles[y][x]], ['.', '.'])
+  assert.deepEqual([state.brokenWalls, copy().brokenWalls, copy().blasts.at(-1).walls], [[[x, y]], [[x, y]], [[x, y]]])
+  assert.ok(copy().discovered.includes(`${x},${y}`), 'la brèche est connue chez l’invité')
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  // … et l'invité y marche, par l'hôte
+  me().position = { ...spots.falls.from }
+  host.flush()
+  const moved = await guest.act('attemptMove', [x - spots.falls.from.x, y - spots.falls.from.y])
+  if (Math.abs(x - spots.falls.from.x) + Math.abs(y - spots.falls.from.y) === 1) {
+    assert.equal(moved.ok, true, `un pas dans la brèche (${moved.reason})`)
+    assert.deepEqual(me().position, { x, y })
+  }
+  host.close()
+})
+
 test('télékinésie chez un invité : le mage choisit sa cible, l’hôte la déplace ; un identifiant, rien d’autre', async () => {
   await modules()
   const { engine } = game
