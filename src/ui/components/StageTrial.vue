@@ -7,11 +7,13 @@
  *
  *   trial : {
  *     seq                 le numéro de l'épreuve (une nouvelle épreuve : un nouveau composant)
- *     kind                'timing' — le boss charge, son attaque part, un anneau se referme sur le héros :
- *                                    on appuie quand il le touche, le héros esquive
- *                         'arrows' — pluie de météores : quatre couloirs au sol (← ↓ ↑ →), le sol brûle
- *                                    partout sauf sous le héros ; à chaque météore le feu d'un couloir
- *                                    retombe, on presse sa flèche à ce moment pour y bondir
+ *     kind                'timing' — le boss prend son élan, son attaque part, un anneau se referme sur le
+ *                                    repère du héros : on appuie quand il s'y pose — l'attaque touche à
+ *                                    cet instant précis — et le héros esquive
+ *                         'arrows' — pluie de météores : quatre couloirs au sol (← ↓ ↑ →). Le héros va là
+ *                                    où l'on appuie, toujours, et personne d'autre ne le déplace. Le sol
+ *                                    brûle partout sauf sous lui ; chaque météore lui tombe dessus, un
+ *                                    seul couloir s'éteint juste avant : on y bondit à l'impact
  *     skill, foe          l'attaque (elle choisit ce qui part du boss) et le boss qui la lance
  *     name                le nom de l'attaque
  *     duration            ce que dure l'épreuve (ms)
@@ -27,9 +29,9 @@
  * Exposé au parent (les touches de l'épreuve, à la place de la barre d'actions) : press(couloir),
  * strike(), down (couloirs enfoncés), verdict.
  */
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { playSfx } from '../audio/sfx.js'
-import { ARROW_KEYS, ARROW_LANES, RAIN_STAGE, arrowPlan, judgeArrow, judgeTiming, laneBurning, missedArrows, rainStage, timingPlan } from '../fx/reflexTrial.js'
+import { ARROW_KEYS, ARROW_LANES, RAIN_STAGE, arrowPlan, judgeHop, judgeTiming, laneBurning, missedArrows, rainStage, timingPlan } from '../fx/reflexTrial.js'
 
 const props = defineProps({
   trial: { type: Object, required: true },
@@ -53,7 +55,9 @@ const attack = { cerberus_rush: 'rush', cerberus_inferno: 'wave', cerberus_maw: 
 const verdict = ref(props.trial.answered ? 'wait' : 'play')
 /** Météores : une case par météore — vide, 'ok' (esquivé) ou 'hit' (touché). */
 const played = reactive([])
-const struck = ref(0)
+/** Par météore : le couloir que le héros a quitté en l'esquivant, et celui où la roche s'est écrasée. */
+const leftLane = reactive([])
+const landLane = reactive([])
 /** Les couloirs dont la touche est enfoncée. */
 const down = reactive({})
 /** Les couloirs en feu, celui du héros, et si le sol s'est déjà embrasé. */
@@ -67,11 +71,14 @@ const flash = ref(null)
 const running = ref(false)
 /** La réponse est partie et le combat n'a pas repris : d'autres jouent encore. */
 const waiting = ref(false)
-/** Au bon moment : l'attaque est partie du boss. */
+/** Au bon moment : l'attaque est partie du boss ; elle a atteint le héros. */
 const loosed = ref(false)
+const struckAt = ref(false)
 const root = ref(null)
+/** L'animation témoin : elle démarre avec tout ce qui est minuté, c'est sur elle que le chronomètre se cale. */
+const clockEl = ref(null)
 /** La scène, mesurée : sa taille, l'horizon, le héros et le boss au repos (en pixels de la scène). */
-const geo = reactive({ ready: false, w: 1, h: 1, horizon: 0.6, ground: 0.9, hero: { x: 0, y: 0, w: 1, h: 1 }, foe: { x: 0, y: 0, w: 1, h: 1 }, foeOrigin: null })
+const geo = reactive({ ready: false, w: 1, h: 1, horizon: 0.6, ground: 0.9, hero: { x: 0, y: 0, w: 1, h: 1 }, foe: { x: 0, y: 0, w: 1, h: 1 }, lair: { x: 0, y: 0, w: 1, h: 1 }, foeOrigin: null })
 let stage = null
 let heroEl = null
 let foeEl = null
@@ -120,9 +127,17 @@ const lanes = computed(() => ARROW_LANES.map((lane, index) => {
     points: [[laneEdge(index, 0), geo.horizon], [laneEdge(index + 1, 0), geo.horizon], [laneEdge(index + 1, 1), geo.h], [laneEdge(index, 1), geo.h]].map((point) => point.join(',')).join(' '),
     fires,
     rings: timing ? [] : plan.arrows.filter((arrow) => arrow.dir === lane),
-    falls: timing ? [] : rain.waves.filter((wave) => wave.struck === lane),
   }
 }))
+
+/**
+ * Les roches : chacune vise le héros, là où il se tient, et le suit s'il bouge — jusqu'à ce qu'il
+ * l'esquive (elle s'écrase alors sur le couloir qu'il vient de quitter) ou qu'elle touche le sol.
+ */
+const rocks = computed(() => (timing ? [] : rain.waves.filter((wave) => wave.struck !== null).map((wave) => {
+  const lane = landLane[wave.index] ?? (played[wave.index] === 'ok' ? leftLane[wave.index] ?? wave.struck : heroLane.value)
+  return { index: wave.index, x: laneX(ARROW_LANES.indexOf(lane), groundDepth.value), landAt: wave.landAt, landed: landLane[wave.index] !== undefined }
+})))
 
 /** Mesure la scène, le héros et le boss à leur place de repos (ce qui les déplace est levé le temps de la mesure). */
 function measure() {
@@ -152,24 +167,43 @@ function measure() {
   place()
 }
 
-/** Pose sur la scène ce qui déplace le héros (son couloir) et le boss (il recule sur l'horizon pendant la pluie). */
+/** Pose le boss sur la scène : ses pieds en (`footX`, `footY`), à l'échelle `scale`, en `ms` millisecondes. */
+function poseFoe(footX, footY, scale, ms = 420, ease = 'ease') {
+  if (!stage || !geo.foeOrigin) return
+  stage.style.setProperty('--st-foe-ox', `${Math.round(geo.foeOrigin.x)}px`)
+  stage.style.setProperty('--st-foe-oy', `${Math.round(geo.foeOrigin.y)}px`)
+  stage.style.setProperty('--st-foe-ms', `${Math.max(0, Math.round(ms))}ms`)
+  stage.style.setProperty('--st-foe-ease', ease)
+  stage.style.setProperty('--st-foe-x', `${Math.round(footX - (geo.foe.x + geo.foe.w / 2))}px`)
+  stage.style.setProperty('--st-foe-y', `${Math.round(footY - (geo.foe.y + geo.foe.h))}px`)
+  stage.style.setProperty('--st-foe-s', scale.toFixed(3))
+  stage.classList.add('is-trial-away')
+}
+
+/**
+ * Pose sur la scène ce qui déplace le héros (son couloir) et le boss : il recule sur l'horizon pendant
+ * la pluie ; avant une attaque au bon moment, il prend du recul s'il est trop près du héros (sur
+ * téléphone ils se touchent presque) — l'attaque a ainsi toujours un trajet qu'on voit venir.
+ */
 function place() {
   if (!stage || !geo.ready) return
-  if (timing) return
+  const footX = geo.foe.x + geo.foe.w / 2
+  const footY = geo.foe.y + geo.foe.h
+  if (timing) {
+    const gap = geo.foe.x - (geo.hero.x + geo.hero.w)
+    const scale = gap >= geo.w * 0.34 ? 1 : 0.6
+    const x = scale === 1 ? footX : Math.min(geo.w - 6 - (geo.foe.w * scale) / 2, geo.foe.x + geo.foe.w + geo.w * 0.03 - (geo.foe.w * scale) / 2)
+    const y = scale === 1 ? footY : footY - (footY - geo.horizon) * 0.42
+    geo.lair = { x: x - (geo.foe.w * scale) / 2, y: y - geo.foe.h * scale, w: geo.foe.w * scale, h: geo.foe.h * scale }
+    if (scale !== 1 && !loosed.value) poseFoe(x, y, scale)
+    return
+  }
   const index = ARROW_LANES.indexOf(heroLane.value)
   stage.style.setProperty('--st-hero-x', `${Math.round(laneX(index, groundDepth.value) - (geo.hero.x + geo.hero.w / 2))}px`)
-  if (!geo.foeOrigin) return
   // (il garde la même taille à l'horizon, en duel comme à plusieurs, sur grand écran comme sur téléphone)
   const wide = Math.min(200, Math.max(130, geo.w * 0.2))
   const scale = Math.min(1.15, wide / Math.max(1, geo.foe.w), (geo.horizon * 0.62) / Math.max(1, geo.foe.h))
-  const footX = geo.foe.x + geo.foe.w / 2
-  const footY = geo.foe.y + geo.foe.h
-  stage.style.setProperty('--st-foe-ox', `${Math.round(geo.foeOrigin.x)}px`)
-  stage.style.setProperty('--st-foe-oy', `${Math.round(geo.foeOrigin.y)}px`)
-  stage.style.setProperty('--st-foe-x', `${Math.round(geo.w * 0.5 - footX)}px`)
-  stage.style.setProperty('--st-foe-y', `${Math.round(geo.horizon + geo.h * 0.035 - footY)}px`)
-  stage.style.setProperty('--st-foe-s', scale.toFixed(3))
-  stage.classList.add('is-trial-away')
+  poseFoe(geo.w * 0.5, geo.horizon + geo.h * 0.035, scale)
 }
 
 const actorOf = (el) => el?.closest('.ps__actor') ?? el?.closest('.cb__side') ?? null
@@ -256,48 +290,53 @@ function stageAttack() {
     loosed.value = true
     playSfx(attack === 'jaws' ? 'hell-jaws' : attack === 'rush' ? 'fx-roar' : 'hell-furnace')
     if (attack !== 'rush') return
-    // la ruée : le boss fond sur le héros, le touche à l'instant juste, puis reprend sa place
-    const reach = geo.hero.x + geo.hero.w * 0.85 - geo.foe.x
-    const span = plan.close + 520
-    move(foe, [
-      { transform: 'translate(0, 0)', offset: 0, easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' },
-      { transform: `translate(${reach}px, 0)`, offset: plan.close / span },
-      { transform: `translate(${reach}px, 0)`, offset: (plan.close + 120) / span, easing: 'ease-out' },
-      { transform: 'translate(0, 0)', offset: 1 },
-    ], { duration: span })
-  }, plan.showAt)
-  later(land, plan.hitAt)
+    // la ruée : le boss fond sur le héros et l'atteint à l'instant juste — pas avant —, puis reprend sa place
+    const footY = geo.foe.y + geo.foe.h
+    poseFoe(geo.hero.x + geo.hero.w * 0.8 + geo.foe.w / 2, footY, 1, plan.hitAt - now(), 'cubic-bezier(0.6, 0, 0.95, 0.55)')
+    later(() => poseFoe(geo.foe.x + geo.foe.w / 2, footY, 1, 380, 'ease-out'), plan.hitAt + 150 - now())
+  }, plan.showAt - now())
+  later(() => {
+    struckAt.value = true
+    land()
+  }, plan.hitAt - now())
 }
 
 /* ── pluie de météores ── */
 
-function settle(index, ok, dir = null) {
-  played[index] = ok ? 'ok' : 'hit'
+/** Le héros bondit dans le couloir `dir` : là où l'on appuie, toujours — même dans le feu. */
+function hop(dir) {
   const from = heroLane.value
-  if (dir && dir !== from) {
-    // il bondit dans le couloir qu'il a choisi — le bon, ou un couloir en feu
-    const origin = lanes.value.find((entry) => entry.lane === from)
-    effectId += 1
-    puff.value = { id: effectId, x: origin.x, y: geo.ground }
-    heroLane.value = dir
-    place()
-  }
+  if (dir === from) return
+  const origin = lanes.value.find((entry) => entry.lane === from)
+  effectId += 1
+  puff.value = { id: effectId, x: origin.x, y: geo.ground }
+  heroLane.value = dir
+  place()
+}
+
+/** Le météore `index` est joué : esquivé, ou le héros est touché (roche, feu). */
+function settle(index, ok) {
+  if (played[index] !== undefined) return
+  played[index] = ok ? 'ok' : 'hit'
   if (ok) {
     playSfx('whoosh')
     return
   }
-  struck.value += 1
   playSfx('crash')
   hurt()
 }
 
-/** Une flèche pressée (clavier, couloir touché, touche de la barre). */
+/** Une flèche pressée (clavier, couloir touché, touche de la barre) : le héros y va, puis on juge le bond. */
 function press(dir) {
   if (timing || verdict.value !== 'play' || !running.value) return
   down[dir] = true
   later(() => { down[dir] = false }, 130)
-  const result = judgeArrow(plan, played, dir, now())
-  if (result) settle(result.index, result.ok, dir)
+  const from = heroLane.value
+  const result = judgeHop(plan, rain, played, from, dir, now())
+  hop(dir)
+  if (!result) return
+  if (result.ok) leftLane[result.index] = from
+  settle(result.index, result.ok)
 }
 
 /** Le temps passe : le sol brûle ou retombe, les roches tombent, la pluie finie on rend le compte. */
@@ -320,17 +359,17 @@ function tick() {
       const on = laneBurning(rain, lane, time)
       if (burning[lane] !== on) burning[lane] = on
     }
-    for (const index of missedArrows(plan, played, time)) settle(index, false)
-    // les roches touchent le sol : qui n'a pas esquivé est projeté dans le seul couloir épargné
+    // les roches touchent le sol, là où elles visaient : sur le héros, ou sur le couloir qu'il a quitté à temps
     while (landed < rain.waves.length && time >= rain.waves[landed].landAt) {
       const wave = rain.waves[landed]
       landed += 1
-      if (played[wave.index] !== 'ok' && heroLane.value !== wave.safe) {
-        heroLane.value = wave.safe
-        place()
-      }
+      if (wave.struck === null) continue
+      landLane[wave.index] = played[wave.index] === 'ok' ? leftLane[wave.index] ?? wave.struck : heroLane.value
+      playSfx('slam')
     }
-    if (landed >= rain.waves.length && plan.arrows.every((arrow) => played[arrow.index] !== undefined) && time >= Math.min(plan.total, rain.waves.at(-1).landAt + 180)) {
+    // (qui n'a pas bougé à la fin de la marge est touché — et reste où il est : lui seul se déplace)
+    for (const index of missedArrows(plan, played, time)) settle(index, false)
+    if (landed >= rain.waves.length && plan.arrows.every((arrow) => played[arrow.index] !== undefined) && time >= Math.min(plan.total, rain.waves.at(-1).hitAt + 180)) {
       for (const lane of ARROW_LANES) burning[lane] = false
       verdict.value = 'done'
       conclude(dodged.value)
@@ -374,12 +413,23 @@ onMounted(() => {
   // (aucun bouton du combat ne garde le clavier pendant l'épreuve)
   document.activeElement?.blur?.()
   if (verdict.value !== 'play') return
-  // L'épreuve part à la première image dessinée : les anneaux, les roches et le chronomètre démarrent
-  // ensemble. Un onglet masqué ne dessine rien — elle attend qu'on y revienne (et si l'on ne revient
-  // pas, le moteur tranche à la fin de son temps).
-  frame = window.requestAnimationFrame(() => {
+  // L'épreuve part à la première image dessinée. Le chronomètre qui juge se cale sur l'horloge des
+  // animations elles-mêmes (elles démarrent une ou plusieurs images après qu'on les a lancées) : ce
+  // que l'on voit et ce qui est jugé sont au même instant, à la milliseconde. Un onglet masqué ne
+  // dessine rien — l'épreuve attend qu'on y revienne (sinon le moteur tranche à la fin de son temps).
+  frame = window.requestAnimationFrame(async () => {
     startedAt = performance.now()
     running.value = true
+    await nextTick()
+    const witness = clockEl.value?.getAnimations?.()[0]
+    try {
+      await witness?.ready
+    } catch {
+      // (animation retirée avant d'avoir démarré : l'épreuve s'en va)
+    }
+    if (!root.value || !running.value) return
+    const origin = Number(witness?.startTime)
+    if (Number.isFinite(origin)) startedAt = origin
     playSfx(timing ? 'fx-charge' : 'rumble')
     if (timing) stageAttack()
     frame = window.requestAnimationFrame(tick)
@@ -395,7 +445,7 @@ onBeforeUnmount(() => {
   for (const motion of motions) motion.cancel()
   if (stage) {
     stage.classList.remove('is-trial-away', 'is-trial-measuring')
-    for (const name of ['--st-hero-x', '--st-foe-x', '--st-foe-y', '--st-foe-s', '--st-foe-ox', '--st-foe-oy']) stage.style.removeProperty(name)
+    for (const name of ['--st-hero-x', '--st-foe-x', '--st-foe-y', '--st-foe-s', '--st-foe-ox', '--st-foe-oy', '--st-foe-ms', '--st-foe-ease']) stage.style.removeProperty(name)
   }
   // (retirée avant que le verdict ait fini de se lire : la réponse part quand même)
   if (pending && !sent) {
@@ -409,7 +459,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="st"
-    :class="[`is-${timing ? 'timing' : 'arrows'}`, { 'is-running': running, 'is-lit': lit, 'is-loosed': loosed }]"
+    :class="[`is-${timing ? 'timing' : 'arrows'}`, { 'is-running': running, 'is-lit': lit, 'is-loosed': loosed, 'is-struck': struckAt }]"
     :data-verdict="verdict"
     :style="{
       '--st-travel': `${timing ? plan.close : plan.travel}ms`,
@@ -421,6 +471,7 @@ onBeforeUnmount(() => {
     role="group"
     :aria-label="trial.name"
   >
+    <i ref="clockEl" class="st__clock st__timed" aria-hidden="true"></i>
     <!-- ── le sol, sous les combattants ── -->
     <div v-if="!timing && geo.ready" class="st__floor" aria-hidden="true">
       <svg class="st__lanes" :viewBox="`0 0 ${geo.w} ${geo.h}`" preserveAspectRatio="none">
@@ -437,8 +488,6 @@ onBeforeUnmount(() => {
         <span class="st__spot" :class="[`is-${entry.lane}`, { 'is-pressed': down[entry.lane] }]" :style="{ left: `${entry.x}px` }">
           <i class="st__slab" :data-state="burning[entry.lane] ? 'hot' : lit ? 'safe' : 'cold'"></i>
           <i class="st__arrow" :style="{ rotate: `${ROTATION[entry.lane]}deg` }"></i>
-          <!-- l'ombre de chaque roche qui tombe ici grandit jusqu'à l'impact -->
-          <i v-for="wave in entry.falls" :key="`shadow-${wave.index}`" class="st__shadow st__timed" :style="{ animationDelay: `${wave.landAt - plan.travel}ms` }"></i>
           <!-- l'anneau de chaque moment où ce couloir devient le seul abri : il se referme sur la dalle -->
           <i
             v-for="arrow in entry.rings"
@@ -448,6 +497,10 @@ onBeforeUnmount(() => {
             :style="{ animationDelay: `${arrow.at - plan.travel}ms` }"
           ></i>
         </span>
+      </template>
+      <!-- l'ombre de chaque roche grandit sous le héros jusqu'à l'impact, et le suit s'il bouge -->
+      <template v-for="rock in rocks" :key="`shadow-${rock.index}`">
+        <i v-if="!rock.landed" class="st__shadow st__timed" :style="{ left: `${rock.x}px`, animationDelay: `${rock.landAt - plan.travel}ms` }"></i>
       </template>
       <i v-if="puff" :key="puff.id" class="st__dust" :style="{ left: `${puff.x}px`, top: `${puff.y}px` }"></i>
     </div>
@@ -478,19 +531,18 @@ onBeforeUnmount(() => {
           :style="{ left: `${entry.index * 25}%` }"
           @pointerdown.prevent="press(entry.lane)"
         ></span>
-        <template v-for="entry in lanes" :key="`sky-${entry.lane}`">
-          <template v-for="wave in entry.falls" :key="wave.index">
-            <i class="st__meteor st__timed" :style="{ left: `${entry.x}px`, animationDelay: `${wave.landAt - plan.travel}ms`, '--st-from-x': `${geo.w * 0.16 + (entry.index - 1.5) * geo.w * -0.05}px`, '--st-from-y': `${-(geo.ground + geo.h * 0.25)}px` }"></i>
-            <i class="st__burst st__timed" :style="{ left: `${entry.x}px`, animationDelay: `${wave.landAt}ms` }"></i>
-          </template>
+        <!-- chaque roche tombe sur le héros ; esquivée, elle s'écrase sur le couloir qu'il vient de quitter -->
+        <template v-for="rock in rocks" :key="`rock-${rock.index}`">
+          <i v-if="rock.landed" class="st__burst" :style="{ left: `${rock.x}px` }"></i>
+          <i v-else class="st__meteor st__timed" :style="{ left: `${rock.x}px`, animationDelay: `${rock.landAt - plan.travel}ms`, '--st-from-x': `${geo.w * 0.12}px`, '--st-from-y': `${-(geo.ground + geo.h * 0.25)}px` }"></i>
         </template>
       </template>
 
       <template v-else-if="timing && geo.ready && verdict !== 'wait'">
         <!-- le boss charge : une lueur enfle sur lui, puis l'attaque part -->
-        <i class="st__charge" :style="{ left: `${geo.foe.x + geo.foe.w / 2}px`, top: `${geo.foe.y + geo.foe.h * 0.45}px`, width: `${geo.foe.w * 0.9}px`, height: `${geo.foe.w * 0.9}px` }"></i>
+        <i class="st__charge" :style="{ left: `${geo.lair.x + geo.lair.w / 2}px`, top: `${geo.lair.y + geo.lair.h * 0.45}px`, width: `${geo.lair.w * 0.9}px`, height: `${geo.lair.w * 0.9}px` }"></i>
         <template v-if="attack === 'wave'">
-          <i class="st__wave st__timed" :style="{ left: `${geo.hero.x + geo.hero.w * 0.5}px`, height: `${Math.max(geo.hero.h * 1.7, geo.foe.h * 1.05)}px`, animationDelay: `${plan.showAt}ms`, '--st-from-x': `${geo.foe.x - geo.hero.x - geo.hero.w * 0.2}px` }"></i>
+          <i class="st__wave st__timed" :style="{ left: `${geo.hero.x + geo.hero.w * 0.5}px`, height: `${Math.max(geo.hero.h * 1.7, geo.foe.h * 1.05)}px`, animationDelay: `${plan.showAt}ms`, '--st-from-x': `${geo.lair.x + geo.lair.w * 0.1 - geo.hero.x - geo.hero.w * 0.5}px`, '--st-from-y': `${geo.lair.y + geo.lair.h - geo.ground}px` }"></i>
         </template>
         <template v-else-if="attack === 'jaws'">
           <i
@@ -502,18 +554,18 @@ onBeforeUnmount(() => {
               top: `${geo.hero.y + geo.hero.h * (0.12 + n * 0.2)}px`,
               width: `${Math.max(56, geo.hero.w * 0.7)}px`,
               animationDelay: `${plan.showAt}ms`,
-              '--st-from-x': `${geo.foe.x + geo.foe.w * (0.1 + n * 0.08) - geo.hero.x - geo.hero.w * 0.72}px`,
-              '--st-from-y': `${geo.foe.y + geo.foe.h * (n * 0.28 - 0.2) - geo.hero.y - geo.hero.h * (0.12 + n * 0.2)}px`,
+              '--st-from-x': `${geo.lair.x + geo.lair.w * (0.1 + n * 0.08) - geo.hero.x - geo.hero.w * 0.72}px`,
+              '--st-from-y': `${geo.lair.y + geo.lair.h * (n * 0.28 - 0.2) - geo.hero.y - geo.hero.h * (0.12 + n * 0.2)}px`,
             }"
           ></i>
         </template>
         <template v-else>
-          <i v-for="n in 4" :key="n" class="st__trail st__timed" :style="{ left: `${geo.foe.x + geo.foe.w * (0.2 + n * 0.16)}px`, animationDelay: `${plan.showAt + n * 60}ms` }"></i>
+          <i v-for="n in 4" :key="n" class="st__trail st__timed" :style="{ left: `${geo.lair.x + geo.lair.w * (0.2 + n * 0.16)}px`, top: `${geo.lair.y + geo.lair.h}px`, animationDelay: `${plan.showAt + n * 60}ms` }"></i>
         </template>
         <!-- le repère sur le héros, et l'anneau qui se referme dessus -->
         <span class="st__aim" :style="{ left: `${geo.hero.x + geo.hero.w / 2}px`, top: `${geo.hero.y + geo.hero.h * 0.5}px`, width: `${Math.max(geo.hero.w, geo.hero.h) * 1.05}px` }">
           <i class="st__target"></i>
-          <i class="st__closing st__closing--hero st__timed" :style="{ animationDelay: `${plan.showAt}ms` }"></i>
+          <i class="st__closing st__closing--hero st__timed" :style="{ animationDelay: `${plan.showAt}ms, ${plan.showAt}ms, ${plan.hitAt}ms` }"></i>
           <b v-if="verdict !== 'play'" class="st__word" role="status">{{ VERDICTS[verdict] ?? '' }}</b>
         </span>
       </template>
@@ -553,6 +605,14 @@ onBeforeUnmount(() => {
 
 .st i {
   image-rendering: pixelated;
+}
+
+/* l'animation témoin : rien à voir, elle donne l'heure à laquelle tout ce qui est minuté a démarré */
+.st__clock {
+  position: absolute;
+  width: 0;
+  height: 0;
+  animation: st-clock 600s linear;
 }
 
 /* tant que l'épreuve n'a pas démarré, rien de minuté ne bouge : tout part à la même image */
@@ -735,9 +795,13 @@ onBeforeUnmount(() => {
 }
 
 .st__shadow {
-  inset: -16% -12%;
+  top: var(--st-ground);
+  width: calc(var(--st-lane) * 0.92);
+  aspect-ratio: 26 / 10;
+  translate: -50% -52%;
   background: var(--st-shadow) center / 100% 100% no-repeat;
   opacity: 0;
+  transition: left var(--st-dash) ease-out;
   animation: st-shadow var(--st-travel) linear both, st-show var(--st-travel) linear;
   animation-fill-mode: none;
 }
@@ -755,8 +819,8 @@ onBeforeUnmount(() => {
 }
 
 .st__floor .st__closing {
-  /* (couché sur le sol, comme la dalle) */
-  width: 112%;
+  /* (couché sur le sol, comme la dalle : il se pose sur son bord) */
+  width: 104%;
   aspect-ratio: 30 / 14;
   background-size: 100% 100%;
 }
@@ -796,6 +860,7 @@ onBeforeUnmount(() => {
   pointer-events: none;
   rotate: 14deg;
   transform-origin: 50% 100%;
+  transition: left var(--st-dash) ease-out;
   animation: st-fall var(--st-travel) linear, st-frames-3 240ms steps(3, jump-none) infinite, st-show var(--st-travel) linear;
 }
 
@@ -867,8 +932,15 @@ onBeforeUnmount(() => {
   opacity: 0;
 }
 
+/* l'anneau du héros : il se pose exactement sur le cercle du repère à l'instant juste, puis s'éteint */
 .st__closing--hero {
   width: 100%;
+  animation: st-close-hero var(--st-travel) linear forwards, st-show calc(var(--st-travel) + var(--st-window)) linear, st-late var(--st-window) linear forwards;
+}
+
+/* le repère s'allume à l'instant où l'attaque touche */
+.st.is-struck .st__target {
+  animation: st-flash 200ms ease-out;
 }
 
 .st:not([data-verdict='play']) .st__closing--hero {
@@ -954,19 +1026,24 @@ onBeforeUnmount(() => {
 @keyframes st-frames-5 { to { background-position-x: 100%; } }
 @keyframes st-snap { 0%, 88% { background-position-x: 0; } 89%, 100% { background-position-x: 100%; } }
 @keyframes st-show { from, to { opacity: 1; } }
+@keyframes st-clock { from, to { opacity: 0; } }
 @keyframes st-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes st-out { to { opacity: 0; } }
 @keyframes st-wait { 50% { opacity: 0.25; } }
 @keyframes st-pop { from { opacity: 0; scale: 0.6; } to { opacity: 1; scale: 1; } }
 @keyframes st-charge { from { opacity: 0.25; scale: 0.7; } to { opacity: 0.95; scale: 1.12; } }
 @keyframes st-close { from { scale: 2.9; } to { scale: 1; } }
+/* (le cercle du repère fait 12,4 px de rayon sur la planche, l'anneau 19,5 : il finit à cette proportion) */
+@keyframes st-close-hero { from { scale: 2.5; } to { scale: 0.62; } }
+@keyframes st-late { from { scale: 0.62; opacity: 1; } to { scale: 0.44; opacity: 0; } }
+@keyframes st-flash { from { filter: brightness(3); scale: 1.12; } to { filter: none; scale: 1; } }
 @keyframes st-shadow { from { scale: 0.16; } to { scale: 1; } }
 @keyframes st-fall {
   from { translate: var(--st-from-x) var(--st-from-y); }
   to { translate: 0 -100%; }
 }
 @keyframes st-surge {
-  from { transform: translate(var(--st-from-x, 0), 0) scale(0.3); }
+  from { transform: translate(var(--st-from-x, 0), var(--st-from-y, 0)) scale(0.3); }
   to { transform: translate(0, 0) scale(1); }
 }
 

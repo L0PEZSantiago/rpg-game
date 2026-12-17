@@ -610,18 +610,19 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
       let lane = stage.start
       stage.waves.forEach((wave, index) => {
         const arrow = plan.arrows[index]
-        assert.deepEqual([wave.safe, wave.openAt, wave.landAt], [arrow.dir, arrow.at - plan.window, arrow.at + plan.window], 'la marge du jugement, ni plus ni moins')
+        assert.deepEqual([wave.safe, wave.openAt, wave.hitAt], [arrow.dir, arrow.at - plan.window, arrow.at + plan.window], 'la marge du jugement, ni plus ni moins')
+        assert.equal(wave.landAt, arrow.at, 'la roche touche le sol au milieu de la marge : appuyer à l’impact, c’est appuyer juste')
         assert.equal(wave.struck, lane, 'le météore tombe là où se tenait le héros, et nulle part ailleurs')
         assert.notEqual(wave.struck, wave.safe, 'jamais sur le couloir sûr')
         // avant sa marge, le couloir sûr brûle encore : y bondir trop tôt, c'est se brûler
         assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - 1), `météore ${index} : le couloir sûr brûle jusqu’à sa marge`)
         assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - plan.early), 'et pendant toute la zone du « trop tôt »')
-        // pendant la marge : le couloir sûr est éteint, celui du héros ne brûle pas encore, les deux autres brûlent
-        for (const time of [wave.openAt, arrow.at, wave.landAt - 1]) {
+        // pendant la marge : le couloir sûr est éteint, les deux autres brûlent ; celui du héros tient jusqu'à l'impact
+        for (const time of [wave.openAt, arrow.at, wave.hitAt]) {
           assert.ok(!trial.laneBurning(stage, wave.safe, time), 'éteint pendant la marge')
-          assert.ok(!trial.laneBurning(stage, lane, time), 'le couloir du héros tient jusqu’à l’impact')
           for (const other of trial.ARROW_LANES) if (other !== wave.safe && other !== lane) assert.ok(trial.laneBurning(stage, other, time), `le couloir ${other} brûle`)
         }
+        for (const time of [wave.openAt, wave.landAt - 1]) assert.ok(!trial.laneBurning(stage, lane, time), 'le couloir du héros tient jusqu’à l’impact')
         // l'impact embrase le couloir quitté
         assert.ok(trial.laneBurning(stage, lane, wave.landAt), 'le couloir quitté s’embrase à l’impact')
         lane = wave.safe
@@ -629,6 +630,49 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
       assert.ok(!trial.laneBurning(stage, lane, stage.endAt - 1), 'le dernier abri tient jusqu’au bout')
       assert.ok(stage.endAt <= engine.qteDuration({ kind: 'arrows', arrows: plan.arrows.map((arrow) => arrow.dir), times: plan.arrows.map((arrow) => arrow.at) }), 'le sol retombe dans la durée de l’épreuve')
       for (const lane of trial.ARROW_LANES) assert.ok(!trial.laneBurning(stage, lane, stage.endAt), 'tout est éteint à la fin')
+    }
+  }
+  // le héros va là où l'on appuie : un bond dans la marge esquive, hors de la marge on se brûle ou c'est libre
+  for (const [phase, count] of [[1, 10], [2, 14]]) {
+    for (let n = 0; n < 20; n += 1) {
+      const plan = trial.arrowPlan({ ...engine.meteorRain(count, phase), lead: engine.QTE_RULES.arrowLeadMs })
+      const stage = trial.rainStage(plan)
+      /** Joue la pluie : `moves` = [instant, couloir] ; rend le tableau des météores et le couloir final. */
+      const play = (moves) => {
+        const played = []
+        let lane = stage.start
+        for (const [time, dir] of [...moves].sort((a, b) => a[0] - b[0])) {
+          for (const index of trial.missedArrows(plan, played, time)) played[index] = 'hit'
+          const result = trial.judgeHop(plan, stage, played, lane, dir, time)
+          if (result && played[result.index] === undefined) played[result.index] = result.ok ? 'ok' : 'hit'
+          lane = dir
+        }
+        for (const index of trial.missedArrows(plan, played, plan.total + 1)) played[index] = 'hit'
+        return { played, lane, dodged: played.filter((entry) => entry === 'ok').length }
+      }
+      // à l'impact, pile : tout esquivé — de même au tout début et à la toute fin de la marge
+      for (const shift of [0, -plan.window, plan.window]) {
+        assert.equal(play(stage.waves.map((wave) => [wave.landAt + shift, wave.safe])).dodged, count, `décalage ${shift} ms`)
+      }
+      // un rien trop tard, la roche l'a écrasé ; un rien trop tôt, le couloir brûlait encore
+      assert.equal(play(stage.waves.map((wave) => [wave.hitAt + 1, wave.safe])).dodged, 0, 'trop tard')
+      assert.equal(play(stage.waves.map((wave) => [wave.openAt - 1, wave.safe])).dodged, 0, 'trop tôt')
+      // sans bouger : rien d'esquivé, et le héros n'a pas quitté son couloir (personne ne le déplace)
+      assert.deepEqual([play([]).dodged, play([]).lane], [0, stage.start])
+      // un bond avant que le sol s'embrase est libre : il ne coûte aucun météore
+      const idle = trial.ARROW_LANES.find((lane) => lane !== stage.start && lane !== plan.arrows[0].dir)
+      assert.equal(trial.judgeHop(plan, stage, [], stage.start, idle, trial.RAIN_STAGE.igniteMs - 1), null)
+      // sauter dans le feu loin de toute marge : brûlé, le prochain météore est perdu
+      assert.deepEqual(trial.judgeHop(plan, stage, [], stage.start, idle, trial.RAIN_STAGE.igniteMs + 1), { index: 0, ok: false, burn: true })
+      // appuyer sur son propre couloir hors marge ne fait rien
+      assert.equal(trial.judgeHop(plan, stage, [], stage.start, stage.start, trial.RAIN_STAGE.igniteMs + 1), null)
+      // manqué de peu, on rejoint en retard le couloir éteint : libre, le météore suivant reste jouable
+      const late = [[stage.waves[0].hitAt + 40, stage.waves[0].safe], ...stage.waves.slice(1).map((wave) => [wave.landAt, wave.safe])]
+      assert.equal(play(late).dodged, count - 1, 'un seul météore perdu')
+      // marteler les touches : chaque bond au hasard se paie
+      const mash = []
+      for (let time = 600; time < plan.total; time += 90) mash.push([time, trial.ARROW_LANES[(mash.length * 7 + n) % 4]])
+      assert.ok(play(mash).dodged <= count * 0.35, `marteler n’esquive presque rien (${play(mash).dodged} sur ${count})`)
     }
   }
   // (une pluie d'avant, où un couloir revient deux fois de suite : le héros y est déjà, rien ne l'en chasse)

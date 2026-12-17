@@ -3841,7 +3841,7 @@ watch(itemCount, (count) => {
 
 .cb__side--enemy,
 .ps__side--foes {
-  transition: translate 420ms ease, scale 420ms ease;
+  transition: translate var(--st-foe-ms, 420ms) var(--st-foe-ease, ease), scale var(--st-foe-ms, 420ms) var(--st-foe-ease, ease);
 }
 
 .cb__stage.is-trial-away .cb__side--enemy,
