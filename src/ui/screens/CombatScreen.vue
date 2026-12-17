@@ -3,9 +3,11 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import ItemSlot from '../components/ItemSlot.vue'
 import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
+import StageTrial from '../components/StageTrial.vue'
 import StatusAuras from '../components/StatusAuras.vue'
 import SummonBadge from '../components/SummonBadge.vue'
 import { playSfx } from '../audio/sfx'
+import { ARROW_LANES } from '../fx/reflexTrial'
 import { createFxPlayer } from '../fx/skillFx'
 import { GLYPHS } from '../icons/glyphs'
 import { trimmedIcon } from '../icons/trimIcon'
@@ -26,6 +28,10 @@ import { trimmedIcon } from '../icons/trimIcon'
  *
  * Sprites : slots `player`, `enemy` (acteurs animés) et `fx` (projectile, impact),
  * fournis par le parent qui tient l'animation.
+ *
+ * Une épreuve de réflexes (`trial`, l'attaque annoncée d'un boss qui part) se joue dans la scène
+ * elle-même (voir StageTrial) : les plaques, le journal et la barre d'actions s'effacent le temps
+ * qu'elle dure — la barre garde sa place et porte les touches de l'épreuve.
  */
 const props = defineProps({
   actor: { type: String, default: '' },
@@ -77,12 +83,15 @@ const props = defineProps({
    * 'member:<pid>' / 'foe:<id>' à plusieurs. Chaque nouvel `id` lance l'animation une fois.
    */
   fx: { type: Object, default: null },
+  /** L'épreuve de réflexes à jouer dans la scène (voir StageTrial), ou null. `touch` : écran tactile. */
+  trial: { type: Object, default: null },
+  touch: { type: Boolean, default: false },
   /** (source) => style qui anime la planche de sprites ; (source, retourné) => style qui la cadre. */
   spriteStrip: { type: Function, default: () => ({}) },
   spriteFit: { type: Function, default: () => ({}) },
 })
 
-const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'target', 'revive', 'heal-target'])
+const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'target', 'revive', 'heal-target', 'trial-answer'])
 
 /** Druide, barde : on touche un allié debout pour que les soins aillent à lui (voir group.healPick). */
 function pickHeal(fighter) {
@@ -204,6 +213,19 @@ const root = ref(null)
 const focusKey = ref('attack')
 const bagOpen = ref(false)
 const logOpen = ref(false)
+/** L'épreuve en cours dans la scène : ses touches (à la place de la barre d'actions) lui parlent par là. */
+const trialStage = ref(null)
+const PAD_ROTATION = { up: 0, right: 90, down: 180, left: 270 }
+const PAD_LABEL = { up: 'Haut', left: 'Gauche', right: 'Droite', down: 'Bas' }
+watch(
+  () => props.trial?.seq ?? null,
+  (seq) => {
+    // rien ne chevauche l'épreuve : le sac et le journal se referment
+    if (seq === null) return
+    bagOpen.value = false
+    logOpen.value = false
+  },
+)
 
 const actions = computed(() => [
   {
@@ -320,8 +342,8 @@ watch(itemCount, (count) => {
 </script>
 
 <template>
-  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group) }" :data-actor="actor || 'player'">
-    <section class="cb__stage" :class="{ 'cb__stage--volcano': backdrop === 'volcano' }" :style="backdrop === 'volcano' ? null : sceneStyle">
+  <article ref="root" class="cb" :class="{ 'is-outro': Boolean(outro), 'is-waiting': !canAct, 'is-group': Boolean(group), 'is-trial': Boolean(trial) }" :data-actor="actor || 'player'">
+    <section class="cb__stage" :class="[{ 'cb__stage--volcano': backdrop === 'volcano', 'is-trial': Boolean(trial) }, trial ? `is-trial-${trial.kind === 'arrows' ? 'arrows' : 'timing'}` : '']" :style="backdrop === 'volcano' ? null : sceneStyle">
       <!-- la Salle des Enfers : un ciel de cendres, des volcans, un sol de basalte fendu de lave -->
       <div v-if="backdrop === 'volcano'" class="cb__volcano" :data-phase="backdropPhase" aria-hidden="true">
         <i class="cb__volcano-plume"></i>
@@ -412,8 +434,8 @@ watch(itemCount, (count) => {
       <!-- duel : deux acteurs animés par le parent -->
       <div v-if="!group" class="cb__actors">
         <slot name="fx" />
-        <div class="cb__side"><slot name="player" /></div>
-        <div class="cb__side"><slot name="enemy" /></div>
+        <div class="cb__side cb__side--player"><slot name="player" /></div>
+        <div class="cb__side cb__side--enemy"><slot name="enemy" /></div>
       </div>
 
       <!-- à plusieurs : tout le monde est dans la scène, le groupe à gauche, les ennemis à droite -->
@@ -523,6 +545,9 @@ watch(itemCount, (count) => {
       <!-- les animations de compétences, par-dessus toute la scène -->
       <canvas ref="fxCanvas" class="cb__fx" aria-hidden="true"></canvas>
 
+      <!-- l'attaque annoncée d'un boss part : l'épreuve de réflexes se joue ici, dans la scène -->
+      <StageTrial v-if="trial" ref="trialStage" :key="`trial-${trial.seq}`" :trial="trial" @answer="(value, seq) => emit('trial-answer', value, seq)" />
+
       <span v-for="popup in group?.fallen" :key="popup.id" class="ps__pops ps__pops--fallen" :style="fallenPosition(popup.target)" aria-hidden="true">
         <b :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</b>
       </span>
@@ -547,7 +572,29 @@ watch(itemCount, (count) => {
       </div>
     </section>
 
-    <section v-if="live" class="cb__bar">
+    <section v-if="live" class="cb__bar" :class="{ 'is-trial': Boolean(trial) }">
+      <!-- pendant une épreuve, la barre garde sa place : elle porte les touches de l'épreuve, sous le pouce -->
+      <div v-if="trial" class="cb__pads" :class="`is-${trial.kind === 'arrows' ? 'arrows' : 'timing'}`" @contextmenu.prevent>
+        <template v-if="trial.kind === 'arrows'">
+          <button
+            v-for="lane in ARROW_LANES"
+            :key="lane"
+            type="button"
+            class="cb__pad"
+            :class="{ 'is-pressed': trialStage?.down?.[lane] }"
+            :aria-label="PAD_LABEL[lane]"
+            data-sfx="none"
+            tabindex="-1"
+            @pointerdown.prevent="trialStage?.press(lane)"
+          >
+            <i class="cb__pad-arrow" :style="{ rotate: `${PAD_ROTATION[lane]}deg` }"></i>
+          </button>
+        </template>
+        <button v-else type="button" class="cb__pad cb__pad--wide" aria-label="Esquiver" data-sfx="none" tabindex="-1" @pointerdown.prevent="trialStage?.strike()">
+          <img :src="GLYPHS.boot" alt="" />
+          <kbd v-if="!touch">Espace</kbd>
+        </button>
+      </div>
       <div class="cb__acts" data-tuto="actions" :class="{ 'is-tuto': highlight === 'actions' }" role="group" aria-label="Actions">
         <button
           v-for="action in mainActions"
@@ -3739,5 +3786,162 @@ watch(itemCount, (count) => {
     color: #ffddbf;
     border-left: 3px solid #ee7045;
   }
+}
+
+/* ── une épreuve de réflexes dans la scène (voir StageTrial) ── */
+
+/* rien ne chevauche l'épreuve : plaques, tour, journal, annonces et bulles s'effacent, sans bouger */
+.cb__stage > .cb__plate,
+.cb__stage > .cb__turn,
+.cb__stage > .cb__signal,
+.cb .cb__log-btn,
+.ps__plate,
+.ps__side--allies .ps__actor {
+  transition: opacity 200ms ease;
+}
+
+.cb__stage.is-trial > .cb__plate,
+.cb__stage.is-trial > .cb__turn,
+.cb__stage.is-trial > .cb__signal,
+.cb__stage.is-trial > .cb__herald,
+.cb__stage.is-trial > .cb__log,
+.cb__stage.is-trial .cb__log-btn,
+.cb__stage.is-trial .cb__herald,
+.cb__stage.is-trial .ps__plate,
+.cb__stage.is-trial .ps__mark,
+.cb__stage.is-trial .ps__you,
+.cb__stage.is-trial .ps__reticle,
+.cb__stage.is-trial .ps__heal-mark,
+.cb__stage.is-trial .ps__pops,
+.cb__stage.is-trial .ps__pet,
+.cb__stage.is-trial .ps__revive,
+.cb__stage.is-trial .battle-popups,
+.cb__stage.is-trial .battle-pet,
+.cb__stage.is-trial .ps__side--allies .ps__actor:not(.is-me) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.cb__stage.is-trial .ps__actor {
+  outline: none;
+  box-shadow: none;
+}
+
+/* le héros bondit d'un couloir à l'autre ; le boss recule sur l'horizon pendant la pluie */
+.cb__side--player,
+.ps__actor.is-me {
+  transition: translate var(--st-dash, 90ms) cubic-bezier(0.2, 0.8, 0.3, 1);
+}
+
+.cb__stage.is-trial .cb__side--player,
+.cb__stage.is-trial .ps__actor.is-me {
+  translate: var(--st-hero-x, 0px) 0;
+  z-index: 3;
+}
+
+.cb__side--enemy,
+.ps__side--foes {
+  transition: translate 420ms ease, scale 420ms ease;
+}
+
+.cb__stage.is-trial-away .cb__side--enemy,
+.cb__stage.is-trial-away .ps__side--foes {
+  translate: var(--st-foe-x, 0px) var(--st-foe-y, 0px);
+  scale: var(--st-foe-s, 1);
+  transform-origin: var(--st-foe-ox, 50%) var(--st-foe-oy, 100%);
+}
+
+.cb__stage.is-trial .cb__side {
+  background: none;
+}
+
+/* (le temps d'une mesure : chacun à sa place de repos, sans glisser) */
+.cb__stage.is-trial-measuring .cb__side,
+.cb__stage.is-trial-measuring .ps__actor,
+.cb__stage.is-trial-measuring .ps__side {
+  translate: none !important;
+  scale: none !important;
+  transition: none !important;
+}
+
+/* la barre d'actions garde sa place et porte les touches de l'épreuve */
+.cb__bar.is-trial > :not(.cb__pads) {
+  visibility: hidden;
+}
+
+.cb__pads {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  display: grid;
+  gap: calc(var(--px-ui) * 4);
+  padding: calc(var(--px-ui) * 2);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: cb-pads-in 200ms ease-out both;
+}
+
+.cb__pads.is-arrows {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.cb .cb__pad {
+  display: grid;
+  place-items: center;
+  gap: 0.4rem;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  border: calc(var(--px-ui) * 2) solid #b9742f;
+  border-radius: calc(var(--px-ui) * 4);
+  padding: 0;
+  background: linear-gradient(180deg, #5a2a14, #2c1208);
+  box-shadow: inset 0 calc(var(--px-ui) * 2) 0 rgba(255, 200, 130, 0.18), 0 calc(var(--px-ui) * 3) 0 #140703;
+  color: #fff1dc;
+  cursor: pointer;
+  transform: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cb .cb__pad.is-pressed,
+.cb .cb__pad:active {
+  translate: 0 calc(var(--px-ui) * 2);
+  border-color: #ffd24a;
+  background: linear-gradient(180deg, #8a4a1a, #4a200c);
+  box-shadow: inset 0 calc(var(--px-ui) * 2) 0 rgba(255, 220, 150, 0.3), 0 var(--px-ui) 0 #140703;
+}
+
+.cb__pad-arrow {
+  display: block;
+  width: min(58%, 4.6rem);
+  aspect-ratio: 15 / 13;
+  background: url('/assets/sprites/trials/arrow.svg') center / contain no-repeat;
+  image-rendering: pixelated;
+}
+
+.cb .cb__pad--wide {
+  grid-auto-flow: column;
+  justify-content: center;
+  gap: 0.9rem;
+}
+
+.cb__pad--wide img {
+  width: 3.4rem;
+  height: 3.4rem;
+  image-rendering: pixelated;
+}
+
+.cb__pad--wide kbd {
+  border: 2px solid rgba(255, 226, 170, 0.8);
+  border-radius: 0.3rem;
+  padding: 0.2rem 0.8rem;
+  background: rgba(20, 6, 2, 0.85);
+  font: 700 1rem / 1.2 var(--font-ui, sans-serif);
+}
+
+@keyframes cb-pads-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 </style>

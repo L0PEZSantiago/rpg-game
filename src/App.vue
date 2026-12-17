@@ -41,7 +41,6 @@ import ForgeGame from './ui/screens/ForgeGame.vue'
 import CombatScreen from './ui/screens/CombatScreen.vue'
 import StatusAuras from './ui/components/StatusAuras.vue'
 import BossCinematic from './ui/components/BossCinematic.vue'
-import ReflexTrial from './ui/components/ReflexTrial.vue'
 import SummonBadge from './ui/components/SummonBadge.vue'
 import FieldSkillCard from './ui/components/FieldSkillCard.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
@@ -2578,6 +2577,8 @@ const reflexTrial = computed(() => {
   return {
     seq: qte.seq,
     kind: qte.kind,
+    skill: qte.skillId,
+    foe: qte.foe,
     name: qte.name,
     duration: qteDuration(qte),
     phase: qte.phase ?? 0,
@@ -9318,7 +9319,7 @@ function keyHandler(event) {
   if (!run.value || run.value.gameOver) {
     return
   }
-  // pendant une épreuve de réflexes, les touches sont à elle (voir ReflexTrial)
+  // pendant une épreuve de réflexes, les touches sont à elle (voir StageTrial)
   if (reflexTrial.value) {
     event.preventDefault()
     return
@@ -10384,11 +10385,6 @@ onBeforeUnmount(() => {
         <BossCinematic v-if="bossCinematic && run" :key="bossCinematic.key" :scene="bossCinematic" @skip="skipBossCinematic" @done="endBossCinematic" />
       </Transition>
 
-      <!-- l'attaque annoncée d'un boss part : une épreuve de réflexes décide de ce qu'on encaisse -->
-      <Transition name="rt-out">
-        <ReflexTrial v-if="shownTrial && run" :key="`reflex-${shownTrial.seq}`" :trial="shownTrial" :touch="touchScreen" @answer="(value, seq) => answerReflex(seq, value)" />
-      </Transition>
-
       <div v-if="activeCombatView && run" class="overlay-combat" :data-actor="combatSide">
         <div v-if="combatIntroActive && heroCombat" class="combat-intro-overlay" @click="closeCombatIntro">
           <article class="combat-intro-modal" :class="{ 'is-boss': heroCombat.enemyIsBoss }">
@@ -10424,6 +10420,8 @@ onBeforeUnmount(() => {
           :backdrop="combatBackdrop"
           :backdrop-phase="combatBackdropPhase"
           :fx="combatFx"
+          :trial="shownTrial"
+          :touch="touchScreen"
           :sprite-strip="(source) => animatedSpriteStripStyle(source, 4, 1)"
           :sprite-fit="(source, flip) => avatarFitStyle(source, { flip, fill: 0.92 })"
           @attack="useNormalAttack"
@@ -10435,6 +10433,7 @@ onBeforeUnmount(() => {
           @target="selectCombatTargetAction"
           @heal-target="selectHealTargetAction"
           @revive="reviveInCombat"
+          @trial-answer="(value, seq) => answerReflex(seq, value)"
         >
           <template #fx>
             <div v-if="combatProjectile.active" :key="`projectile-${combatProjectile.tick}`" class="battle-projectile" :class="`from-${combatProjectile.from}`"></div>
@@ -11378,8 +11377,6 @@ img[data-rarity="unique"] {
   animation: aura-unique 1.7s ease-in-out infinite;
 }
 /* l'épreuve de réflexes s'efface en fondu : le combat reparaît dessous */
-.rt-out-leave-active { transition: opacity 260ms ease-in; pointer-events: none; }
-.rt-out-leave-to { opacity: 0; }
 /* l'aura d'une pièce unique : comme le mythique, mais elle flambe — de presque rien à un halo blanc-or, avec un sursaut */
 @keyframes aura-unique {
   0%, 100% { filter: drop-shadow(0 0 1px rgba(255, 120, 20, 0.3)) drop-shadow(0 0 3px rgba(255, 60, 0, 0.15)) brightness(1); }

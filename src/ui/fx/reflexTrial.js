@@ -1,11 +1,13 @@
 /*
- * Les épreuves de réflexes à l'écran (voir QTE_RULES dans le moteur, et ui/components/ReflexTrial.vue) :
- * le déroulé de chacune et la façon de juger une réponse. Rien ici ne touche à l'écran : ce sont des
- * calculs, que les tests vérifient.
+ * Les épreuves de réflexes (voir QTE_RULES dans le moteur) : le déroulé de chacune et la façon de
+ * juger une réponse. Elles se jouent dans la scène du combat (ui/components/StageTrial.vue). Rien ici
+ * ne touche à l'écran : ce sont des calculs, que les tests vérifient.
  *
- *   « Au bon moment » : la cible charge, puis un cercle surgit et se referme sur elle ; on appuie quand il la touche.
- *   « Pluie de météores » : les météores tombent dans quatre couloirs, un par flèche, vers une ligne ;
- *   on presse la flèche d'un météore quand il est sur la ligne — ni avant, ni après.
+ *   « Au bon moment » : le boss charge, puis son attaque part et un anneau se referme sur le héros ;
+ *   on appuie quand l'anneau le touche — il esquive.
+ *   « Pluie de météores » : quatre couloirs au sol, un par flèche. Le sol brûle partout sauf là où se
+ *   tient le héros ; à chaque météore, le feu d'un autre couloir retombe : on presse sa flèche à ce
+ *   moment-là pour y bondir — ni avant (il brûle encore), ni après (le météore tombe sur l'ancien).
  */
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
@@ -109,4 +111,45 @@ export function judgeArrow(plan, played, dir, time) {
 /** Les météores que le temps a laissé passer à l'instant `time` sans qu'on les joue : manqués. */
 export function missedArrows(plan, played, time) {
   return plan.arrows.filter((arrow) => played[arrow.index] === undefined && time > arrow.at + plan.window).map((arrow) => arrow.index)
+}
+
+/** La pluie dans la scène : quand le sol s'embrase (ms), et ce que le feu met à retomber une fois la pluie finie. */
+export const RAIN_STAGE = Object.freeze({ igniteMs: 520, coolMs: 420 })
+
+/**
+ * Ce que la pluie fait au sol de la scène, pour un déroulé `plan` (voir arrowPlan). Le héros part du
+ * couloir `start` ; à chaque météore `i`, le feu du couloir `safe` retombe à `openAt` (début de la
+ * marge) et la roche frappe à `landAt` (fin de la marge) le couloir `struck` : celui où se tenait le
+ * héros, qui s'embrase à son tour (null si le héros n'a pas à bouger — une pluie d'avant).
+ *   burns : couloir → les intervalles [début, fin] pendant lesquels il brûle.
+ * Le jugement reste celui de judgeArrow : la flèche du couloir sûr, pressée dans la marge.
+ */
+export function rainStage(plan) {
+  const first = plan.arrows[0]?.dir
+  const start = first === 'down' ? 'up' : 'down'
+  const waves = plan.arrows.map((arrow, index) => {
+    const before = index ? plan.arrows[index - 1].dir : start
+    return { index, safe: arrow.dir, openAt: arrow.at - plan.window, landAt: arrow.at + plan.window, struck: before === arrow.dir ? null : before }
+  })
+  const endAt = (waves.at(-1)?.landAt ?? RAIN_STAGE.igniteMs) + RAIN_STAGE.coolMs
+  const burns = {}
+  for (const lane of ARROW_LANES) {
+    const spans = []
+    let since = lane === start ? null : RAIN_STAGE.igniteMs
+    for (const wave of waves) {
+      if (wave.safe === lane && since !== null) {
+        if (wave.openAt > since) spans.push([since, wave.openAt])
+        since = null
+      }
+      if (wave.struck === lane && since === null) since = wave.landAt
+    }
+    if (since !== null && endAt > since) spans.push([since, endAt])
+    burns[lane] = spans
+  }
+  return { start, waves, burns, endAt }
+}
+
+/** Le couloir `lane` brûle-t-il à l'instant `time` ? */
+export function laneBurning(stage, lane, time) {
+  return (stage.burns[lane] ?? []).some(([from, to]) => time >= from && time < to)
 }

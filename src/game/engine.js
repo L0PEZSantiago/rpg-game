@@ -12169,23 +12169,26 @@ export function qteDuration(qte) {
 
 /**
  * Une pluie de `count` météores à la phase `phase` du boss : la flèche de chacun, et l'instant où il
- * arrive. Jamais trois fois la même flèche de suite. Le rythme n'est pas régulier : certains écarts
- * sont serrés (deux météores coup sur coup) — jamais le premier, jamais deux de suite.
+ * arrive — la flèche est celle du seul couloir où l'on est à l'abri à cet instant (voir `rainStage`
+ * dans ui/fx/reflexTrial.js). Jamais deux fois la même de suite. Le rythme n'est pas régulier :
+ * certains écarts sont serrés (deux météores coup sur coup) — jamais le premier, jamais deux de suite.
  */
 export function meteorRain(count, phase = 0) {
   const tier = clamp(phase, 0, QTE_RULES.arrowBeatMs.length - 1)
   const beat = QTE_RULES.arrowBeatMs[tier]
-  const arrows = []
-  for (let n = 0; n < count; n += 1) {
-    const repeated = n >= 2 && arrows[n - 1] === arrows[n - 2]
-    arrows.push(randomChoice(repeated ? QTE_ARROWS.filter((dir) => dir !== arrows[n - 1]) : QTE_ARROWS))
-  }
   const gaps = Math.max(0, count - 1)
   const quick = new Set()
   const open = shuffled(Array.from({ length: Math.max(0, gaps - 1) }, (_, n) => n + 1))
   for (const gap of open) {
     if (quick.size >= Math.round(gaps * QTE_RULES.arrowQuickShare[tier])) break
     if (!quick.has(gap - 1) && !quick.has(gap + 1)) quick.add(gap)
+  }
+  // Chaque météore chasse le héros de son couloir : jamais deux fois le même de suite. Et après un
+  // écart serré, jamais le couloir qu'il vient de quitter — son feu n'aurait pas le temps de retomber.
+  const arrows = []
+  for (let n = 0; n < count; n += 1) {
+    const barred = [arrows[n - 1], quick.has(n - 1) ? arrows[n - 2] : undefined]
+    arrows.push(randomChoice(QTE_ARROWS.filter((dir) => !barred.includes(dir))))
   }
   const times = []
   let at = QTE_RULES.arrowLeadMs

@@ -5,6 +5,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { existsSync, readFileSync } from 'node:fs'
 import { campaignProblems, saved, seeded, useGame } from './lib/harness.mjs'
 import { PROFILES, mean, playCampaign } from './sim/balance-lib.mjs'
 
@@ -411,7 +412,8 @@ test('le rythme de la pluie : irrégulier, des météores coup sur coup — jama
       assert.ok(!gaps.some((gap, index) => gap === tight && gaps[index + 1] === tight), 'jamais deux écarts serrés de suite')
       const quick = gaps.filter((gap) => gap === tight).length
       assert.equal(quick, wanted, `${quick} écarts serrés pour ${wanted} voulus (phase ${phase + 1})`)
-      assert.ok(!rain.arrows.some((dir, index) => index >= 2 && dir === rain.arrows[index - 1] && dir === rain.arrows[index - 2]), 'jamais trois fois la même flèche de suite')
+      assert.ok(!rain.arrows.some((dir, index) => index >= 1 && dir === rain.arrows[index - 1]), 'jamais deux fois le même couloir de suite : chaque météore fait bouger')
+      assert.ok(!rain.arrows.some((dir, index) => index >= 2 && gaps[index - 1] === tight && dir === rain.arrows[index - 2]), 'après un écart serré, jamais le couloir qu’on vient de quitter')
       for (const dir of rain.arrows) assert.ok(engine.QTE_ARROWS.includes(dir))
       seen.add(gaps.join(','))
       assert.equal(engine.qteDuration({ kind: 'arrows', ...rain }), rain.times.at(-1) + rules.arrowTailMs)
@@ -597,6 +599,41 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
     }
   }
   assert.ok(trial.arrowPlan({ ...engine.meteorRain(14, 2) }).travel < trial.arrowPlan({ ...engine.meteorRain(10, 1) }).travel, 'ils tombent plus vite en dernière phase')
+
+  // dans la scène : le sol brûle partout sauf là où se tient le héros, et le couloir sûr ne s'éteint qu'au début de sa marge
+  for (const [phase, count] of [[1, 10], [2, 14]]) {
+    for (let n = 0; n < 40; n += 1) {
+      const plan = trial.arrowPlan({ ...engine.meteorRain(count, phase), lead: engine.QTE_RULES.arrowLeadMs })
+      const stage = trial.rainStage(plan)
+      assert.ok(trial.ARROW_LANES.includes(stage.start) && stage.start !== plan.arrows[0].dir, 'le héros ne part pas du premier couloir sûr')
+      assert.equal(stage.waves.length, count)
+      let lane = stage.start
+      stage.waves.forEach((wave, index) => {
+        const arrow = plan.arrows[index]
+        assert.deepEqual([wave.safe, wave.openAt, wave.landAt], [arrow.dir, arrow.at - plan.window, arrow.at + plan.window], 'la marge du jugement, ni plus ni moins')
+        assert.equal(wave.struck, lane, 'le météore tombe là où se tenait le héros, et nulle part ailleurs')
+        assert.notEqual(wave.struck, wave.safe, 'jamais sur le couloir sûr')
+        // avant sa marge, le couloir sûr brûle encore : y bondir trop tôt, c'est se brûler
+        assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - 1), `météore ${index} : le couloir sûr brûle jusqu’à sa marge`)
+        assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - plan.early), 'et pendant toute la zone du « trop tôt »')
+        // pendant la marge : le couloir sûr est éteint, celui du héros ne brûle pas encore, les deux autres brûlent
+        for (const time of [wave.openAt, arrow.at, wave.landAt - 1]) {
+          assert.ok(!trial.laneBurning(stage, wave.safe, time), 'éteint pendant la marge')
+          assert.ok(!trial.laneBurning(stage, lane, time), 'le couloir du héros tient jusqu’à l’impact')
+          for (const other of trial.ARROW_LANES) if (other !== wave.safe && other !== lane) assert.ok(trial.laneBurning(stage, other, time), `le couloir ${other} brûle`)
+        }
+        // l'impact embrase le couloir quitté
+        assert.ok(trial.laneBurning(stage, lane, wave.landAt), 'le couloir quitté s’embrase à l’impact')
+        lane = wave.safe
+      })
+      assert.ok(!trial.laneBurning(stage, lane, stage.endAt - 1), 'le dernier abri tient jusqu’au bout')
+      assert.ok(stage.endAt <= engine.qteDuration({ kind: 'arrows', arrows: plan.arrows.map((arrow) => arrow.dir), times: plan.arrows.map((arrow) => arrow.at) }), 'le sol retombe dans la durée de l’épreuve')
+      for (const lane of trial.ARROW_LANES) assert.ok(!trial.laneBurning(stage, lane, stage.endAt), 'tout est éteint à la fin')
+    }
+  }
+  // (une pluie d'avant, où un couloir revient deux fois de suite : le héros y est déjà, rien ne l'en chasse)
+  const old = trial.rainStage(trial.arrowPlan({ arrows: ['left', 'left', 'up'], times: [1800, 2400, 3000], beat: 600 }))
+  assert.deepEqual([old.start, old.waves[0].struck, old.waves[1].struck, trial.laneBurning(old, 'left', 2400)], ['down', 'down', null, false])
   // (une épreuve sans `times`, d'une partie enregistrée avant : rythme régulier)
   assert.deepEqual(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).arrows.map((arrow) => arrow.at), [1500, 2300])
   assert.equal(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).window, trial.ARROW_TRIAL.windowMaxMs, 'même lente, une pluie garde une marge serrée')
@@ -645,6 +682,35 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   assert.deepEqual([trial.ARROW_KEYS.ArrowUp, trial.ARROW_KEYS.z, trial.ARROW_KEYS.w], ['up', 'up', 'up'])
   assert.deepEqual([trial.ARROW_KEYS.ArrowRight, trial.ARROW_KEYS.d, trial.ARROW_KEYS.ArrowDown, trial.ARROW_KEYS.s], ['right', 'right', 'down', 'down'])
   for (const dir of Object.values(trial.ARROW_KEYS)) assert.ok(engine.QTE_ARROWS.includes(dir))
+})
+
+test('l’épreuve se joue dans la scène du combat : plus de fenêtre à part, chaque attaque a son dessin, chaque dessin est sur le disque', async () => {
+  const { data } = game
+  const { BOSS_PATTERNS } = await game.load('/src/game/data/bossPatterns.js')
+  assert.ok(!existsSync('./src/ui/components/ReflexTrial.vue'), 'l’ancienne fenêtre opaque n’existe plus')
+  const stage = readFileSync('./src/ui/components/StageTrial.vue', 'utf8')
+  const combat = readFileSync('./src/ui/screens/CombatScreen.vue', 'utf8')
+  const app = readFileSync('./src/App.vue', 'utf8')
+  assert.match(combat, /<StageTrial v-if="trial"/, 'l’écran de combat porte l’épreuve dans sa scène')
+  assert.ok(!/ReflexTrial/.test(app) && /:trial="shownTrial"/.test(app), 'l’application la confie à l’écran de combat')
+  // rien ne chevauche l'épreuve : plaques, tour, journal et barre d'actions s'effacent
+  for (const hidden of ['.cb__stage.is-trial > .cb__plate', '.cb__stage.is-trial > .cb__turn', '.cb__stage.is-trial .cb__log-btn', '.cb__bar.is-trial > :not(.cb__pads)']) {
+    assert.ok(combat.includes(hidden), `${hidden} s’efface pendant l’épreuve`)
+  }
+  // les images : toutes celles que la scène appelle existent, faites par script
+  const sheets = [...new Set([...`${stage}${combat}`.matchAll(/\/assets\/sprites\/trials\/([a-z_]+)\.svg/g)].map((match) => match[1]))]
+  assert.ok(sheets.length >= 10, `${sheets.length} planches`)
+  const script = readFileSync('./scripts/gen-trial-assets.mjs', 'utf8')
+  for (const name of sheets) {
+    assert.ok(existsSync(`./assets/sprites/trials/${name}.svg`), `${name}.svg est sur le disque`)
+    assert.ok(script.includes(`writeSheet('${name}'`), `${name}.svg sort du script`)
+    assert.match(readFileSync(`./assets/sprites/trials/${name}.svg`, 'utf8'), /shape-rendering="crispEdges"/, `${name}.svg : du pixel-art`)
+  }
+  // chaque attaque « au bon moment » de Cerbère a ce qui part de lui sur la scène
+  const timed = BOSS_PATTERNS.boss_cerberus.extraSkills.filter((skill) => skill.qte?.kind === 'timing').map((skill) => skill.id)
+  assert.deepEqual(timed.sort(), ['cerberus_inferno', 'cerberus_maw', 'cerberus_rush'])
+  for (const id of timed) assert.ok(stage.includes(`${id}:`), `${id} a son attaque dessinée`)
+  assert.ok(data.ENEMY_TEMPLATES.boss_cerberus)
 })
 
 test('Cerbère est un vrai défi : plus dur qu’un boss de carte pour tous, et les réflexes font la différence', () => {
