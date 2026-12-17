@@ -224,8 +224,13 @@ test('moteur — marteler ne fait pas plus de pas que marcher au rythme, et l’
     }
     assert.ok(mashedSteps <= steadySteps + 1, `${mashedSteps} pas en martelant, ${steadySteps} au rythme`)
     assert.ok(mashedSteps <= Math.ceil((span + tolerance) / stepMs), `${mashedSteps} pas en ${span} ms`)
-    // après le premier pas en avance, le rythme est exactement celui du délai
-    for (let i = 3; i < times.length; i += 1) assert.equal(times[i] - times[i - 1], stepMs, `pas ${i} : ${times[i] - times[i - 1]} ms après le précédent`)
+    // après le premier pas en avance, le rythme est exactement celui du délai : chaque pas part à la première
+    // demande qui suit son heure (les demandes tombent toutes les 10 ms), et le retard ne se cumule pas
+    for (let i = 3; i < times.length; i += 1) {
+      assert.ok(Math.abs(times[i] - times[i - 1] - stepMs) < 10, `pas ${i} : ${times[i] - times[i - 1]} ms après le précédent`)
+      const drift = times[i] - times[2] - (i - 2) * stepMs
+      assert.ok(Math.abs(drift) < 10, `pas ${i} : ${drift} ms d'écart avec le rythme depuis le troisième pas`)
+    }
   })
 })
 
@@ -285,13 +290,17 @@ test('bonus « Vitesse de déplacement » : dans les bonus d’équipement, en p
     const me = run.players.p1
     const plain = engine.derivedStats(run, 'p1')
     assert.equal(plain.moveSpeedPercent, 0)
-    assert.equal(engine.walkStepMs(run, 'p1'), 190)
+    // l'utilisateur, le 2026-12-16 : « il faut réduire la vitesse de déplacement de 25% » — le pas de base
+    // était de 190 ms : la marche est aux trois quarts de ce qu'elle était, à un millième près
+    assert.equal(data.WALK_RULES.stepMs, 253)
+    assert.ok(Math.abs(190 / data.WALK_RULES.stepMs - 0.75) < 0.002, `${(190 / data.WALK_RULES.stepMs).toFixed(3)} de l’ancienne vitesse`)
+    assert.equal(engine.walkStepMs(run, 'p1'), 253)
 
     const piece = (slot, value) => ({ id: `essai_${slot}`, kind: 'equipment', slot, name: `Essai ${slot}`, rarity: 'epic', attack: 0, defense: 0, value: 10, bonusStats: { moveSpeedFlat: value }, affixes: [`+${Math.round(value * 100)}% Vitesse de déplacement`] })
     const weapon = me.equipment.weapon
     me.equipment.weapon = { ...weapon, bonusStats: { moveSpeedFlat: 0.1 } }
     assert.equal(engine.derivedStats(run, 'p1').moveSpeedPercent, 0.1)
-    assert.equal(engine.walkStepMs(run, 'p1'), Math.round(190 / 1.1))
+    assert.equal(engine.walkStepMs(run, 'p1'), Math.round(253 / 1.1))
     // rien d'autre ne change : ni les points d'action, ni la vitesse de combat, ni le reste
     const fast = engine.derivedStats(run, 'p1')
     for (const key of Object.keys(plain)) if (key !== 'moveSpeedPercent') assert.deepEqual(fast[key], plain[key], key)
@@ -300,19 +309,19 @@ test('bonus « Vitesse de déplacement » : dans les bonus d’équipement, en p
     me.equipment.armor = piece('armor', 0.1)
     me.equipment.trinket = { ...piece('trinket', 0.1), sockets: [{ id: 'pierre', bonusStats: { moveSpeedFlat: 0.12 } }] }
     assert.equal(engine.derivedStats(run, 'p1').moveSpeedPercent, 0.3)
-    assert.equal(engine.walkStepMs(run, 'p1'), Math.round(190 / 1.3))
+    assert.equal(engine.walkStepMs(run, 'p1'), Math.round(253 / 1.3))
 
     // et le moteur laisse passer les pas à ce rythme-là, pas plus vite
     const { run: quick, me: runner, step } = walker()
     runner.equipment.weapon = { ...runner.equipment.weapon, bonusStats: { moveSpeedFlat: 0.3 } }
     const stepMs = engine.walkStepMs(quick, 'p1')
-    assert.equal(stepMs, 146)
+    assert.equal(stepMs, 195)
     let steps = 0
-    for (let t = 0; t < 14600; t += 2) {
+    for (let t = 0; t < 19500; t += 2) {
       if (step().ok) steps += 1
       engine.tickWorld(quick, 2)
     }
-    assert.ok(steps >= 100 && steps <= 101, `${steps} pas en 14,6 s à +30 % (100 attendus, un d'avance au plus)`)
+    assert.ok(steps >= 100 && steps <= 101, `${steps} pas en 19,5 s à +30 % (100 attendus, un d'avance au plus)`)
   })
 })
 

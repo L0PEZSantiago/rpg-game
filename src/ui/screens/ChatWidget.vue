@@ -1,11 +1,16 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { playSfx } from '../audio/sfx'
+import { CHAT_DRAG_THRESHOLD, besideOf, clampPlace, fromShare, panelBeside, readPlaces, toShare, writePlaces } from './chatPlacement'
 
 /**
  * La discussion du groupe, à plusieurs : un petit bouton flottant, visible sur tous les écrans du
  * jeu (exploration, campement, combat, spectateur). Fermée, les messages des autres passent un
  * instant à côté du bouton ; ouverte, on lit les derniers messages et on écrit.
+ *
+ * La bulle et la fenêtre se déplacent : on fait glisser la bulle, ou la fenêtre par son en-tête, et
+ * elles restent où on les a posées (voir chatPlacement.js). Un simple appui sur la bulle ouvre la
+ * discussion, comme avant.
  *
  * Le composant n'envoie rien lui-même : il émet `send` avec le texte, et affiche `messages` — ceux
  * que la partie garde (les mêmes chez tous les joueurs).
@@ -96,11 +101,110 @@ watch(
   },
 )
 
+/*
+ * Déplacer la bulle et la fenêtre. Les places gardées sont des parts de l'écran ; tant qu'une place est
+ * vide, c'est la feuille de style qui pose l'élément, comme avant.
+ */
+const COMPACT_QUERY = '(max-width: 760px), (max-height: 520px) and (min-width: 600px)'
+const storage = typeof window !== 'undefined' ? window.localStorage : null
+const launcherRef = ref(null)
+const panelRef = ref(null)
+const places = reactive(readPlaces(storage))
+const viewport = reactive({ w: 0, h: 0 })
+const sizes = reactive({ launcher: { w: 44, h: 44 }, panel: { w: 0, h: 0 } })
+const compact = ref(false)
+/** Ce que l'on est en train de faire glisser : 'launcher', 'panel' ou ''. */
+const dragging = ref('')
+let drag = null
+let dragEndedAt = -Infinity
+let compactMedia = null
+
+function measure() {
+  // (visualViewport : sur téléphone, le clavier qui monte réduit la hauteur utile — la fenêtre remonte avec lui)
+  viewport.w = window.innerWidth
+  viewport.h = Math.round(window.visualViewport?.height ?? window.innerHeight)
+  for (const [kind, element] of [['launcher', launcherRef.value], ['panel', panelRef.value]]) {
+    const rect = element?.getBoundingClientRect()
+    if (rect?.width) sizes[kind] = { w: rect.width, h: rect.height }
+  }
+}
+
+function onCompactChange() {
+  compact.value = Boolean(compactMedia?.matches)
+  nextTick(measure)
+}
+
+onMounted(() => {
+  compactMedia = window.matchMedia?.(COMPACT_QUERY) ?? null
+  compact.value = Boolean(compactMedia?.matches)
+  compactMedia?.addEventListener?.('change', onCompactChange)
+  window.addEventListener('resize', measure)
+  window.visualViewport?.addEventListener('resize', measure)
+  measure()
+})
+
+watch(() => props.open, () => nextTick(measure), { flush: 'post' })
+
+const launcherPlace = computed(() => (places.launcher && viewport.w ? fromShare(places.launcher, sizes.launcher, viewport) : null))
+const beside = computed(() => (launcherPlace.value ? besideOf(launcherPlace.value, sizes.launcher, viewport) : null))
+const panelPlace = computed(() => {
+  if (!viewport.w || !sizes.panel.w) return null
+  if (places.panel) return fromShare(places.panel, sizes.panel, viewport)
+  // la bulle a été déplacée, pas la fenêtre : sur grand écran, la fenêtre s'ouvre à côté de la bulle
+  // (sur téléphone, elle garde sa place en haut de l'écran, au-dessus du clavier)
+  if (launcherPlace.value && !compact.value) return panelBeside(launcherPlace.value, sizes.launcher, sizes.panel, viewport)
+  return null
+})
+const rootStyle = computed(() => {
+  const at = launcherPlace.value
+  if (!at) return null
+  return { left: `${at.x}px`, top: `${at.y}px`, right: 'auto', '--chat-size': `${sizes.launcher.w}px`, '--chat-room': `${beside.value.room}px` }
+})
+const panelStyle = computed(() => (panelPlace.value ? { left: `${panelPlace.value.x}px`, top: `${panelPlace.value.y}px` } : null))
+
+function startDrag(kind, event) {
+  if (event.button) return
+  // (dans l'en-tête de la fenêtre, le sceau de fermeture reste un bouton)
+  if (kind === 'panel' && event.target.closest?.('button')) return
+  const element = kind === 'launcher' ? launcherRef.value : panelRef.value
+  if (!element) return
+  measure()
+  const rect = element.getBoundingClientRect()
+  drag = { kind, pointer: event.pointerId, startX: event.clientX, startY: event.clientY, origin: { x: rect.left, y: rect.top }, size: { w: rect.width, h: rect.height }, moved: false }
+  event.currentTarget.setPointerCapture?.(event.pointerId)
+}
+
+function moveDrag(event) {
+  if (!drag || event.pointerId !== drag.pointer) return
+  const dx = event.clientX - drag.startX
+  const dy = event.clientY - drag.startY
+  if (!drag.moved && Math.hypot(dx, dy) < CHAT_DRAG_THRESHOLD) return
+  drag.moved = true
+  dragging.value = drag.kind
+  const at = clampPlace({ x: drag.origin.x + dx, y: drag.origin.y + dy }, drag.size, viewport)
+  places[drag.kind] = toShare(at, drag.size, viewport)
+}
+
+function endDrag(event) {
+  if (!drag || event.pointerId !== drag.pointer) return
+  if (drag.moved) {
+    dragEndedAt = performance.now()
+    writePlaces(storage, places)
+  }
+  drag = null
+  dragging.value = ''
+}
+
 onBeforeUnmount(() => {
   for (const timer of timers) window.clearTimeout(timer)
+  compactMedia?.removeEventListener?.('change', onCompactChange)
+  window.removeEventListener('resize', measure)
+  window.visualViewport?.removeEventListener('resize', measure)
 })
 
 function toggle() {
+  // (le relâchement qui termine un glissement de la bulle n'ouvre pas la discussion)
+  if (performance.now() - dragEndedAt < 350) return
   emit('update:open', !props.open)
 }
 
@@ -128,7 +232,17 @@ function onInputKey(event) {
 </script>
 
 <template>
-  <div class="chat" :class="{ 'is-open': open }">
+  <div
+    class="chat"
+    :class="{
+      'is-open': open,
+      'is-placed': launcherPlace,
+      'is-on-right': beside?.side === 'right',
+      'is-low': beside?.low,
+      'is-dragging': dragging,
+    }"
+    :style="rootStyle"
+  >
     <!-- fermée : les messages des autres passent un instant -->
     <TransitionGroup v-if="!open" tag="ul" name="chat-toast" class="chat__toasts" aria-live="polite">
       <li v-for="toast in toasts" :key="toast.seq" class="chat__toast">
@@ -138,13 +252,18 @@ function onInputKey(event) {
     </TransitionGroup>
 
     <button
+      ref="launcherRef"
       type="button"
       class="chat__launcher"
       :class="{ 'has-unread': unread > 0 }"
       :aria-label="unread ? `Discussion : ${unread} message${unread > 1 ? 's' : ''} non lu${unread > 1 ? 's' : ''}` : 'Discussion du groupe (Entrée)'"
       :aria-expanded="open"
-      v-tip="open ? '' : 'Discussion (Entrée)'"
+      v-tip="open || dragging ? '' : 'Discussion (Entrée)'"
       @click="toggle"
+      @pointerdown="startDrag('launcher', $event)"
+      @pointermove="moveDrag"
+      @pointerup="endDrag"
+      @pointercancel="endDrag"
     >
       <!-- une bulle au pixel -->
       <svg class="chat__icon" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges">
@@ -156,8 +275,10 @@ function onInputKey(event) {
       <span v-if="unread" class="chat__badge" aria-hidden="true">{{ unread > 9 ? '9+' : unread }}</span>
     </button>
 
-    <section v-if="open" class="chat__panel" role="dialog" aria-label="Discussion du groupe">
-      <header class="chat__head">
+    <section v-if="open" ref="panelRef" class="chat__panel" :class="{ 'is-moved': panelPlace }" :style="panelStyle" role="dialog" aria-label="Discussion du groupe">
+      <!-- l'en-tête est la poignée : on fait glisser la fenêtre par lui -->
+      <header class="chat__head" @pointerdown="startDrag('panel', $event)" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag">
+        <span class="chat__grip" aria-hidden="true"></span>
         <h3>Discussion</h3>
         <button type="button" class="rpg-modal__close chat__close" aria-label="Fermer la discussion" @click="close"></button>
       </header>
@@ -219,6 +340,11 @@ function onInputKey(event) {
   cursor: pointer;
   opacity: 0.72;
   transition: opacity 120ms steps(3);
+  /* on la fait glisser pour la déplacer : le doigt posé dessus ne fait défiler ni ne zoome rien */
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .chat__launcher:hover,
@@ -331,8 +457,36 @@ function onInputKey(event) {
 .chat__head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
+  /* la poignée de la fenêtre */
+  cursor: grab;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.chat .chat__head h3 {
+  flex: 1;
+}
+
+/* six points : « ça se déplace » */
+.chat__grip {
+  flex: none;
+  width: 10px;
+  height: 16px;
+  background: radial-gradient(circle, var(--gold-lo) 0 1.5px, transparent 2px) 0 0 / 5px 5.33px;
+  opacity: 0.9;
+}
+
+.chat.is-dragging,
+.chat.is-dragging .chat__head,
+.chat.is-dragging .chat__launcher {
+  cursor: grabbing;
+}
+
+.chat.is-dragging .chat__launcher {
+  opacity: 1;
+  animation: none;
 }
 
 /* le sceau de fermeture reste dans l'en-tête : au bord de l'écran, il ne dépasse pas */
@@ -495,6 +649,61 @@ function onInputKey(event) {
     right: auto;
     width: min(56vw, 420px);
     height: calc(100dvh - 12px);
+  }
+}
+
+/*
+ * Déplacées par le joueur. La racine est posée sur le coin haut gauche de la bulle ; les messages qui
+ * passent se rangent du côté où il y a de la place, vers le haut quand la bulle est en bas de l'écran.
+ * Ces règles viennent après celles du téléphone, et l'emportent sur elles.
+ */
+.chat.is-placed .chat__launcher {
+  top: 0;
+  right: auto;
+  left: 0;
+}
+
+.chat.is-placed .chat__toasts {
+  top: 0;
+  right: auto;
+  left: calc(var(--chat-size, 44px) + 12px);
+  width: min(420px, var(--chat-room, 300px));
+}
+
+.chat.is-placed .chat__toast {
+  justify-self: start;
+}
+
+.chat.is-placed.is-on-right .chat__toasts {
+  right: 12px;
+  left: auto;
+}
+
+.chat.is-placed.is-on-right .chat__toast {
+  justify-self: end;
+}
+
+.chat.is-placed.is-low .chat__toasts {
+  top: auto;
+  bottom: calc(var(--chat-size, 44px) * -1);
+}
+
+.chat .chat__panel.is-moved {
+  position: fixed;
+  right: auto;
+  bottom: auto;
+  translate: none;
+}
+
+@media (max-width: 760px) {
+  .chat .chat__panel.is-moved {
+    width: calc(100vw - 12px);
+  }
+}
+
+@media (max-height: 520px) and (min-width: 600px) {
+  .chat .chat__panel.is-moved {
+    width: min(56vw, 420px);
   }
 }
 

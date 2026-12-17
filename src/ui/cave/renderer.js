@@ -23,7 +23,10 @@ import { ART, renderTerrain, renderVeil } from './terrain'
 
 /** Résolution de la carte de lumière, en pixels par case (agrandie avec lissage). */
 const LIGHT_RES = 8
-const WALK_MS = 190
+/** Le pas de base du héros (WALK_RULES.stepMs), quand la scène ne donne pas le sien. */
+const WALK_MS = 253
+/** Une image de la marche dure cette part d'un pas : les jambes suivent le sol, à toutes les vitesses. */
+const WALK_FRAME_SHARE = 90 / 190
 /** Durée du glissement d'une partie de carte à l'autre. */
 const SLIDE_MS = 440
 /** Nombre de décors gardés en mémoire (les deux parties d'une carte, et un peu de marge). */
@@ -578,7 +581,7 @@ export function createCaveRenderer(canvas) {
         if (!img) continue
         const frames = actor.walking ? 6 : 4
         // (les images de la marche défilent au rythme des pas : plus vite avec un bonus de vitesse)
-        const frame = Math.floor(now / (actor.walking ? 90 * ((actor.stepMs ?? WALK_MS) / WALK_MS) : 170))
+        const frame = Math.floor(now / (actor.walking ? (actor.stepMs ?? WALK_MS) * WALK_FRAME_SHARE : 170))
         const size = tile * 2.1
         const bob = actor.walking || scene.reducedMotion ? 0 : Math.round(Math.sin(now / 420) * tile * 0.02)
         const filter = actor.ally ? actor.filter : heroFilter

@@ -412,6 +412,9 @@ const SPIRIT_IDENTIFIER_MIN_GAP = 2
 const SPIRIT_IDENTIFIER_SPAWN_CHANCE = 0.7
 const PROCEDURAL_SPIDER_SPAWN_CHANCE = 0.58
 const PROCEDURAL_SPIDER_MAX_COUNT = 2
+/** À partir de ce niveau de carte, les araignées de passage ont cette chance de venir à plusieurs. */
+const PROCEDURAL_SPIDER_PACK_LEVEL = 12
+const PROCEDURAL_SPIDER_PACK_CHANCE = 0.45
 const UPGRADE_COSTS_BY_RARITY = {
   common: [
     { goldCost: 15,  materials: {},              successRate: 1.00 },
@@ -2027,12 +2030,36 @@ function formerBackPortalSpot(mapId, map) {
   return { x: map.start?.x ?? 1, y: map.start?.y ?? 1 }
 }
 
-function proceduralSpiderTemplateForMap(map) {
+/** Les araignées de passage qui peuvent s'ajouter aux monstres d'une carte, selon son niveau. */
+function proceduralSpiderPool(map) {
   const minLevel = Number.parseInt(String(map?.levelRange ?? '1').split('-')[0], 10) || 1
-  if (minLevel >= 28) return randomChoice(['cave_spider', 'broodmother_spider', 'crypt_spider']) ?? 'cave_spider'
-  if (minLevel >= 16) return randomChoice(['obsidian_spider', 'crypt_spider']) ?? 'obsidian_spider'
-  if (minLevel >= 5) return randomChoice(['crypt_spider', 'ashen_spider']) ?? 'crypt_spider'
-  return 'ashen_spider'
+  if (minLevel >= 28) return ['cave_spider', 'broodmother_spider', 'crypt_spider']
+  if (minLevel >= 16) return ['obsidian_spider', 'crypt_spider']
+  if (minLevel >= 5) return ['crypt_spider', 'ashen_spider']
+  return ['ashen_spider']
+}
+
+function proceduralSpiderTemplateForMap(map) {
+  const pool = proceduralSpiderPool(map)
+  // (une seule sorte : pas de tirage, les étages se tirent exactement comme avant)
+  return pool.length > 1 ? (randomChoice(pool) ?? pool[0]) : pool[0]
+}
+
+/**
+ * Ce que les araignées de passage ajoutent en moyenne aux monstres d'une carte du parcours :
+ * { templates, count } — les sortes possibles, à chances égales, et leur nombre moyen par étage.
+ * Sert au simulateur à mesurer la vie moyenne des monstres d'une carte sans rien tirer.
+ */
+export function passingSpidersOf(mapId) {
+  const map = currentMapById(mapId)
+  if (!map || mapId === TUTORIAL_MAP_ID || map.isSecretRoom || map.isHell) return { templates: [], count: 0 }
+  const minLevel = Number.parseInt(String(map.levelRange ?? '1').split('-')[0], 10) || 1
+  const maxCount = map.isSecret ? 1 : PROCEDURAL_SPIDER_MAX_COUNT
+  const pack = minLevel >= PROCEDURAL_SPIDER_PACK_LEVEL ? PROCEDURAL_SPIDER_PACK_CHANCE : 0
+  return {
+    templates: proceduralSpiderPool(map),
+    count: (map.isSecret ? 0.72 : PROCEDURAL_SPIDER_SPAWN_CHANCE) * (pack * maxCount + (1 - pack)),
+  }
 }
 
 function proceduralSpiderSpawnsForMap(mapId, map) {
@@ -2045,7 +2072,7 @@ function proceduralSpiderSpawnsForMap(mapId, map) {
     return []
   }
   const maxCount = map.isSecret ? 1 : PROCEDURAL_SPIDER_MAX_COUNT
-  const count = minLevel >= 12 && chance(0.45) ? maxCount : 1
+  const count = minLevel >= PROCEDURAL_SPIDER_PACK_LEVEL && chance(PROCEDURAL_SPIDER_PACK_CHANCE) ? maxCount : 1
   return Array.from({ length: count }, (_, index) => ({
     id: uid(`spider_${mapId}_${index}`),
     templateId: proceduralSpiderTemplateForMap(map),
@@ -7904,6 +7931,30 @@ function endgameEnemyScale(level) {
  *   (à la main, 2026-12-11) hardcore, carte 17 (Puits de soie) : attaque 0,26 → 0,22. Le joueur automatique,
  *                qui l'atteint plus souvent depuis que les boss de fin frappent moins fort, y perdait 39 % de
  *                sa vie par combat contre 28 à 33 % sur les cartes voisines ; 32 % maintenant.
+ *   (2026-12-16) pente douce de fin de parcours : à partir de la carte du Monarque de l'ombre (la carte 11),
+ *                les points de vie des monstres de base sont baissés, et ceux des élites avec eux (un élite
+ *                a la vie du monstre ordinaire × EVENT_RULES.eliteHp). Décision de l'utilisateur, avec une
+ *                contrainte : « la vie des monstres de chaque carte reste supérieure à celle des monstres de
+ *                la carte précédente ». La vie moyenne des monstres de chaque carte (sa fiche, et les
+ *                araignées de passage pour ce qu'elles pèsent en moyenne) y monte donc encore, de 1 % par
+ *                carte (STAIRCASE.lateHp ; avant : jusqu'à 11 % d'une carte à l'autre, avec des creux
+ *                allant jusqu'à −4,6 %). En difficile, la carte du Monarque ne dépassait la précédente que
+ *                de 0,5 % : elle ne bouge pas. L'attaque et les boss ne bougent pas. Valeurs à trois
+ *                décimales :   npm run sim:balance -- --calibrer=fin   les recalcule sans toucher au reste.
+ *   (2026-12-16) la carte 8 (Abîme de cristal) était 0,4 % sous la carte 7 en vie moyenne : relevée à 1 %
+ *                au-dessus (« oui pour la carte 8 »). La vie moyenne monte maintenant à chaque carte, sur
+ *                tout le parcours.
+ *   (2026-12-16) danger de fin de parcours : la pente douce raccourcit les combats d'environ un tour, et à
+ *                attaque égale un combat coûtait alors 3 à 5 points de vie sur 100 de moins qu'avant.
+ *                L'utilisateur : « je ne voulais pas que ça soit plus long forcément, mais plus difficile ».
+ *                À partir de la carte du Monarque, l'attaque des monstres de base est donc réglée pour qu'un
+ *                combat coûte au joueur ordinaire une marche de plus à chaque carte (STAIRCASE.lateDanger :
+ *                1,7 point sur 100 en normal, 2,3 en difficile, 0,8 en hardcore), ce qui redonne en moyenne
+ *                le danger d'avant la baisse, en un tour de moins. Attaque avant → après, cartes 11 à 18 :
+ *                normal 1,08 1,17 1,25 0,63 0,48 0,57 0,46 0,5 → 1,198 1,296 1,584 0,653 0,509 0,624 0,518 0,561 ;
+ *                difficile 1,01 1,06 1,25 0,49 0,45 0,49 0,41 0,44 → 0,923 1,201 1,396 0,522 0,525 0,517 0,489 0,486 ;
+ *                hardcore 0,68 0,74 0,69 0,34 0,28 0,24 0,22 0,2 → 0,699 0,777 0,812 0,389 0,295 0,301 0,287 0,246.
+ *                Les boss ne bougent pas.   npm run sim:balance -- --calibrer=danger   le recalcule.
  *
  * Les valeurs viennent du simulateur, qui les calcule pour suivre un escalier : pour un joueur
  * ordinaire, chaque carte demande un peu plus de tours et coûte un peu plus de points de vie que la
@@ -7914,16 +7965,16 @@ function endgameEnemyScale(level) {
 export const ENEMY_TUNING = {
   basic: {
     normal: {
-      hp: [1, 1.41, 1.67, 2.44, 2.87, 3.4, 3.72, 3.13, 3.13, 2.98, 2.99, 3.01, 3.35, 1.94, 1.67, 1.72, 1.48, 1.36],
-      attack: [1, 1.11, 0.81, 0.93, 0.96, 0.96, 1.17, 1.01, 1.08, 1, 1.08, 1.17, 1.25, 0.63, 0.48, 0.57, 0.46, 0.5],
+      hp: [1, 1.41, 1.67, 2.44, 2.87, 3.4, 3.72, 3.176, 3.13, 2.98, 2.884, 2.748, 2.772, 1.631, 1.42, 1.421, 1.295, 1.166],
+      attack: [1, 1.11, 0.81, 0.93, 0.96, 0.96, 1.17, 1.01, 1.08, 1, 1.198, 1.296, 1.584, 0.653, 0.509, 0.624, 0.518, 0.561],
     },
     hard: {
-      hp: [1, 1.24, 1.42, 1.98, 2.63, 2.75, 2.97, 2.5, 2.42, 2.36, 2.27, 2.33, 2.5, 1.45, 1.25, 1.29, 1.11, 1.02],
-      attack: [1, 1.03, 0.75, 0.82, 0.88, 1.03, 0.96, 1.1, 0.87, 0.93, 1.01, 1.06, 1.25, 0.49, 0.45, 0.49, 0.41, 0.44],
+      hp: [1, 1.24, 1.42, 1.98, 2.63, 2.75, 2.97, 2.537, 2.42, 2.36, 2.27, 2.163, 2.183, 1.286, 1.118, 1.12, 1.021, 0.919],
+      attack: [1, 1.03, 0.75, 0.82, 0.88, 1.03, 0.96, 1.1, 0.87, 0.93, 0.923, 1.201, 1.396, 0.522, 0.525, 0.517, 0.489, 0.486],
     },
     hardcore: {
-      hp: [1, 1.19, 1.26, 1.69, 2.13, 2.33, 2.47, 2.08, 1.99, 1.89, 1.89, 2, 2.11, 1.22, 1.06, 1.09, 0.94, 0.87],
-      attack: [1, 0.81, 0.66, 0.66, 0.65, 0.72, 0.74, 0.65, 0.69, 0.62, 0.68, 0.74, 0.69, 0.34, 0.28, 0.24, 0.22, 0.2],
+      hp: [1, 1.19, 1.26, 1.69, 2.13, 2.33, 2.47, 2.11, 1.99, 1.89, 1.828, 1.741, 1.758, 1.035, 0.901, 0.902, 0.822, 0.74],
+      attack: [1, 0.81, 0.66, 0.66, 0.65, 0.72, 0.74, 0.65, 0.69, 0.62, 0.699, 0.777, 0.812, 0.389, 0.295, 0.301, 0.287, 0.246],
     },
   },
   boss: {

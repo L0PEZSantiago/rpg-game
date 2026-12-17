@@ -14,7 +14,7 @@
  * `now`, `setTimer`, `clearTimer` : l'horloge et les minuteurs (remplacés dans les tests).
  */
 export function createMoveRepeater(onStep, {
-  interval = 190,
+  interval = 253,
   now = () => performance.now(),
   setTimer = (fn, ms) => setTimeout(fn, ms),
   clearTimer = (id) => clearTimeout(id),
@@ -26,7 +26,7 @@ export function createMoveRepeater(onStep, {
   let lastStepAt = -Infinity
   let timer = null
 
-  const delay = () => Math.max(1, Number(typeof interval === 'function' ? interval() : interval) || 190)
+  const delay = () => Math.max(1, Number(typeof interval === 'function' ? interval() : interval) || 253)
   const readyAt = () => lastStepAt + delay()
 
   function cancel() {

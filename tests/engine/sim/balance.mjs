@@ -43,7 +43,12 @@
  *                       le moteur (--runs : campagnes par classe à chaque passe, 10 par défaut ;
  *                       --seulement=hardcore : une seule difficulté, les autres gardent le réglage du moteur ;
  *                       --calibrer=boss : la vie et l'attaque des boss de fin de parcours seulement, le reste
- *                       garde le réglage du moteur)
+ *                       garde le réglage du moteur ;
+ *                       --calibrer=fin : la pente douce des points de vie à partir de la carte du Monarque de
+ *                       l'ombre seulement, STAIRCASE.lateHp, sans rien rejouer : le reste garde le réglage du moteur ;
+ *                       --calibrer=danger : l'attaque des monstres de base à partir de la même carte seulement,
+ *                       pour que le danger monte d'une marche à chaque carte, STAIRCASE.lateDanger ; 320 campagnes
+ *                       par passe et par difficulté, quelques minutes ; --seulement=hard pour une seule difficulté)
  *   --json              résultat brut en JSON
  *
  * La variable d'environnement ENGINE_PATH fait jouer une autre copie du moteur.
@@ -52,7 +57,7 @@ import { readFileSync } from 'node:fs'
 import process from 'node:process'
 import { loadGame } from '../lib/load.mjs'
 import { PROFILES, mean, playCampaign, summarize } from './balance-lib.mjs'
-import { applyStatFloors, calibrateBasic, calibrateBossFights, calibrateBossLength, calibrateBosses, measureMaps, tuningSource } from './staircase.mjs'
+import { applyStatFloors, calibrateBasic, calibrateBossFights, calibrateBossLength, calibrateBosses, calibrateLateDanger, calibrateLateHp, measureMaps, tuningSource } from './staircase.mjs'
 
 /* ── Options ─────────────────────────────────────────────────────────────────────────────── */
 
@@ -145,10 +150,43 @@ if (options.calibrer) {
   const pctText = (value) => `${(value * 100).toFixed(0)} %`
   const runs = options.runs === 20 ? 10 : options.runs
   const bossOnly = options.calibrer === 'boss'
+  const lateOnly = options.calibrer === 'fin'
+  const lateRamp = (difficulty) => {
+    for (const change of calibrateLateHp({ engine, data, difficulty })) {
+      console.log(`${difficulty} : carte ${change.index + 1} (${data.MAP_ORDER[change.index]}), points de vie × ${change.before} → × ${change.after}, ${Math.round(change.hpBefore)} → ${Math.round(change.hpAfter)} PV en moyenne`)
+    }
+  }
+  // (--calibrer=danger : le danger des cartes de fin seulement, par l'attaque de leurs monstres ; --seulement=hard pour une difficulté)
+  if (options.calibrer === 'danger') {
+    const pctOf = (value) => (value * 100).toFixed(1)
+    for (const difficulty of options.seulement ? options.seulement.split(',') : ['normal', 'hard', 'hardcore']) {
+      const { targets, measured, changes } = calibrateLateDanger({ engine, data, difficulty, ...(options.runs === 20 ? {} : { runs: options.runs }), log: (line) => console.log(line) })
+      console.log(`${difficulty} : marche    ${targets.map(pctOf).join(' ')}`)
+      console.log(`${difficulty} : obtenu    ${measured.hpLost.map(pctOf).join(' ')}`)
+      console.log(`${difficulty} : victoires ${measured.wins.map(pctOf).join(' ')}`)
+      console.log(`${difficulty} : tours     ${measured.turns.map((value) => value.toFixed(2)).join(' ')}`)
+      for (const change of changes) console.log(`${difficulty} : carte ${change.index + 1} (${data.MAP_ORDER[change.index]}), attaque × ${change.before} → × ${change.after}`)
+    }
+    console.log('\nÀ recopier dans src/game/engine.js :\n')
+    console.log(tuningSource(engine.ENEMY_TUNING))
+    await close()
+    process.exit(0)
+  }
+  if (lateOnly) {
+    for (const difficulty of ['normal', 'hard', 'hardcore']) lateRamp(difficulty)
+    console.log('\nÀ recopier dans src/game/engine.js :\n')
+    console.log(tuningSource(engine.ENEMY_TUNING))
+    await close()
+    process.exit(0)
+  }
   for (const difficulty of bossOnly ? [] : options.seulement ? options.seulement.split(',') : ['normal', 'hard', 'hardcore']) {
     const { targets } = calibrateBasic({ engine, data, difficulty, runs, log: (line) => console.log(line) })
     const raised = applyStatFloors({ engine, data, difficulty })
     if (raised.length) console.log(`${difficulty} : statistiques relevées pour ne pas redescendre, cartes ${raised.map((index) => index + 1).join(', ')}`)
+    // la pente douce de fin de parcours passe après l'escalier : elle baisse les points de vie qu'il vient de poser
+    lateRamp(difficulty)
+    // et le danger de fin de parcours après elle : l'attaque rattrape ce que les combats raccourcis ne coûtent plus
+    calibrateLateDanger({ engine, data, difficulty, log: (line) => console.log(line) })
     const measured = measureMaps({ engine, data, difficulty, runs })
     console.log(`\n${difficulty} : carte, tours (marche → obtenu), points de vie perdus (marche → obtenu), victoires, PV et attaque moyens du monstre`)
     data.MAP_ORDER.forEach((mapId, index) => {

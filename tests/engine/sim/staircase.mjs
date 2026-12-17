@@ -63,6 +63,37 @@ export const STAIRCASE = {
    * à peu près les premiers boss ; marge 1,1.]
    */
   bossLength: { from: 8, wins: 0.6, overBasic: 1.1, passes: 6 },
+  /**
+   * La pente douce de fin de parcours. Décision de l'utilisateur du 2026-12-16 : à partir de la carte du
+   * Monarque de l'ombre, baisser la vie des monstres (ordinaires et élites), mais « la vie des monstres de
+   * chaque carte reste supérieure à celle des monstres de la carte précédente ». À partir de la carte `from`
+   * (rang dans le parcours : 10 = la carte 11, la Flèche des Ombres), les monstres propres à chaque carte ont
+   * en moyenne `step` de points de vie de plus que ceux de la carte d'avant, pas davantage : la courbe monte
+   * toujours, mais à peine. Une carte déjà sous cette pente (et au-dessus de la précédente) n'est pas relevée.
+   * Avant cette carte, rien ne bouge. La vie se mesure sur les monstres de la carte, ceux de sa fiche et les
+   * araignées de passage pour ce qu'elles pèsent en moyenne (rosterStatsByMap) : c'est une valeur exacte, sans
+   * tirage. D'une partie à l'autre, le hasard (une araignée de plus, un dormeur dans une zone) fait bouger la
+   * moyenne d'un étage de bien plus que la marche : la règle porte sur la moyenne de toutes les parties.
+   * [Proposé par Claude : +1 % par carte, la baisse la plus forte que permet la règle en gardant une hausse
+   * qui se lit (environ 7 points de vie par carte en normal).]
+   */
+  lateHp: { from: 10, step: 0.01 },
+  /**
+   * Le danger de fin de parcours. La pente douce ci-dessus raccourcit les combats d'environ un tour : à
+   * attaque égale, un combat y coûtait donc moins de vie qu'avant (3 à 5 points de moins sur 100), et la
+   * difficulté ne montait plus d'une carte à l'autre. L'utilisateur, le 2026-12-16 : « je ne voulais pas
+   * que ça soit plus long forcément, mais plus difficile ». À partir de la carte `from`, c'est donc le
+   * danger qui porte l'escalier, plus la durée : contre le joueur ordinaire du simulateur, un combat
+   * coûte en moyenne `step` de la vie du héros de plus qu'à la carte d'avant (le départ est mesuré sur la
+   * carte qui précède `from`, que rien ne touche). C'est l'attaque des monstres de base qui règle ce danger
+   * (calibrateLateDanger) ; leurs points de vie restent ceux de la pente douce, les boss ne bougent pas.
+   * `within` : l'écart toléré entre la marche et la mesure, qui bouge elle-même de près d'un point sur 100
+   * d'un lot de campagnes à l'autre.
+   * [Proposé par Claude : des marches régulières qui redonnent, en moyenne sur ces huit cartes, le danger
+   * d'avant la baisse des points de vie — 1,7 point sur 100 par carte en normal, 2,3 en difficile, 0,8 en
+   * hardcore, où la mort est définitive.]
+   */
+  lateDanger: { from: 10, step: { normal: 0.017, hard: 0.023, hardcore: 0.008 }, within: 0.006, runs: 40, passes: 8 },
 }
 
 /** Ce qu'il faut infliger à un monstre pour l'abattre, armure comprise : ses points de vie divisés par la part des coups qui passe. */
@@ -206,6 +237,143 @@ export function applyStatFloors({ engine, data, difficulty }) {
     }
   }
   return raised
+}
+
+/**
+ * Points de vie et attaque moyens des monstres d'une carte, tels qu'ils se présentent au combat sur un
+ * étage sans modificateur : { hp: [..], attack: [..] }. Ce sont les monstres de sa fiche (`map.enemies`),
+ * plus les araignées de passage, comptées pour ce qu'elles pèsent en moyenne (engine.passingSpidersOf).
+ * Valeur exacte : aucun tirage n'y entre, au contraire de basicStatsByMap, qui tire des étages et dont la
+ * moyenne bouge de quelques points d'un lot de tirages à l'autre. Les monstres ajoutés au hasard à partir
+ * de la fiche (dormeurs des zones, parties de carte en plus à plusieurs) ne déplacent pas la moyenne.
+ */
+export function rosterStatsByMap({ engine, data, difficulty, only = null }) {
+  const hp = []
+  const attack = []
+  data.MAP_ORDER.forEach((mapId, index) => {
+    if (only !== null && !only.includes(index)) {
+      hp.push(null)
+      attack.push(null)
+      return
+    }
+    const restore = installDeterminism(4100 + index)
+    try {
+      const run = engine.createRun({ name: 'Essai', classId: 'warrior', difficulty })
+      if (index > 0) engine.navigateToMap(run, 'p1', mapId)
+      const state = run.world.maps[mapId]
+      state.modifiers = []
+      state.event = null
+      const spiders = engine.passingSpidersOf(mapId)
+      const population = [
+        ...(data.MAPS[mapId].enemies ?? []).map((spawn) => ({ templateId: spawn.templateId, weight: 1 })),
+        ...spiders.templates.map((templateId) => ({ templateId, weight: spiders.count / spiders.templates.length })),
+      ]
+      let sumHp = 0
+      let sumAttack = 0
+      let total = 0
+      population.forEach(({ templateId, weight }, place) => {
+        const template = data.ENEMY_TEMPLATES[templateId]
+        const enemy = { id: `roster_${place}`, templateId, x: 1, y: 1, isBoss: false, alive: true, currentHp: template.maxHp, currentMana: template.maxMana ?? 0 }
+        state.enemies.push(enemy)
+        engine.syncVitals(run, 'p1', true)
+        engine.startCombat(run, 'p1', enemy)
+        const stats = engine.combatOf(run, 'p1').enemyStats
+        sumHp += stats.maxHp * weight
+        sumAttack += stats.attack * weight
+        total += weight
+        run.combats.length = 0
+      })
+      hp.push(sumHp / total)
+      attack.push(sumAttack / total)
+    } finally {
+      restore()
+    }
+  })
+  return { hp, attack }
+}
+
+/**
+ * La pente douce de fin de parcours (STAIRCASE.lateHp), en modifiant sur place
+ * engine.ENEMY_TUNING.basic[difficulty].hp. À partir de `from`, carte après carte : une carte qui dépasse
+ * la précédente de plus de `step` est baissée à `step` au-dessus ; une carte qui ne dépasse pas la
+ * précédente y est relevée ; les autres ne bougent pas. Avant `from`, une seule correction : une carte
+ * qui ne dépasse pas la précédente est relevée à `step` au-dessus (la carte 8 était 0,4 % sous la carte 7 ;
+ * l'utilisateur, le 2026-12-16 : « oui pour la carte 8 »), pour que la vie monte d'une carte à l'autre sur
+ * tout le parcours. L'attaque ne bouge pas. Rend ce qui a changé : [{ index, before, after, hpBefore, hpAfter }].
+ */
+export function calibrateLateHp({ engine, data, difficulty }) {
+  const { from, step } = STAIRCASE.lateHp
+  const lists = engine.ENEMY_TUNING.basic[difficulty]
+  const measure = (index) => rosterStatsByMap({ engine, data, difficulty, only: [index] }).hp[index]
+  const changes = []
+  let previous = measure(0)
+  for (let index = 1; index < data.MAP_ORDER.length; index += 1) {
+    const before = lists.hp[index]
+    const hpBefore = measure(index)
+    let hpAfter = hpBefore
+    const target = previous * (1 + step)
+    if ((index >= from && hpBefore > target) || hpBefore <= previous) {
+      // le plus petit multiplicateur, au millième, qui pose la carte sur la pente : une approche en
+      // proportion (les points de vie s'arrondissent monstre par monstre), puis millième par millième,
+      // vers le bas tant que la carte reste sur la pente, vers le haut tant qu'elle est dessous. Le
+      // résultat ne dépend pas du point de départ : repasser le calibreur ne change rien.
+      const at = (value) => {
+        lists.hp[index] = round(value, 3)
+        return measure(index)
+      }
+      hpAfter = at((lists.hp[index] * target) / hpAfter)
+      for (let guard = 0; guard < 50 && hpAfter >= target && at(lists.hp[index] - 0.001) >= target; guard += 1) hpAfter = measure(index)
+      hpAfter = measure(index)
+      for (let guard = 0; guard < 50 && hpAfter < target; guard += 1) hpAfter = at(lists.hp[index] + 0.001)
+    }
+    if (lists.hp[index] !== before) changes.push({ index, before, after: lists.hp[index], hpBefore, hpAfter })
+    previous = hpAfter
+  }
+  return changes
+}
+
+/**
+ * Le danger de fin de parcours (STAIRCASE.lateDanger), en modifiant sur place
+ * engine.ENEMY_TUNING.basic[difficulty].attack à partir de la carte `from`. À chaque passe, le joueur
+ * ordinaire du simulateur rejoue les mêmes campagnes ; l'attaque de chaque carte de fin est corrigée en
+ * proportion de l'écart entre ce qu'un combat lui coûte et sa marche, jusqu'à ce que toutes soient à
+ * `within` près. Les points de vie ne bougent pas. Rend { targets, measured, changes }.
+ */
+export function calibrateLateDanger({ engine, data, difficulty, runs = STAIRCASE.lateDanger.runs, passes = STAIRCASE.lateDanger.passes, log = () => {} }) {
+  const { from, within } = STAIRCASE.lateDanger
+  const step = STAIRCASE.lateDanger.step[difficulty]
+  const lists = engine.ENEMY_TUNING.basic[difficulty]
+  const before = [...lists.attack]
+  // en hardcore, une mort compte comme la perte de tous ses points de vie : la mesure est plus bruyante
+  const damping = difficulty === 'hardcore' ? 0.7 : 1
+  let targets = null
+  let measured = null
+  for (let pass = 1; pass <= passes; pass += 1) {
+    measured = measureMaps({ engine, data, difficulty, runs })
+    if (!targets) targets = measured.hpLost.map((value, index) => (index < from ? value : measured.hpLost[from - 1] + step * (index - from + 1)))
+    let worst = 0
+    let worstMap = from
+    for (let index = from; index < targets.length; index += 1) {
+      const gap = Math.abs(measured.hpLost[index] - targets[index])
+      if (gap > worst) {
+        worst = gap
+        worstMap = index
+      }
+    }
+    log(`${difficulty} — passe ${pass} : écart le plus grand ${(worst * 100).toFixed(1)} point(s) sur 100, carte ${worstMap + 1} ; mesuré ${measured.hpLost.slice(from).map((value) => (value * 100).toFixed(1)).join(' ')}`)
+    if (worst <= within) break
+    if (pass === passes) break
+    for (let index = from; index < targets.length; index += 1) {
+      if (Math.abs(measured.hpLost[index] - targets[index]) <= within / 2) continue
+      const ratio = Math.max(0.005, targets[index]) / Math.max(0.005, measured.hpLost[index])
+      lists.attack[index] = round(Math.max(0.15, lists.attack[index] * ratio ** damping), 3)
+    }
+  }
+  const changes = []
+  lists.attack.forEach((value, index) => {
+    if (value !== before[index]) changes.push({ index, before: before[index], after: value })
+  })
+  return { targets, measured, changes }
 }
 
 /**

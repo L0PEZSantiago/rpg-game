@@ -10,7 +10,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { plainFloors, seeded, useGame } from './lib/harness.mjs'
 import { PROFILES, mean, playCampaign, quantile, summarize } from './sim/balance-lib.mjs'
-import { STAIRCASE, basicStatsByMap, effectiveHp, measureBossBlows } from './sim/staircase.mjs'
+import { STAIRCASE, basicStatsByMap, calibrateLateHp, effectiveHp, measureBossBlows, rosterStatsByMap } from './sim/staircase.mjs'
 
 const game = useGame()
 const DIFFICULTIES = ['normal', 'hard', 'hardcore']
@@ -81,9 +81,13 @@ const perMap = (fights, pick) => game.data.MAP_ORDER.map((_, index) => mean(figh
  * carte peut sembler un peu plus facile que la précédente à `slack` près ; mais chaque groupe de trois
  * cartes est au-dessus du groupe précédent, et les trois dernières bien au-dessus de la première.
  */
-function assertRising(values, label, { slack, overall, blocks: byBlocks = true }) {
+function assertRising(values, label, { slack, lateSlack = slack, overall, blocks: byBlocks = true }) {
   for (let index = 1; index < values.length; index += 1) {
-    assert.ok(values[index] >= values[index - 1] - slack, `${label}, carte ${index + 1} : ${values[index].toFixed(2)} après ${values[index - 1].toFixed(2)}`)
+    // à partir de la carte du Monarque de l'ombre, `lateSlack` remplace `slack` : la vie des monstres n'y monte
+    // plus que de 1 % par carte (décision du 2026-12-16), la durée peut donc reculer un peu plus d'une carte à
+    // la suivante ; le danger, lui, y est réglé marche par marche et ne recule presque pas
+    const allowed = index >= STAIRCASE.lateHp.from ? lateSlack : slack
+    assert.ok(values[index] >= values[index - 1] - allowed, `${label}, carte ${index + 1} : ${values[index].toFixed(2)} après ${values[index - 1].toFixed(2)}`)
   }
   const blocks = []
   for (let start = 0; start < values.length; start += 3) blocks.push(mean(values.slice(start, start + 3)))
@@ -105,7 +109,10 @@ test('le réglage couvre toutes les cartes du parcours, dans des bornes raisonna
       assert.equal(entry[key][0], 1, `${label}.${key} : la première carte n’est pas touchée`)
     }
     if (label !== 'boss') assert.ok(entry.hp.every((value) => value >= 0.5 && value <= 6), `${label} : points de vie`)
-    assert.ok(entry.attack.every((value) => value >= 0.15 && value <= 1.5), `${label} : attaque`)
+    // (1,6 depuis le 2026-12-16 : la carte 13, le Trône d'onyx, a les combats les plus courts de la fin de parcours ;
+    // pour coûter sa marche de danger en 4,7 tours, l'attaque de ses monstres est à × 1,584 en normal — par tour,
+    // ils enlèvent 6,3 % de la vie du héros, comme ceux de la dernière carte)
+    assert.ok(entry.attack.every((value) => value >= 0.15 && value <= 1.6), `${label} : attaque`)
   }
   // un boss des premières cartes ne perd jamais de points de vie ; à partir de la carte 9, il en perd (retour de
   // l'utilisateur du 2026-12-11 : « oui baisse leur vie pour tous »), jamais plus des quatre cinquièmes
@@ -193,7 +200,144 @@ test('les points de vie des monstres montent à chaque carte, dans chaque diffic
       // (un réglage oublié, une carte affaiblie) se voit bien au-delà.
       assert.ok(value >= hp[index - 1] * 0.88, `${difficulty}, carte ${index + 1} : ${Math.round(value)} PV en moyenne après ${Math.round(hp[index - 1])}`)
     })
-    assert.ok(hp.at(-1) >= hp[0] * 5, `${difficulty} : ${Math.round(hp[0])} PV au début, ${Math.round(hp.at(-1))} à la fin`)
+    // (× 4 depuis le 2026-12-16, × 5 avant : la vie est baissée à partir de la carte du Monarque de l'ombre ; en
+    // hardcore, où la première carte part de plus haut, la dernière en est à 4,7 fois la première)
+    assert.ok(hp.at(-1) >= hp[0] * 4, `${difficulty} : ${Math.round(hp[0])} PV au début, ${Math.round(hp.at(-1))} à la fin`)
+  }
+})
+
+// Décision de l'utilisateur du 2026-12-16 : « à partir de la carte du Monarque de l'ombre […] baisser la vie des
+// monstres (monstres ordinaires et élites) », avec une contrainte stricte : « la vie des monstres de chaque carte
+// reste supérieure à celle des monstres de la carte précédente ». Les multiplicateurs d'avant, à partir de cette carte :
+const LATE_HP_BEFORE = {
+  normal: [2.99, 3.01, 3.35, 1.94, 1.67, 1.72, 1.48, 1.36],
+  hard: [2.27, 2.33, 2.5, 1.45, 1.25, 1.29, 1.11, 1.02],
+  hardcore: [1.89, 2, 2.11, 1.22, 1.06, 1.09, 0.94, 0.87],
+}
+
+test('à partir de la carte du Monarque de l’ombre, la vie des monstres est baissée, et monte encore à chaque carte', () => {
+  const { engine, data } = game
+  const { from, step } = STAIRCASE.lateHp
+  assert.equal(data.MAPS[data.MAP_ORDER[from]].boss.templateId, 'boss_shadow_monarch', 'la pente douce commence à la carte du Monarque de l’ombre')
+  for (const difficulty of DIFFICULTIES) {
+    const lists = engine.ENEMY_TUNING.basic[difficulty]
+    // la vie moyenne des monstres de chaque carte (sa fiche, et les araignées de passage pour ce qu'elles pèsent
+    // en moyenne) : une valeur exacte, sans tirage
+    const { hp } = rosterStatsByMap({ engine, data, difficulty })
+    // avant la carte du Monarque aussi, la vie monte d'une carte à l'autre (la carte 8 était 0,4 % sous la
+    // carte 7 ; l'utilisateur, le 2026-12-16 : « oui pour la carte 8 »)
+    for (let index = 1; index < from; index += 1) {
+      assert.ok(hp[index] > hp[index - 1], `${difficulty}, carte ${index + 1} (${data.MAP_ORDER[index]}) : ${hp[index].toFixed(1)} PV en moyenne après ${hp[index - 1].toFixed(1)}`)
+    }
+    const eighth = data.MAP_ORDER.indexOf('crystal_abyss')
+    assert.equal(eighth, 7)
+    assert.ok(hp[eighth] >= hp[eighth - 1] * (1 + step) && hp[eighth] <= hp[eighth - 1] * (1 + step + 0.004), `${difficulty}, carte 8 : ${hp[eighth].toFixed(1)} PV, ${step * 100} % au-dessus de la carte 7 (${hp[eighth - 1].toFixed(1)})`)
+    const ratios = []
+    for (let index = from; index < hp.length; index += 1) {
+      const label = `${difficulty}, carte ${index + 1} (${data.MAP_ORDER[index]}) : ${hp[index].toFixed(1)} PV en moyenne après ${hp[index - 1].toFixed(1)}`
+      assert.ok(hp[index] > hp[index - 1], `${label} — la vie monte toujours d’une carte à l’autre`)
+      // (la marche, plus quatre millièmes : les points de vie s'arrondissent monstre par monstre)
+      assert.ok(hp[index] <= hp[index - 1] * (1 + step + 0.004), `${label} — mais en pente douce, pas plus de ${step * 100} %`)
+      const before = LATE_HP_BEFORE[difficulty][index - from]
+      assert.ok(lists.hp[index] <= before, `${difficulty}, carte ${index + 1} : points de vie × ${lists.hp[index]}, jamais plus qu’avant (× ${before})`)
+      ratios.push(lists.hp[index] / before)
+    }
+    // la carte du Monarque est coincée par la carte d'avant (elle ne la dépassait que de 0,5 à 5 %) ; la baisse se voit après
+    // (mesuré : 86 % en normal, 90 % en difficile, 85 % en hardcore)
+    assert.ok(mean(ratios.slice(1)) <= 0.92, `${difficulty} : après la carte du Monarque, la vie des monstres est à ${Math.round(mean(ratios.slice(1)) * 100)} % de ce qu’elle était`)
+    assert.ok(ratios.every((ratio) => ratio >= 0.75), `${difficulty} : aucune carte ne perd plus du quart de sa vie`)
+
+    // le réglage du moteur est bien celui que donne le calibreur : le repasser ne change rien
+    const kept = [...lists.hp]
+    try {
+      assert.deepEqual(calibrateLateHp({ engine, data, difficulty }), [], `${difficulty} : le calibreur n’a rien à corriger`)
+    } finally {
+      lists.hp.splice(0, lists.hp.length, ...kept)
+    }
+  }
+})
+
+// L'utilisateur, le 2026-12-16, à propos de ces combats raccourcis : « je ne voulais pas que ça soit plus long
+// forcément, mais plus difficile ». L'attaque des monstres de base d'avant, à partir de la carte du Monarque :
+const LATE_ATTACK_BEFORE = {
+  normal: [1.08, 1.17, 1.25, 0.63, 0.48, 0.57, 0.46, 0.5],
+  hard: [1.01, 1.06, 1.25, 0.49, 0.45, 0.49, 0.41, 0.44],
+  hardcore: [0.68, 0.74, 0.69, 0.34, 0.28, 0.24, 0.22, 0.2],
+}
+
+test('à partir de la carte du Monarque de l’ombre, les monstres frappent plus fort qu’avant la baisse de leur vie, sans excès', () => {
+  const { engine, data } = game
+  const { from, step } = STAIRCASE.lateDanger
+  assert.equal(from, STAIRCASE.lateHp.from, 'le danger est réglé là où la vie a été baissée')
+  for (const difficulty of DIFFICULTIES) {
+    assert.ok(step[difficulty] > 0, `${difficulty} : une marche de danger à chaque carte`)
+    const lists = engine.ENEMY_TUNING.basic[difficulty]
+    const ratios = LATE_ATTACK_BEFORE[difficulty].map((before, place) => lists.attack[from + place] / before)
+    // des combats plus courts d'un tour, qui coûtent autant qu'avant : chaque coup pèse plus
+    // (mesuré : +12 % en moyenne en normal, +9 % en difficile, +17 % en hardcore)
+    assert.ok(mean(ratios) >= 1.05, `${difficulty} : attaque à ${Math.round(mean(ratios) * 100)} % de ce qu’elle était, en moyenne`)
+    ratios.forEach((ratio, place) => {
+      const label = `${difficulty}, carte ${from + place + 1} (${data.MAP_ORDER[from + place]}) : attaque × ${lists.attack[from + place]}, × ${LATE_ATTACK_BEFORE[difficulty][place]} avant`
+      // la carte du Monarque, en difficile, coûtait déjà plus que sa marche : elle seule baisse
+      assert.ok(ratio >= 0.9, label)
+      assert.ok(ratio <= 1.35, `${label} — pas plus d’un tiers de plus`)
+    })
+    // avant cette carte, l'attaque n'a pas bougé (vérifié sur la carte d'avant, la borne du réglage)
+    assert.equal(lists.attack[from - 1], { normal: 1, hard: 0.93, hardcore: 0.62 }[difficulty])
+  }
+  // les boss gardent leur réglage
+  assert.deepEqual(engine.ENEMY_TUNING.boss.attack.slice(from), [0.47, 0.32, 0.28, 0.27, 0.3, 0.25, 0.25, 0.3])
+})
+
+/**
+ * Le danger de fin de parcours (STAIRCASE.lateDanger) : à partir de la carte du Monarque, un combat coûte
+ * nettement plus de vie que sur les trois cartes d'avant (`gain`, en part de la vie du héros), sans durer
+ * plus longtemps qu'avant la baisse des points de vie (`turnsMax` tours en moyenne sur ces cartes).
+ */
+function assertLateDanger(lost, turns, label, { gain, turnsMax }) {
+  const { from } = STAIRCASE.lateDanger
+  const late = mean(lost.slice(from))
+  const before = mean(lost.slice(from - 3, from))
+  assert.ok(late >= before + gain, `${label} : un combat coûte ${(late * 100).toFixed(1)} % de la vie à partir de la carte du Monarque, ${(before * 100).toFixed(1)} % sur les trois cartes d’avant`)
+  const length = mean(turns.slice(from))
+  assert.ok(length <= turnsMax, `${label} : ${length.toFixed(2)} tours en moyenne à partir de la carte du Monarque, pas plus long qu’avant`)
+}
+
+test('un élite suit la vie baissée de sa carte, et un boss reste plus long à abattre que lui', () => {
+  const { engine, data } = game
+  const { from } = STAIRCASE.lateHp
+  for (const difficultyId of DIFFICULTIES) {
+    for (let mapIndex = from; mapIndex < data.MAP_ORDER.length; mapIndex += 1) {
+      const mapId = data.MAP_ORDER[mapIndex]
+      seeded(7 + mapIndex, () => {
+        const run = soloOn(mapId, difficultyId)
+        const state = run.world.maps[mapId]
+        const label = `${mapId} (${difficultyId})`
+        // le monstre le plus coriace de la fiche de la carte, en ordinaire puis en élite
+        const roster = data.MAPS[mapId].enemies.map((spawn, place) => {
+          const template = data.ENEMY_TEMPLATES[spawn.templateId]
+          return { id: `fiche_${place}`, templateId: spawn.templateId, x: 1, y: 1, isBoss: false, alive: true, currentHp: template.maxHp, currentMana: template.maxMana ?? 0 }
+        })
+        state.enemies.push(...roster)
+        const plain = roster.map((enemy) => statsInCombat(run, enemy))
+        const strongest = roster[plain.indexOf(plain.reduce((best, stats) => (effectiveHp(stats) > effectiveHp(best) ? stats : best)))]
+        const ordinary = statsInCombat(run, strongest)
+        const before = untuned(data.ENEMY_TEMPLATES[strongest.templateId], mapIndex, data.DIFFICULTY_CONFIG[difficultyId])
+        assert.equal(ordinary.maxHp, Math.floor(before.maxHp * basicTuning(mapIndex, difficultyId).hp), `${label} : points de vie de ${strongest.templateId}`)
+        assert.ok(ordinary.maxHp <= Math.floor(before.maxHp * LATE_HP_BEFORE[difficultyId][mapIndex - from]), `${label} : ${strongest.templateId} n’a pas plus de vie qu’avant`)
+
+        const elite = { ...strongest, id: 'fiche_elite', elite: true }
+        state.enemies.push(elite)
+        const eliteStats = statsInCombat(run, elite)
+        assert.equal(eliteStats.maxHp, Math.floor(ordinary.maxHp * engine.EVENT_RULES.eliteHp), `${label} : l’élite a la vie du monstre ordinaire × ${engine.EVENT_RULES.eliteHp}`)
+
+        // la règle du plancher des boss : le plus long à abattre de sa carte, armure comprise
+        const boss = state.enemies.find((enemy) => enemy.isBoss)
+        if (!boss) return
+        const bossStats = statsInCombat(run, boss)
+        assert.ok(effectiveHp(bossStats) >= effectiveHp(ordinary) * STAIRCASE.bossLength.overBasic, `${label} : boss ${Math.round(effectiveHp(bossStats))} à infliger, monstre le plus coriace ${Math.round(effectiveHp(ordinary))}`)
+      })
+    }
   }
 })
 
@@ -427,11 +571,17 @@ test('l’escalier : comme avant au début, puis chaque carte un peu plus longue
   assert.ok(lost[0] <= 0.13, `première carte : un combat coûte ${Math.round(lost[0] * 100)} % des points de vie en moyenne`)
 
   // puis un cran de plus à chaque carte, en durée comme en coût
-  assertRising(turns, 'tours du joueur', { slack: 0.45, overall: 3.5 })
+  // (cartes 11 à 13 : environ cinq tours, sans plus monter ; la durée repart aux cartes des araignées)
+  assertRising(turns, 'tours du joueur', { slack: 0.45, lateSlack: 0.7, overall: 3.5 })
   // (carte à carte, la marge est large : mesurée sur 144 campagnes, l'avant-dernière carte coûte en moyenne
   // 0,02 de moins que celle d'avant, et d'un lot de campagnes à l'autre une carte bouge de ± 0,07 ; ce sont
   // les groupes de trois cartes et l'écart du début à la fin qui portent la règle)
-  assertRising(lost, 'points de vie perdus', { slack: 0.1, overall: 0.18 })
+  // (à partir de la carte du Monarque, c'est le danger qui porte l'escalier : il monte à chaque carte — sur
+  // ces campagnes, sans un seul recul ; avec l'attaque d'avant, deux cartes reculaient de 1,3 et 2,1 points)
+  assertRising(lost, 'points de vie perdus', { slack: 0.1, lateSlack: 0.01, overall: 0.18 })
+  // (mesuré : 34,3 % contre 24,3 % sur les trois cartes d'avant, en 5,4 tours ; avec l'attaque d'avant, 30,8 % ;
+  // avant la baisse des points de vie, ces combats duraient 6,2 tours)
+  assertLateDanger(lost, turns, 'normal', { gain: 0.085, turnsMax: 5.75 })
 
   data.MAP_ORDER.forEach((mapId, mapIndex) => {
     const summary = summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)
@@ -465,7 +615,9 @@ test('un joueur très optimisé va plus vite, mais l’escalier monte aussi pour
   const fights = basicFights({ seeds: [404, 505, 606], profile: PROFILES.optimise })
   const basic = fights.filter((fight) => !fight.boss && !fight.secret)
   const turns = perMap(basic.filter((fight) => fight.won), (fight) => fight.turns)
-  assertRising(turns, 'tours du joueur optimisé', { slack: 0.4, overall: 2.5 })
+  // (mesuré sur trois lots de trois campagnes : jusqu'à 0,31 tour de moins d'une carte de fin à la suivante,
+  // 0,43 dans ce fichier, où l'état laissé par les tests d'avant déplace un peu les tirages)
+  assertRising(turns, 'tours du joueur optimisé', { slack: 0.4, lateSlack: 0.7, overall: 2.5 })
   const settled = basic.filter((fight) => fight.mapIndex >= 5).map((fight) => fight.turns).sort((a, b) => a - b)
   assert.ok(quantile(settled, 0.5) >= 4, `médiane de ${quantile(settled, 0.5)} tours à partir de la sixième carte`)
   assert.ok(settled.filter((value) => value <= 1).length / settled.length <= 0.02, 'plus de monstre tué en un tour')
@@ -477,15 +629,18 @@ test('en difficile et en hardcore aussi : comme avant au début, puis un cran de
   // mesurer la suite, le simulateur laisse la campagne continuer (le combat reste compté comme perdu)
   const cases = [
     // en hardcore la mort est définitive : le danger d'un combat y monte à peine, la marche passe par la durée
-    ['difficile', { difficulte: 'hard' }, [606, 707, 1606, 2606, 3606, 4606], { turns: 2.6, lost: 0.2 }, { slack: 0.1, overall: 0.1 }, 0.7],
+    // (dernières valeurs : le danger de fin de parcours — mesuré 37,6 % contre 27,4 % sur les trois cartes d'avant en
+    // 5,5 tours ; avec l'attaque d'avant, 35,2 % et un recul de 5,8 points à la carte 12)
+    ['difficile', { difficulte: 'hard' }, [606, 707, 1606, 2606, 3606, 4606], { turns: 2.6, lost: 0.2 }, { slack: 0.1, lateSlack: 0.01, overall: 0.1 }, 0.7, { gain: 0.09, turnsMax: 5.95 }],
     // (en hardcore on ne compte que les combats gagnés, et le joueur automatique en perd beaucoup sur les
     // dernières cartes : la durée moyenne y saute d'une carte à l'autre, d'où une marge plus large)
     // (sept campagnes par classe : avec cinq, la seizième carte n'avait que 66 combats et sa moyenne sautait ;
     // dix depuis le 2026-12-11 : les boss de fin frappant moins fort, il atteint plus souvent les deux dernières
     // cartes, jugées à leur tour, et avec sept la dix-septième n'avait que 93 combats)
-    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808, 4808, 5808, 6808, 7808, 8808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2],
+    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808, 4808, 5808, 6808, 7808, 8808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2, { gain: 0.03, turnsMax: 6.7 }],
+    // (hardcore : mesuré 32,4 % contre 27,9 % sur les trois cartes d'avant en 6,3 tours ; avec l'attaque d'avant, 28,4 %)
   ]
-  for (const [name, options, seeds, first, danger, turnsSlack] of cases) {
+  for (const [name, options, seeds, first, danger, turnsSlack, late] of cases) {
     const basic = basicFights({ seeds, options }).filter((fight) => !fight.boss && !fight.secret)
     assert.ok(basic.length > 1000, `${basic.length} combats mesurés en ${name}`)
     // le joueur automatique atteint rarement les dernières cartes en hardcore : on ne juge que les
@@ -502,6 +657,8 @@ test('en difficile et en hardcore aussi : comme avant au début, puis un cran de
     // gagnent un peu moins de longs combats sur les dernières cartes du hardcore, où l'on ne compte que les victoires)
     assertRising(turns, `${name}, tours du joueur`, { slack: turnsSlack, overall: 2.3 })
     assertRising(lost, `${name}, points de vie perdus`, danger)
+    assert.equal(judged, data.MAP_ORDER.length, `${name} : toutes les cartes de fin sont jugées`)
+    assertLateDanger(lost, turns, name, late)
     data.MAP_ORDER.slice(0, judged).forEach((mapId, mapIndex) => {
       const summary = summarize(basic.filter((fight) => fight.mapIndex === mapIndex), 4)
       assert.ok(summary.winRate >= (mapIndex <= 12 ? 0.95 : 0.82), `${name}, ${mapId} : ${Math.round(summary.winRate * 100)} % de victoires`)

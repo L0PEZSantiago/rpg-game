@@ -667,7 +667,8 @@ function animateAllyStep(pid, to) {
   const step = (visual.step ?? 0) + 1
   // (son pas dure le temps de sa propre cadence de marche : plus court s'il porte un bonus de vitesse)
   const stepMs = walkStepMs(run.value, pid)
-  const span = Math.min(180, stepMs)
+  // (un rien plus court que le pas : le glissement est fini quand le pas suivant arrive par le réseau)
+  const span = Math.round(stepMs * 0.95)
   Object.assign(visual, { walking: true, step, stepMs })
   const start = performance.now()
   const frame = (now) => {

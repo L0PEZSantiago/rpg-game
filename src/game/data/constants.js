@@ -112,9 +112,11 @@ export const RARITY_RANKING = [...RARITY_ORDER, UNIQUE_RARITY]
  * combat, ni la mèche des bombes, ni la récolte.
  * `tolerance` : l'avance que le moteur laisse à un pas (battement de l'horloge, à-coups du réseau) ;
  * elle n'accélère pas la marche, car le pas suivant attend d'autant.
- * Valeurs proposées par Claude : 190 ms est la cadence qu'avait déjà la touche maintenue.
+ * Le pas de base : 253 ms. Il était de 190 ms, la cadence qu'avait la touche maintenue (valeur proposée
+ * par Claude) ; l'utilisateur, le 2026-12-16 : « il faut réduire la vitesse de déplacement de 25% »,
+ * soit 190 / 0,75. Avec le bonus d'équipement au plafond, on retrouve à peu près l'ancienne marche (195 ms).
  */
-export const WALK_RULES = Object.freeze({ stepMs: 190, speedCap: 0.3, tolerance: 120 })
+export const WALK_RULES = Object.freeze({ stepMs: 253, speedCap: 0.3, tolerance: 120 })
 
 export const PLAYER_ASSET = '/assets/Entities/Characters/Body_A/Animations/Idle_Base/Idle_Down-Sheet.png'
 export const KNIGHT_ASSET = "/assets/Entities/Npc's/Knight/Idle/Idle-Sheet.png"

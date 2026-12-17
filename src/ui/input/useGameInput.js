@@ -37,7 +37,7 @@ function isTypingTarget(target) {
   return tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable
 }
 
-export function useGameInput({ move, canMove, stepMs = () => 190, actions = {} }) {
+export function useGameInput({ move, canMove, stepMs = () => 253, actions = {} }) {
   const gamepadConnected = ref(false)
 
   const repeater = createMoveRepeater((dx, dy) => {
