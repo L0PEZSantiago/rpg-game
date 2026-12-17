@@ -62,5 +62,5 @@ test('Guerrier — anciennes armes et sauvegardes lisibles sans modifier un obje
     assert.ok(wornSprites(player) === wornSprites(structuredClone(player)))
     assert.equal(JSON.stringify(player), before)
   }
-  assert.deepEqual(wornSprites({ classId: 'mage' }), game.data.heroSprites('mage'))
+  assert.deepEqual(Object.keys(wornSprites({ classId: 'mage' })), Object.keys(game.data.heroSprites('mage')))
 })

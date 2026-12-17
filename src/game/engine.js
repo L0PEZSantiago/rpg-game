@@ -7,7 +7,13 @@ import {
   EQUIPMENT_BONUS_POOL,
   ENEMY_TEMPLATES,
   KNIGHT_ASSET,
-  LOOT_BASES,
+  STARTER_GEAR,
+  assignGear,
+  forgedGear,
+  gearFraction,
+  lootValue,
+  migrateGear,
+  selectGear,
   MAPS,
   MAP_ORDER,
   TUTORIAL_MAP_ID,
@@ -18,7 +24,6 @@ import {
   RARITY_BONUS_RULES,
   RARITIES,
   RARITY_ORDER,
-  UNIQUE_GEAR,
   UNIQUE_RARITY,
   WALK_RULES,
   FIELD_SKILLS,
@@ -51,9 +56,7 @@ import {
   DROPPABLE_WEAPON_TYPES,
   WEAPON_TYPES,
   canWield,
-  craftedWeaponName,
   isWeapon,
-  normalizeWeaponType,
   MAP_EXTENSION_HEIGHT,
   MAP_EXTENSION_LAYOUTS,
   MAP_EXTENSION_WIDTH,
@@ -533,23 +536,6 @@ const PASSIVE_RESET_LIMIT = 1
 export const PASSIVE_RESET_RULES = {
   cost: PASSIVE_RESET_COST,
   limit: PASSIVE_RESET_LIMIT,
-}
-
-const SLOT_DEFAULT_ICON = {
-  weapon: '/assets/Weapons/Wood/Wood.png',
-  armor: '/assets/Weapons/Hands/Hands.png',
-  trinket: '/assets/Icons/anneau.png',
-}
-
-const STARTER_WEAPON_BY_CLASS = {
-  warrior: { name: 'Epee de garnison', weaponType: 'sword', attack: 5, defense: 1 },
-  assassin: { name: 'Dague de nuit', weaponType: 'dagger', attack: 6, defense: 0 },
-  archer: { name: 'Arc de frêne', weaponType: 'bow', attack: 5, defense: 1 },
-  mage: { name: 'Baton runique', weaponType: 'staff', attack: 5, defense: 1 },
-  druid: { name: 'Baton de seve', weaponType: 'staff', attack: 5, defense: 1 },
-  necromancer: { name: 'Sceptre d\'os', weaponType: 'scepter', attack: 5, defense: 1 },
-  bard: { name: 'Luth ferrugineux', weaponType: 'instrument', attack: 5, defense: 1 },
-  healer: { name: 'Masse de novice', weaponType: 'mace', attack: 5, defense: 1 },
 }
 
 /** Part des armes trouvées dont le type convient à un personnage de la campagne. */
@@ -4355,7 +4341,7 @@ function shareCoopChest(run, pid, mapState) {
   if (!coop.open) setCoopGate(mapState, coop, true)
   for (const other of playersOnMap(run, me.mapId)) {
     if (other.id === pid) continue
-    const item = buildLootItem({ run, pid: other.id, isBoss: false, sourceName: 'Coffre', rarityBias: 'epic' })
+    const item = buildLootItem({ run, pid: other.id, isBoss: false, rarityBias: 'epic' })
     addInventoryItem(run, other.id, item)
     const gold = randomInt(25, 75)
     other.gold += gold
@@ -4406,7 +4392,7 @@ export function growMapForParty(run, mapId, { extra = 0, fresh = false } = {}) {
 }
 
 function starterWeaponForClass(classId) {
-  return STARTER_WEAPON_BY_CLASS[classId] ?? STARTER_WEAPON_BY_CLASS.warrior
+  return STARTER_GEAR[classId] ?? STARTER_GEAR.warrior
 }
 
 function createStarterInventory(selectedClass, difficulty) {
@@ -4447,13 +4433,14 @@ function createStarterInventory(selectedClass, difficulty) {
       id: uid('equipment'),
       kind: 'equipment',
       slot: 'weapon',
+      gearId: starter.id,
       name: starter.name,
       rarity: 'common',
       quality: 'good',
-      attack: starter.attack,
-      defense: starter.defense,
+      attack: starter.weaponType === 'dagger' ? 6 : 5,
+      defense: starter.weaponType === 'dagger' ? 0 : 1,
       value: 45,
-      icon: WEAPON_TYPES[starter.weaponType].icon,
+      icon: starter.icon,
       weaponType: starter.weaponType,
     },
   ]
@@ -4595,6 +4582,7 @@ function sheetItem(item) {
     return null
   }
   const copy = plainCopy(item)
+  migrateGear(copy, ENEMY_TEMPLATES)
   copy.id = uid(copy.kind === 'equipment' ? 'eq' : 'obj')
   return copy
 }
@@ -5085,7 +5073,7 @@ function ensurePlayerState(player) {
   // Migration : les armes d'avant les armes par classe (mêlée, bâton, arc) reçoivent leur type
   // actuel. Une arme que la classe ne manie plus reste portée tant qu'on ne l'enlève pas.
   for (const item of [...allEquipment, ...(player.pendingLootModal?.items ?? [])]) {
-    normalizeWeaponType(item)
+    migrateGear(item, ENEMY_TEMPLATES)
   }
 }
 
@@ -5204,6 +5192,7 @@ export function hydrateRun(rawSnapshot) {
   // le campement : celui de la sauvegarde, ou, pour une campagne d'avant les bâtiments, ceux qu'elle a déjà mérités
   const oldChest = run.world.camp?.buildings?.storage
   run.world.camp = run.world.camp ? soundCamp(run.world.camp) : campFromProgress(run)
+  for (const item of run.world.camp.storage) migrateGear(item, ENEMY_TEMPLATES)
   refundOldChest(run, oldChest)
   callArtisansHome(run)
   run.gameOver ??= false
@@ -5276,13 +5265,16 @@ export function hydrateRun(rawSnapshot) {
     if (state.backPortal) {
       state.backPortal.targetMapId = (defaultBackPortalForMap(mapId, map) ?? state.backPortal).targetMapId
     }
+    for (const bag of Array.isArray(state.lootBags) ? state.lootBags : []) {
+      for (const item of Array.isArray(bag?.items) ? bag.items : []) migrateGear(item, ENEMY_TEMPLATES)
+    }
     state.npcs ??= (map.npcs ?? []).map((npc) => ({ ...npc }))
     // il n'y a plus de forgeron sur les cartes (tout se forge au campement) : ceux d'une ancienne
     // partie quittent les étages qu'elle avait déjà créés
     state.npcs = state.npcs.filter((npc) => npc?.role !== 'craft')
     for (const npc of state.npcs) {
       // l'étal d'un marchand ambulant déjà rencontré
-      for (const item of Array.isArray(npc?.stock) ? npc.stock : []) normalizeWeaponType(item)
+      for (const item of Array.isArray(npc?.stock) ? npc.stock : []) migrateGear(item, ENEMY_TEMPLATES)
       if (npc && typeof npc === 'object') migrateNpcMarks(npc, run.playerOrder)
     }
     state.discovered ??= []
@@ -6815,7 +6807,6 @@ export function turnInQuest(run, pid, questId) {
   if (rewards.loot) {
     const item = buildLootItem({ run, pid,
       isBoss: true,
-      sourceName: quest.name,
       forcedRarity: rewards.loot.forcedRarity ?? null,
       forcedSlot: rewards.loot.forcedSlot ?? null,
       // une récompense de quête est personnelle : son arme convient à celui qui la reçoit
@@ -7789,12 +7780,6 @@ function awardMaterial(run, pid, material, quantity = 1) {
   modal.materials = materials
 }
 
-function lootBaseScore(base) {
-  const attack = base.attack ?? 0
-  const defense = base.defense ?? 0
-  return attack + defense * 0.8
-}
-
 /**
  * Type de l'arme qu'on va trouver. Le plus souvent, un type que manie un personnage de la
  * campagne (celui de `wielder` s'il est donné, sinon l'un d'eux au hasard) ; le reste du temps,
@@ -7809,29 +7794,6 @@ function rollWeaponType(run, wielder = null) {
     }
   }
   return randomChoice(DROPPABLE_WEAPON_TYPES)
-}
-
-function pickLootBase(slot, rarity, weaponType = null) {
-  const bases = (LOOT_BASES[slot] ?? []).filter((base) => !weaponType || base.weaponType === weaponType)
-  if (!bases.length) {
-    return null
-  }
-
-  const sorted = [...bases].sort((a, b) => lootBaseScore(a) - lootBaseScore(b))
-  const rarityBands = {
-    common: [0, 0.45],
-    uncommon: [0.2, 0.65],
-    rare: [0.35, 0.82],
-    epic: [0.52, 1],
-    legendary: [0.72, 1],
-    mythic: [0.82, 1],
-  }
-  const [minRatio, maxRatio] = rarityBands[rarity] ?? [0, 1]
-  const maxIndex = sorted.length - 1
-  const startIndex = Math.min(maxIndex, Math.floor(maxIndex * minRatio))
-  const endIndex = Math.max(startIndex, Math.min(maxIndex, Math.ceil(maxIndex * maxRatio)))
-  const pool = sorted.slice(startIndex, endIndex + 1)
-  return randomChoice(pool) ?? sorted[maxIndex]
 }
 
 function rollSocketCount(rarity) {
@@ -7924,7 +7886,7 @@ function applyRandomBonusesToItem(run, pid, item) {
  * Tire un équipement. `forWielder` : le butin est destiné à ce personnage (récompense de quête),
  * une arme sera donc toujours d'un type qu'il manie ; sinon elle suit les classes de la campagne.
  */
-function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = null, forcedRarity = null, forcedSlot = null, forWielder = null }) {
+function buildLootItem({ run, pid, isBoss, bossId = null, rarityBias = null, forcedRarity = null, forcedSlot = null, forWielder = null }) {
   const slot = forcedSlot ?? weightedChoice([
     { value: 'weapon', weight: 44 },
     { value: 'armor', weight: 33 },
@@ -7933,7 +7895,9 @@ function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = 
 
   const rarity = forcedRarity ?? rarityRoll({ run, pid, isBoss, bias: rarityBias })
   const weaponType = slot === 'weapon' ? rollWeaponType(run, forWielder) : null
-  const base = pickLootBase(slot, rarity, weaponType) ?? randomChoice(LOOT_BASES[slot])
+  const roll = Math.random()
+  const type = weaponType ?? slot
+  const model = selectGear(type, rarity, roll, bossId)
   const difficulty = difficultyFor(run)
   const rarityData = RARITIES[rarity]
   const scale = 1 + playerOf(run, pid).level * 0.045
@@ -7944,22 +7908,14 @@ function buildLootItem({ run, pid, isBoss, sourceName = 'Relique', rarityBias = 
     id: uid('loot'),
     kind: 'equipment',
     slot,
-    name: base.name,
     rarity,
     quality,
     attack: primaryStats.attack,
     defense: primaryStats.defense,
-    value: Math.max(1, Math.floor(base.value * rarityData.valueMultiplier * scale * difficulty.lootMultiplier)),
-    icon: base.icon ?? SLOT_DEFAULT_ICON[slot],
+    value: Math.max(1, Math.floor(lootValue(type, rarity, roll) * rarityData.valueMultiplier * scale * difficulty.lootMultiplier)),
   }
-
-  if (slot === 'weapon') {
-    item.weaponType = base.weaponType
-    item.icon = WEAPON_TYPES[item.weaponType]?.icon ?? item.icon
-  }
-
+  assignGear(item, model)
   if (isBoss && rarity === 'mythic') {
-    item.name = `Relique mythique: ${sourceName}`
     item.value += 420
   }
 
@@ -7981,11 +7937,12 @@ export function buildUniqueItem(run, pid, forcedSlot = null) {
   ])
   const types = CLASS_WEAPON_TYPES[me.classId] ?? []
   const weaponType = slot === 'weapon' ? randomChoice(types.length ? types : DROPPABLE_WEAPON_TYPES) : null
-  const model = slot === 'weapon' ? UNIQUE_GEAR.weapon[weaponType] : randomChoice(UNIQUE_GEAR[slot])
+  const model = selectGear(weaponType ?? slot, UNIQUE_RARITY, weaponType ? 0 : Math.random())
   const quality = chance(UNIQUE_RULES.perfectChance) ? 'perfect' : 'good'
   const primaryStats = rollEquipmentPrimaryStats(slot, UNIQUE_RARITY, quality)
   const item = {
     id: uid('unique'),
+    gearId: model.id,
     kind: 'equipment',
     slot,
     name: model.name,
@@ -8033,8 +7990,8 @@ export function openNearbyChest(run, pid, target = null) {
       { value: 'uncommon', weight: 65 },
     ])
     const loots = [
-      buildLootItem({ run, pid, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
-      buildLootItem({ run, pid, isBoss: false, sourceName: 'Coffre', forcedRarity: tutRarity }),
+      buildLootItem({ run, pid, isBoss: false, forcedRarity: tutRarity }),
+      buildLootItem({ run, pid, isBoss: false, forcedRarity: tutRarity }),
     ]
     for (const item of loots) {
       addInventoryItem(run, pid, item)
@@ -8166,7 +8123,6 @@ export function openNearbyChest(run, pid, target = null) {
   const loots = Array.from({ length: lootCount }, (_, index) =>
     buildLootItem({ run, pid,
       isBoss: false,
-      sourceName: 'Coffre',
       rarityBias: chest.rarityBias ?? null,
       forcedRarity: index === mythicIndex ? 'mythic' : null,
     }),
@@ -8425,7 +8381,7 @@ function resolveGroupKill(run, pid, enemyRef, participants) {
   const prized = enemy.isBoss || Boolean(enemy.elite) || Boolean(enemy.leader)
   const shouldDropEquipment = prized || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
   const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
-  const items = Array.from({ length: lootCount }, () => buildLootItem({ run, pid, isBoss: prized, sourceName: name }))
+  const items = Array.from({ length: lootCount }, () => buildLootItem({ run, pid, isBoss: prized, bossId: enemy.templateId }))
   if (enemy.isBoss) {
     const map = currentMap(run, pid)
     const isBonusLootMap = Boolean(map?.isSecret || map?.isSecretRoom)
@@ -8688,7 +8644,7 @@ function resolveEnemyDeath(run, pid, enemyRef, participants = [pid]) {
   const shouldDropEquipment = prized || chance(NON_BOSS_EQUIPMENT_DROP_CHANCE + (floorHas(mapState, 'enraged') ? FLOOR_RULES.enragedDrop : 0))
   const lootCount = enemy.isBoss ? 2 : shouldDropEquipment ? 1 : 0
   const loots = Array.from({ length: lootCount }, () =>
-    buildLootItem({ run, pid, isBoss: prized, sourceName: template?.name ?? 'Boss' }),
+    buildLootItem({ run, pid, isBoss: prized, bossId: enemy.templateId }),
   )
   if (enemy.isBoss) {
     const map = currentMap(run, pid)
@@ -9412,7 +9368,7 @@ function shareChest(run, pid, chest) {
   const me = playerOf(run, pid)
   for (const other of playersOnMap(run, me.mapId)) {
     if (other.id === pid) continue
-    const item = buildLootItem({ run, pid: other.id, isBoss: false, sourceName: 'Coffre', rarityBias: chest.rarityBias ?? null })
+    const item = buildLootItem({ run, pid: other.id, isBoss: false, rarityBias: chest.rarityBias ?? null })
     addInventoryItem(run, other.id, item)
     const gold = randomInt(25, 75)
     other.gold += gold
@@ -13081,13 +13037,13 @@ const isClassWeaponRecipe = (recipe) => recipe?.result?.slot === 'weapon' && rec
 
 /** La recette d'arme de classe `recipe`, pour le type d'arme `weaponType` : son nom, son identifiant propre. */
 function classWeaponRecipe(recipe, weaponType) {
-  const name = craftedWeaponName(weaponType, recipe.rarity)
+  const { name, id: gearId, icon } = forgedGear(weaponType, recipe.rarity)
   return {
     ...recipe,
     id: `${recipe.id}:${weaponType}`,
     name,
     description: `${WEAPON_TYPES[weaponType].label} de ta classe. ${recipe.description.replace(/^Une arme de ta classe, /, '').replace(/^./, (letter) => letter.toUpperCase())}`,
-    result: { ...recipe.result, baseName: name, weaponType },
+    result: { ...recipe.result, baseName: name, weaponType, gearId, icon },
   }
 }
 
@@ -13228,18 +13184,18 @@ export function craftItem(run, pid, recipeId, options = {}) {
       id: uid('equipment'),
       kind: 'equipment',
       slot: recipe.result.slot,
+      gearId: recipe.result.gearId,
       name: recipe.result.baseName,
       rarity: recipe.result.rarity,
       quality,
       attack: primaryStats.attack,
       defense: primaryStats.defense,
       value: Math.floor(recipe.result.value * rarityData.valueMultiplier),
-      icon: recipe.result.icon ?? SLOT_DEFAULT_ICON[recipe.result.slot],
+      icon: recipe.result.icon,
     }
 
     if (recipe.result.slot === 'weapon') {
       item.weaponType = recipe.result.weaponType
-      item.icon = WEAPON_TYPES[item.weaponType]?.icon ?? item.icon
     }
 
     item.sockets = new Array(SOCKET_CAP_BY_RARITY[recipe.result.rarity] ?? 0).fill(null)
@@ -14218,12 +14174,8 @@ function weaponForClass(item, classId) {
     hash = (hash * 31 + letter.charCodeAt(0)) >>> 0
   }
   const weaponType = types[hash % types.length]
-  // le nom suit : celui du même rang dans la gamme du nouveau type
-  const from = LOOT_BASES.weapon.filter((base) => base.weaponType === item.weaponType)
-  const to = LOOT_BASES.weapon.filter((base) => base.weaponType === weaponType)
-  const rank = from.findIndex((base) => base.name === item.name)
-  const name = rank >= 0 && to.length ? to[Math.min(rank, to.length - 1)].name : item.name
-  return { ...item, weaponType, name, icon: WEAPON_TYPES[weaponType]?.icon ?? item.icon }
+  const model = selectGear(weaponType, item.rarity, gearFraction(item.id))
+  return assignGear({ ...item, weaponType }, model)
 }
 
 export function getWanderingMerchantStock(run, pid, npcId) {
@@ -14258,9 +14210,12 @@ export function getWanderingMerchantStock(run, pid, npcId) {
       soldOut: false,
     })
   }
-  // chaque joueur voit les armes dans un type que sa classe manie : même étal, mêmes prix pour tous
-  const classId = playerOf(run, pid).classId
-  return npc.stock.map((item) => weaponForClass(item, classId))
+  return merchantStockFor(npc.stock, playerOf(run, pid).classId)
+}
+
+// L’affichage chez l’invité peut précéder la réception du stock de l’hôte.
+export function merchantStockFor(stock, classId) {
+  return (stock ?? []).map(item => weaponForClass(item, classId))
 }
 
 export function buyWanderingItem(run, pid, npcId, itemId) {
@@ -15196,6 +15151,9 @@ export function upgradeItemRarity(run, pid, itemId) {
   const oldRarity = RARITIES[item.rarity]
   const newRarity = RARITIES[newRarityId]
   item.rarity = newRarityId
+  const type = item.slot === 'weapon' ? item.weaponType : item.slot
+  // Seule la recette correspondante peut créer un modèle réservé à la forge.
+  assignGear(item, selectGear(type, newRarityId, gearFraction(item.id)))
   const rerolled = rollEquipmentPrimaryStats(item.slot, newRarityId, item.quality ?? 'good')
   item.baseAttack = rerolled.attack
   item.baseDefense = rerolled.defense

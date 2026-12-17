@@ -138,6 +138,16 @@ button.rpg-slot.rpg-slot:disabled {
   pointer-events: none;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  .rpg-slot:not(.is-dim,.is-sold) .rpg-slot__icon[src*="/gear/"]:is([data-rarity="epic"],[data-rarity="legendary"],[data-rarity="mythic"]) {
+    animation: gear-glint 2.4s ease-in-out infinite;
+  }
+}
+@keyframes gear-glint {
+  0%, 100% { filter: drop-shadow(0 0 1px var(--rarity)); }
+  55% { filter: brightness(1.16) drop-shadow(0 0 4px var(--rarity)); }
+}
+
 .rpg-slot__icon[data-rarity='legendary'] {
   filter: drop-shadow(0 0 3px rgba(255, 200, 70, 0.9));
 }

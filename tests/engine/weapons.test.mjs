@@ -74,7 +74,7 @@ test('la table des armes par classe est celle qui a été validée', () => {
 
 test('chaque type en jeu a ses armes à trouver, à tous les paliers (masses comprises)', () => {
   const { data } = game
-  const bases = data.LOOT_BASES.weapon
+  const bases = data.GEAR.filter(g => g.slot === 'weapon' && g.origin !== 'forge')
   for (const base of bases) {
     assert.ok(TYPES_IN_PLAY.includes(base.weaponType), `${base.name} : type ${base.weaponType}`)
   }
@@ -131,7 +131,7 @@ test('chaque classe commence avec une arme qu’elle manie, déjà en main', () 
     const hero = engine.playerOf(run, 'p1')
     assert.ok(hero.equipment.weapon, `${classId} : une arme en main`)
     assert.ok(TABLE[classId].includes(hero.equipment.weapon.weaponType), `${classId} : ${hero.equipment.weapon.name} (${hero.equipment.weapon.weaponType})`)
-    assert.equal(hero.equipment.weapon.icon, data.WEAPON_TYPES[hero.equipment.weapon.weaponType].icon)
+    assert.equal(hero.equipment.weapon.icon, data.STARTER_GEAR[classId].icon)
     assert.deepEqual(campaignProblems(engine, run), [])
   }
 })
@@ -207,7 +207,7 @@ test('en solo, l’essentiel des armes trouvées convient à la classe, sans exc
       const seen = new Set(weapons.map((item) => item.weaponType))
       assert.deepEqual([...seen].sort(), [...TYPES_IN_PLAY].sort(), `${classId} : tous les types se trouvent encore`)
       for (const item of weapons) {
-        assert.ok(item.name && item.icon?.includes('/weapons/'), `${item.name} : icône de son type`)
+        assert.ok(item.name && item.icon?.includes('/gear/'), `${item.name} : icône du catalogue`)
       }
       // au sein de la classe, chaque type qu'elle manie a sa part
       for (const type of TABLE[classId]) {
@@ -277,7 +277,7 @@ test('une arme forgée est toujours de sa classe : chaque classe forge son arme 
         assert.equal(result.item.name, recipe.name)
         assert.equal(result.item.weaponType, recipe.result.weaponType, recipe.id)
         assert.ok(TABLE[classId].includes(result.item.weaponType), `${classId} forge ${result.item.weaponType}`)
-        assert.equal(result.item.icon, data.WEAPON_TYPES[recipe.result.weaponType].icon, recipe.id)
+        assert.equal(result.item.icon, data.forgedGear(recipe.result.weaponType, recipe.rarity).icon, recipe.id)
         assert.equal(engine.equipItem(run, 'p1', result.item.id).ok, true, `${classId} équipe ${result.item.name}`)
       }
       assert.ok(hero.equipment.weapon.rarity === 'legendary', `${classId} porte une arme légendaire forgée`)
@@ -336,8 +336,8 @@ test('marchand ambulant : chacun y voit, et y achète, des armes de sa classe �
             }
             weaponsSeen += 1
             assert.equal(data.canWield(classId, item), true, `${classId} voit ${item.name} (${item.weaponType})`)
-            assert.equal(item.icon, data.WEAPON_TYPES[item.weaponType].icon)
-            assert.ok(data.LOOT_BASES.weapon.some((base) => base.name === item.name && base.weaponType === item.weaponType), `${item.name} est bien un nom de ${item.weaponType}`)
+            assert.equal(item.icon, data.GEAR_BY_ID[item.gearId].icon)
+            assert.ok(data.GEAR.filter(g => g.slot === 'weapon' && g.origin !== 'forge').some((base) => base.name === item.name && base.weaponType === item.weaponType), `${item.name} est bien un nom de ${item.weaponType}`)
             // et toujours la même pour le même joueur
             assert.deepEqual(engine.getWanderingMerchantStock(campaign, pid, npc.id)[index], item)
           })
@@ -352,6 +352,10 @@ test('marchand ambulant : chacun y voit, et y achète, des armes de sa classe �
         npc.stock = null
         stock = engine.getWanderingMerchantStock(campaign, buyer, npc.id)
       }
+      assert.deepEqual(engine.merchantStockFor(undefined, hero.classId), [])
+      const before = structuredClone(npc.stock)
+      assert.deepEqual(engine.merchantStockFor(npc.stock, hero.classId), stock)
+      assert.deepEqual(npc.stock, before)
       const wanted = stock.find((item) => item.slot === 'weapon')
       assert.ok(wanted, 'une arme à l’étal')
       hero.gold = 99999
@@ -360,6 +364,8 @@ test('marchand ambulant : chacun y voit, et y achète, des armes de sa classe �
       const owned = hero.inventory.find((item) => item.id === wanted.id)
       assert.equal(owned.weaponType, wanted.weaponType)
       assert.equal(owned.name, wanted.name)
+      assert.equal(owned.gearId, wanted.gearId)
+      assert.equal(owned.icon, wanted.icon)
       assert.equal('merchantPrice' in owned, false)
       assert.equal(engine.equipItem(campaign, buyer, owned.id).ok, true, `${hero.classId} équipe son achat`)
       assert.equal(hero.gold, 99999 - wanted.merchantPrice)
@@ -378,10 +384,10 @@ test('marchand ambulant : chacun y voit, et y achète, des armes de sa classe �
 test('ancienne sauvegarde : les armes reçoivent leur type actuel, et rien ne change au second chargement', () => {
   const { engine, data } = game
   const expected = {
-    'v1-camp-with-return': { class: 'warrior', held: ['Glaive du voile', 'sword'] },
+    'v1-camp-with-return': { class: 'warrior', held: ['Lame des cendriers', 'sword'] },
     'v1-combat-secret-zone': { class: 'bard', held: ['Luth ferrugineux', 'instrument'] },
-    'v1-level-up-window': { class: 'necromancer', held: ["Baton d'os", 'scepter'] },
-    'v1-loot-window': { class: 'warrior', held: ['Glaive du voile', 'sword'] },
+    'v1-level-up-window': { class: 'necromancer', held: ["Sceptre d'os", 'scepter'] },
+    'v1-loot-window': { class: 'warrior', held: ['Lame des cendriers', 'sword'] },
   }
   for (const [name, want] of Object.entries(expected)) {
     const run = engine.hydrateRun(fixture(name))
@@ -397,7 +403,11 @@ test('ancienne sauvegarde : les armes reçoivent leur type actuel, et rien ne ch
   for (const list of [loot.pendingLootModal.items, loot.inventory]) {
     const weapons = list.filter((item) => item.slot === 'weapon')
     assert.ok(weapons.length >= 1)
-    for (const item of weapons) assert.deepEqual([item.name, item.weaponType], ['Lame fendue', 'sword'])
+    for (const item of weapons) {
+      const model = data.GEAR_BY_ID[item.gearId]
+      assert.deepEqual([item.name, item.weaponType, item.rarity], [model.name, 'sword', model.rarity])
+      assert.equal(item.gearId, loot.inventory.find(i => i.id === item.id)?.gearId)
+    }
   }
 })
 
@@ -439,7 +449,7 @@ test('ancienne sauvegarde : chaque ancienne arme connue retrouve sa famille, les
     assert.equal(data.normalizeWeaponType({ ...weapon(type), name: 'Sceptre des ossements' }).weaponType, type)
   }
   // les armes en jeu aujourd'hui passent la reprise sans changer
-  for (const base of data.LOOT_BASES.weapon) {
+  for (const base of data.GEAR.filter(g => g.slot === 'weapon' && g.origin !== 'forge')) {
     assert.equal(data.normalizeWeaponType({ ...weapon(base.weaponType), name: base.name }).weaponType, base.weaponType, base.name)
   }
   for (const recipe of data.RECIPES.filter((entry) => entry.result?.slot === 'weapon')) {

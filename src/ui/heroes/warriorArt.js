@@ -1,21 +1,32 @@
 import { HERO_SPRITE_FRAMES } from '../../game/data/heroSprites'
-import { normalizeWeaponType } from '../../game/data/weapons'
+import { CLASS_WEAPON_TYPES } from '../../game/data/weapons'
+import { GEAR_BY_ID, migrateGear, selectGear } from '../../game/data/gear'
 import { RARITY_RANKING } from '../../game/data/constants'
+import { HEADS } from './heads'
+import { armorDrawing, cutFor, jewelFor, paint, weaponDrawing } from './gearArt'
 
-// Les noms des anciennes pièces sont conservés dans les sauvegardes. Une hache
-// d'avant les types d'armes se reconnaît avec la même règle que dans l'inventaire.
-const rank = item => item ? Math.max(0, RARITY_RANKING.indexOf(item.rarity)) : -1
-
-export function warriorLook(equipment, banner = 0) {
-  const { weapon, armor, trinket } = equipment ?? {}
-  const type = weapon && normalizeWeaponType({ ...weapon }).weaponType
-  const grade = rank(armor)
-  const family = !armor ? 0 : grade >= 4 ? 3 : grade >= 2 ? 2 : 1
-  // Cuir, acier et armure de parade. Le matériau peut aussi être explicite.
-  const suit = grade === 6 ? 3 : /cuir\b|écorce/i.test(armor?.name) ? 1
-    : /cristal|ombre/i.test(armor?.name) ? 3 : /plastron|nervur/i.test(armor?.name) ? 2 : family
-  return { banner, weapon: weapon ? (type === 'axe' ? 'axe' : 'sword') : null, blade: rank(weapon), suit, grade, jewel: rank(trinket) }
+// En affichage, ne jamais écrire dans une partie ou dans l'objet d'un allié.
+function modelOf(item,slot) {
+  if (!item) return null
+  const model = GEAR_BY_ID[item.gearId]
+  if (model?.slot === slot) return model
+  const copy = migrateGear({ kind:'equipment', rarity:'common', ...item, slot }, {})
+  return GEAR_BY_ID[copy.gearId] ?? selectGear(copy.weaponType ?? slot,copy.rarity,0)
 }
+
+export function heroLook(classId, equipment, banner = 0) {
+  const outfit = equipment ?? {}
+  const armor = modelOf(outfit.armor,'armor')
+  const trinket = modelOf(outfit.trinket,'trinket')
+  const held = modelOf(outfit.weapon,'weapon')
+  const weaponModel = CLASS_WEAPON_TYPES[classId]?.includes(held?.weaponType) ? held : null
+  const grade = RARITY_RANKING.indexOf(armor?.rarity)
+  const suit = !armor ? 0 : ['Tissu','Robe','Cuir','Fourrure','Bandelettes'].includes(armor.material) ? 1 : grade>=4 ? 3 : 2
+  return { classId, banner, armor, trinket, weaponModel, weapon:weaponModel?.type ?? null,
+    blade: RARITY_RANKING.indexOf(weaponModel?.rarity), suit, grade, jewel:RARITY_RANKING.indexOf(trinket?.rarity) }
+}
+
+export const warriorLook = (equipment, banner) => heroLook('warrior', equipment, banner)
 
 const black = 0x170f20
 const gold = 0xf6b64d
@@ -32,7 +43,6 @@ const suits = [
   [0x312341, 0xab5e31, 0xffcb62, 0xbc2a54, 0x611539, 0xffed96],
 ]
 const banners = [null, [0x1de1b6, 0x106654], [0xbb76ff, 0x531d84], [0xffda49, 0x955117]]
-const infernal = [0x25172e, 0x4c3956, 0x967893, 0xff5221, 0x8d1d1c, 0xffac37]
 
 // Pieds en 47, axe du corps en 31. Épaule, poignet et angle de l'arme
 // avancent ensemble, y compris au moment du recul et pendant la chute.
@@ -41,7 +51,7 @@ const swing = [
   [3,1,8,0,13], [4,1,8,4,-32], [3,1,7,5,-24], [1,0,6,5,21], [0,0,6,5,63],
 ]
 const recoil = [[-3,0,3,3,82], [-4,1,2,4,91], [-2,1,4,6,74], [0,0,6,5,63]]
-function pose(action, i) {
+function pose(action, i, look) {
   const front = ['map-idle','map-walk','map-heave'].includes(action)
   const moving = action.startsWith('map-') && action !== 'map-idle'
   const step = moving ? [-1,0,0,1,0,0][i] : 0
@@ -59,7 +69,26 @@ function pose(action, i) {
     const lean = front ? 0 : (push ? 3 : -3) + step
     frame = [lean,bob + 2,front ? 6 : 12 - lean,front ? 4 : 1,0]
   }
+  if(['idle','map-idle','map-walk'].includes(action)) {
+    if(['axe','mace','sickle'].includes(look.weapon))frame[2]+=3
+  }
   if (action === 'death') frame = [-2,i >= 2 && i < 5 ? 4 : 0,4,5,45]
+  if (!effort && !['death','hit'].includes(action)) {
+    const strike=action==='attack'
+    if (look.weapon==='bow') {
+      const draw=strike?[0,1,3,5,5,2,1,0][i]:0
+      frame=[-Math.floor(draw/2),bob,front?11:11+draw,3-draw,front?82:90]
+    } else if (look.weapon==='instrument') {
+      const pluck=strike||action==='cast' ? [0,2,5,3,0,-1,0,1][i] : 0
+      frame=[0,bob,front?8:11,3-pluck,front?58:62+pluck*3]
+    } else if (['staff','scepter'].includes(look.weapon)) {
+      const lift=strike||action==='cast' ? [0,2,4,5,5,3,2,0][i] : 0
+      frame=[0,bob,front?11:10+lift,2-lift,front?71:69-(strike?lift*10:lift)]
+    } else if (action==='cast') {
+      frame[2]+=3
+      frame[3]=Math.max(-5,frame[3])
+    }
+  }
   const [dx,dy,reach,rise,angle] = frame
   const x = 31 + dx
   const y = 30 + dy
@@ -70,7 +99,7 @@ function pose(action, i) {
 // sans teinter la peau, le bijou ni les pièces d'une autre rareté.
 function surface() {
   const pixels = new Uint32Array(4096)
-  const glow = new Uint8Array(4096)
+  const glow = new Uint32Array(4096)
   let aura = 0
   function dot(x, y, color) {
     x = Math.round(x)
@@ -93,7 +122,7 @@ function surface() {
     line(x,y-2,x,y+2,color)
     dot(x,y,white)
   }
-  return { pixels, glow, dot, line, rect, shine, aura: value => { aura = value >= 4 ? value : 0 } }
+  return { pixels, glow, dot, line, rect, shine, aura: (value,color) => { aura = value >= 5 ? (value===6?6:color ?? gems[value]) : 0 } }
 }
 
 function helmet(g, p, look, palette) {
@@ -158,68 +187,155 @@ function helmet(g, p, look, palette) {
   if (grade >= 3 && i % 4 === 1) g.shine(x-4,y-4,light)
 }
 
-// L'axe du manche part de la paume. Chaque rangée de la lame est tracée
-// perpendiculairement à cet axe, pour que le tranchant pivote avec le poignet.
-function weapon(g, look, x, y, angle, i) {
-  if (!look.weapon) return
-  const { blade } = look
-  const axe = look.weapon === 'axe'
-  const color = blade > 0 ? gems[blade] : steel
-  const hot = blade === 6
-  const edge = hot ? 0xffc33f : white
-  const mid = hot ? 0x4f354b : 0x89a1be
-  const trim = blade >= 3 ? color : gold
-  const rad = angle * Math.PI / 180
-  const a = Math.cos(rad)
-  const b = Math.sin(rad)
-  const spot = (h,w) => [x + a*h + b*w, y - b*h + a*w]
-  const stroke = (h,w,j,v,c,n) => g.line(...spot(h,w),...spot(j,v),c,n)
-  g.aura(blade)
-  stroke(-3,0,axe ? 15 : 4,0,0x793725,2)
-  stroke(-2,0,axe ? 14 : 4,0,0xdb8953)
-  stroke(-3,-1,-3,1,trim)
-  if (axe) {
-    // Fer en croissant, contrepoids et clou central.
-    for (let h = 7; h <= 16; h++) {
-      const d = Math.abs(h-12)
-      const w = 6 - Math.floor(d*d / 10)
-      const start = d < 3 ? 0 : d-1
-      stroke(h,start,h,w,mid)
-      stroke(h,w-1,h,w,color)
-      g.dot(...spot(h,w),edge)
+const sheets = new Map()
+// On prépare chaque calque indépendant une fois. Au maximum 246 petits dessins.
+function layer(model, draw) {
+  if (!sheets.has(model.id)) sheets.set(model.id, { ...draw(model), palette: paint(model) })
+  return sheets.get(model.id)
+}
+
+function face(g, p, look, palette) {
+  if (look.classId === 'warrior') return helmet(g,p,look,palette)
+  const head = HEADS[look.classId]
+  const { rows, colors } = p.front ? head.front : head.side
+  g.aura(0)
+  for (const [j,row] of rows.entries()) {
+    for(let i=0;i<row.length;i++) {
+      if(row[i] === '.') continue
+      const color = colors[row.charCodeAt(i)-96]
+      g.dot(p.x-12+i, p.y-24+j, color)
     }
-    stroke(11,-3,13,-3,mid,3)
-    stroke(10,-1,14,-1,trim,2)
-    stroke(12,-3,12,4,color)
-    stroke(11,0,13,0,black,2)
-    g.dot(...spot(12,0),light)
-    stroke(15,0,16,0,trim)
-  } else {
-    stroke(3,0,15,0,mid,3)
-    stroke(3,-1,15,-1,edge)
-    stroke(3,0,16,0,color)
-    stroke(15,0,17,0,edge)
-    stroke(2,-3,2,3,trim,2)
-    stroke(3,-3,3,3,light)
-    for (const n of [-1,1]) stroke(2,n*3,4,n*4,trim)
-    stroke(2,0,3,0,black,2)
-    g.dot(...spot(3,0),color)
-    if (blade >= 2) for (const h of [6,8,10]) g.dot(...spot(h,0),mid)
   }
-  if (blade >= 3 && i % 4 === 2) g.shine(...spot(axe ? 12 : 14,axe ? 6 : -1),edge)
+}
+
+function wear(g,p,look) {
+  const { x, y, front, i } = p
+  const { armor, grade } = look
+  const hero = HEADS[look.classId]
+  const caster = ['mage','healer','necromancer','druid'].includes(look.classId)
+  const cut = armor && cutFor(armor.design)
+  const long = ['robe','hood','shroud','wrap','silk','crown'].includes(cut)
+  const art = armor && layer(armor, armorDrawing)
+  const seam = art?.palette.trim ?? hero?.trim ?? gold
+  const flash = grade === 4 && i%4
+  if (long || caster) {
+    const bottom = Math.min(46,y+16)
+    for (let v=y+7;v<=bottom;v++) {
+      const w = 4+Math.floor((v-y-5)/3)
+      const main = long ? art.palette.mid : hero.cloth
+      const shade = long ? art.palette.dark : hero.cloth2
+      g.rect(x-w,v,2*w+1,1,v===bottom?seam:shade)
+      if(v<bottom)g.rect(x-w+1,v,w+3,1,main)
+      g.dot(x+(front?0:3),v,seam)
+    }
+  }
+  if (!art) return
+  const { mid, dark, gem, light } = art.palette
+  g.aura(grade,gem)
+  for (let j=0;j<14;j++) {
+    for(let k=-9;k<=9;k++) {
+      const u=24+k*2
+      const v=10+j*2
+      const col=art.pixels[v*48+u] || art.pixels[v*48+u+1]
+      if (!col || (j<3 && Math.abs(k)<4)) continue
+      const sheen=flash && k+Math.floor(j/3)===flash*5-9
+      g.dot(x+k,y+j-2,sheen?white:col)
+    }
+  }
+  const twin = [-1,1]
+  for(const d of twin) {
+    const a = x+6*d
+    if (['antler','horn','hell','obsidian','crown'].includes(cut)) {
+      g.line(a,y,a+4*d,y-4,mid,2)
+      g.line(a+4*d,y-4,a+4*d,y-7,seam,2)
+      if(cut==='antler')g.line(a+4*d,y-5,a+2*d,y-7,light)
+    }
+    if (['fur','hound','scale','bone','crystal'].includes(cut)) {
+      for(let j=0;j<3;j++)g.line(a+d*j,y-2,a+d*(j+1),y+2+(j%2),j%2?seam:light,2)
+    }
+    if(cut==='hound') {
+      g.rect(a-2,y-3,5,4,dark)
+      g.dot(a-1,y-2,gem)
+      g.dot(a+1,y-2,gem)
+      g.rect(a-1,y,3,2,mid)
+    }
+    if (grade>=3 && i%4===1)g.shine(a+d*2,y-3,gem)
+  }
+  // Les pans colorés distinguent les équipiers sans recolorer le métal.
+  const stripe = banners[look.banner]
+  if(stripe) g.rect(x-4,y+6,3,6,stripe[0])
+  if(grade>=5)for(let j=0;j<3;j++){
+    const dx = (j%2?1:-1)*(8+((i+j)%3))
+    const yy = y+11-((i*3+j*5)%14)
+    g.line(x+dx,yy,x+dx,yy-1,gem)
+    if(i===j)g.dot(x+dx,yy,white)
+  }
+}
+
+function weapon(g, look, x, y, angle, i) {
+  if (!look.weaponModel) return
+  const art = layer(look.weaponModel, weaponDrawing)
+  const c=Math.cos(angle*Math.PI/180), s=Math.sin(angle*Math.PI/180)
+  const scale = look.weapon==='bow' ? .59 : look.weapon==='dagger' ? .5 : .55
+  const { gem }=art.palette
+  g.aura(look.blade,gem)
+  for(let dy=-21;dy<=21;dy++)for(let dx=-21;dx<=21;dx++) {
+    const u=Math.round((look.weapon==='bow'?20:24)+(dx*s+dy*c)/scale)
+    const v=Math.round(art.grip-(dx*c-dy*s)/scale)
+    if(u<0||u>=48||v<0||v>=48)continue
+    let color=art.pixels[v*48+u]
+    if(!color)continue
+    if(look.blade===4 && Math.abs(v-7-(i%4)*8)<2)color=white
+    g.dot(x+dx,y+dy,color)
+  }
+  if (look.blade>=3) {
+    const h=look.weapon==='instrument'?7:look.weapon==='bow'?11:14
+    const px=x+c*h, py=y-s*h
+    if(i%4===2)g.shine(px,py,white)
+    if(look.blade>=5)for(let j=0;j<3;j++){
+      const a=i*Math.PI/2+j*2.1
+      g.dot(px+Math.cos(a)*4,py+Math.sin(a)*4,gem)
+    }
+  }
   g.aura(0)
 }
 
-function warrior(g, p, look) {
+function jewel(g,p,model) {
+  if(!model)return
+  const shape=jewelFor(model.design)
+  const {gem,mid,trim}=paint(model)
+  const ring=['ring','signet','braid'].includes(shape)
+  const x = ring?p.hand[0]-1:p.front?p.x:p.x-2
+  const y = ring?p.hand[1]+1:p.front?p.y+3:p.y+1
+  g.aura(0)
+  g.rect(x-1,y-1,3,3,black)
+  if (ring) {
+    g.rect(x-1,y,3,1,trim)
+    g.dot(x,y-1,gem)
+  } else {
+    g.rect(x-1,y,3,1,mid)
+    g.dot(x,y-1,trim)
+    g.dot(x,y,gem)
+    g.dot(x,y+1,gem)
+    if(['tooth','teeth','diamond','drop','prism'].includes(shape))g.dot(x,y+2,light)
+    if(['star','crown','dogs','idol','heart'].includes(shape))for(const d of [-1,1])g.dot(x+d,y-1,trim)
+  }
+  if (p.i%4===model.design%4)g.shine(x,y,gem)
+}
+
+function drawHero(g, p, look) {
   const { x, y, front, step, effort, angle, hand, i, action } = p
   const { dot, rect, line } = g
-  const { suit, grade, jewel } = look
-  const base = grade === 6 ? infernal : suits[suit]
+  const { suit, grade } = look
+  const hero = HEADS[look.classId]
+  const color = look.armor && layer(look.armor,armorDrawing).palette
+  const base = color ? [color.dark,color.mid,color.light,color.gem,color.dark,color.trim]
+    : hero ? [hero.cloth2, hero.cloth, hero.trim, hero.cloth, hero.cloth2, hero.trim] : suits[0]
   const banner = banners[look.banner]
   const palette = banner ? [base[0], base[1], base[2], ...banner, base[5]] : base
   const [shadow,mid,bright,cloth,fold,edge] = palette
   const stride = action === 'attack' && i >= 3 && i <= 5 ? 2 : 0
-  g.aura(grade)
+  g.aura(grade,color?.gem)
   // Cape, revers et bouclier dans le dos.
   const wind = i % 4 < 2 ? 0 : 1
   const hem = suit === 3 ? 14 : 11
@@ -228,7 +344,15 @@ function warrior(g, p, look) {
     rect(left,y+j,front ? 12+Math.floor(j/2) : 6+stride,j === hem-1 ? 2 : 1,fold)
     rect(left+1,y+j,2,1,j === hem-1 ? edge : cloth)
   }
-  if (!front) {
+  if (look.classId==='archer') {
+    for(let j=0;j<3;j++){
+      line(x-5-j,y+6,x-6-j,y-6+j,0xb87840,2)
+      line(x-6-j,y-5+j,x-7-j,y-7+j,0xff6750,2)
+    }
+    rect(x-9,y,5,10,0x743c26)
+    rect(x-9,y,5,2,gold)
+  }
+  if (!front && !hero) {
     rect(x-8,y,5,10,shadow)
     rect(x-9,y+1,5,7,suit ? bright : 0x8c8290)
     rect(x-8,y+2,3,5,fold)
@@ -247,7 +371,7 @@ function warrior(g, p, look) {
     rect(foot-1,floor-3,3,1,suit ? bright : 0xc07b4a)
     if (suit >= 2) rect(foot-1,floor-5,3,2,mid)
   }
-  g.aura(grade)
+  g.aura(grade,color?.gem)
   // Surcot, cuirasse et ceinture.
   rect(x-5,y,11,7,shadow)
   rect(x-4,y,9,7,mid)
@@ -267,15 +391,23 @@ function warrior(g, p, look) {
   dot(axis,y+6,light)
   rect(x-5,y-2,11,2,fold)
   rect(x-4,y-2,9,1,cloth)
-  helmet(g,p,look,palette)
+  wear(g,p,look)
+  face(g,p,look,palette)
   if (!effort) weapon(g,look,...hand,angle,i)
   // Les poignets recouvrent le manche, puis les épaulières couvrent les bras.
+  if (look.weapon==='bow' && action==='attack') {
+    const reach=[0,1,2,3,6,9,10,0][i]
+    const tx=hand[0]+reach
+    line(x+1,hand[1],tx,hand[1],steel)
+    line(tx-2,hand[1]-1,tx,hand[1],gold)
+    line(tx-2,hand[1]+1,tx,hand[1],gold)
+  }
   for (const d of front ? [-1,1] : [1]) {
     const shoulder = x + (front ? 5*d : -2)
     const [hx,hy] = d === 1 ? hand : [x-7,y+5-step]
     const elbow = Math.round((shoulder+hx)/2)
     const ey = Math.round((y+hy)/2)+1
-    g.aura(grade)
+    g.aura(grade,color?.gem)
     line(shoulder,y+1,elbow,ey,shadow,4)
     line(elbow,ey,hx,hy,shadow,4)
     line(elbow,ey,hx,hy,mid,2)
@@ -292,26 +424,53 @@ function warrior(g, p, look) {
         dot(shoulder,y+1,gems[grade])
       }
     }
+    // Les rivets et les ornements restent lisibles même devant le plastron.
+    if(look.armor) {
+      const n = look.armor.design
+      const cut=cutFor(n)
+      if(['stud','bastion','rib','quilt','rings'].includes(cut)) {
+        dot(shoulder-1,y+1,n===18?gold:bright)
+        dot(shoulder+1,y+1,n===18?gold:bright)
+      }
+      if(['hood','robe','shroud','wrap','silk'].includes(cut)) {
+        rect(shoulder-2,y+2,4,3,fold)
+        line(shoulder-2,y+4,shoulder+1,y+4,edge)
+      }
+      if(['horn','hell','obsidian','antler'].includes(cut)) {
+        line(shoulder,y,shoulder+d*5,y-4,bright,2)
+        line(shoulder+d*5,y-4,shoulder+d*5,y-7,edge,2)
+      }
+      if(['fur','hound','scale','bone','crystal'].includes(cut)) {
+        for(const v of [-1,0,1])line(shoulder+v*2,y,shoulder+v*2+d,y+3+v%2,v===0?bright:edge,2)
+      }
+      if(n===3 || n===0)line(shoulder-2,y+1,shoulder+1,y-1,0xb47c59)
+      if(n===5)line(shoulder-1,y-1,shoulder+1,y+1,shadow)
+    }
     rect(hx-2,hy-1,4,4,black)
-    rect(hx-1,hy-1,3,3,suit ? mid : skin)
+    rect(hx-1,hy-1,3,3,suit ? mid : hero?.skin ?? skin)
     rect(hx-1,hy-1,3,1,suit ? bright : 0xffead1)
   }
   g.aura(0)
-  // De profil le bras cache le torse. Le fermoir se lit alors sur l'épaulette.
-  if (jewel >= 0) {
-    const cx = front ? axis : x-2
-    const cy = front ? y+3 : y+1
-    rect(cx-1,cy-1,3,3,black)
-    dot(cx,cy-1,white)
-    rect(cx-1,cy,3,1,gems[jewel])
-    dot(cx,cy+1,gems[jewel])
-    if (i % 4 === 0) g.shine(cx,cy,gems[jewel])
-  }
+  jewel(g,p,look.trinket)
 }
 
-function effects(g, p) {
+function effects(g, p, look) {
   const { i, action, x, y } = p
-  if (action === 'attack' && (i === 3 || i === 4)) {
+  const magical = ['staff','scepter','instrument'].includes(look.weapon)
+  if (magical && (action==='attack'||action==='cast') && i>0 && i<7) {
+    const tone=layer(look.weaponModel, weaponDrawing).palette.gem
+    const px=x+12+i*2
+    const py=y-8-i
+    if(look.weapon==='instrument'){
+      g.line(px,py,px,py-5,tone,2)
+      g.line(px,py-5,px+3,py-4,tone)
+      g.rect(px-2,py,3,2,tone)
+    }else{
+      g.shine(px,py,tone)
+      g.line(px-5,py+2,px-1,py,tone)
+    }
+  }
+  if (!magical && look.weapon!=='bow' && action === 'attack' && (i === 3 || i === 4)) {
     const start = i === 3 ? -1.65 : -.48
     for (let j = 0; j <= 50; j++) {
       const angle = start + (i === 3 ? 1.99 : 1.37) * j/50
@@ -357,7 +516,7 @@ function finish(g, p, rgba, width) {
           const aura = glow[n-2] || glow[n+2] || glow[n-128] || glow[n+128]
           if (!aura) continue
           const ember = (u*5 + v + i*3) % 7
-          color = aura === 6 && ember <= 1 ? 0xffb52b : gems[aura]
+          color = aura === 6 && ember <= 1 ? 0xffb52b : aura===6 ? gems[6] : aura
           alpha = aura === 6 ? 150 + 15*ember : 65 + 12*ember
         }
       }
@@ -371,16 +530,18 @@ function finish(g, p, rgba, width) {
   }
 }
 
-export function warriorStrip(look, action) {
+export function heroStrip(look, action) {
   const count = HERO_SPRITE_FRAMES[action]
   const width = count*64
   const rgba = new Uint8ClampedArray(width*64*4)
   for (let i = 0; i < count; i++) {
     const g = surface()
-    const frame = pose(action,i)
-    warrior(g,frame,look)
-    effects(g,frame)
+    const frame = pose(action,i,look)
+    drawHero(g,frame,look)
+    effects(g,frame,look)
     finish(g,frame,rgba,width)
   }
   return { width, height: 64, rgba }
 }
+
+export const warriorStrip = heroStrip

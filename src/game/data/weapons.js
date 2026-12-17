@@ -3,38 +3,18 @@
  * plusieurs. Une arme d'un autre type se ramasse, se vend, se recycle ou s'échange, mais ne
  * s'équipe pas.
  */
-const ICONS = '/assets/Icons/weapons'
+const ICONS = '/assets/Icons/gear'
 
 export const WEAPON_TYPES = {
   sword: { id: 'sword', label: 'Épée', plural: 'épées', icon: `${ICONS}/sword.png` },
-  axe: { id: 'axe', label: 'Hache', plural: 'haches', icon: `${ICONS}/axe.svg` },
-  dagger: { id: 'dagger', label: 'Dague', plural: 'dagues', icon: `${ICONS}/dagger.svg` },
+  axe: { id: 'axe', label: 'Hache', plural: 'haches', icon: `${ICONS}/axe.png` },
+  dagger: { id: 'dagger', label: 'Dague', plural: 'dagues', icon: `${ICONS}/dagger.png` },
   bow: { id: 'bow', label: 'Arc', plural: 'arcs', icon: `${ICONS}/bow.png` },
   staff: { id: 'staff', label: 'Bâton', plural: 'bâtons', icon: `${ICONS}/staff.png` },
-  sickle: { id: 'sickle', label: 'Faucille', plural: 'faucilles', icon: `${ICONS}/sickle.svg` },
-  scepter: { id: 'scepter', label: 'Sceptre', plural: 'sceptres', icon: `${ICONS}/scepter.svg` },
-  instrument: { id: 'instrument', label: 'Instrument', plural: 'instruments', icon: `${ICONS}/instrument.svg` },
-  // réservée à une classe à venir (guérisseur) : aucune n'est encore mise en jeu
-  mace: { id: 'mace', label: 'Masse', plural: 'masses', icon: `${ICONS}/mace.svg` },
-}
-
-/** Comment s'appelle une arme forgée, selon son type et son palier : « Épée de maître », « Luth runique ». */
-const CRAFTED_WEAPON_NOUNS = {
-  sword: 'Épée',
-  axe: 'Hache',
-  dagger: 'Dague',
-  bow: 'Arc',
-  staff: 'Bâton',
-  sickle: 'Faucille',
-  scepter: 'Sceptre',
-  instrument: 'Luth',
-  mace: 'Masse',
-}
-const CRAFTED_WEAPON_TIERS = { uncommon: 'd’apprenti', rare: 'de maître', epic: 'runique', legendary: 'du Voile' }
-
-export function craftedWeaponName(weaponType, rarity) {
-  const noun = CRAFTED_WEAPON_NOUNS[weaponType] ?? WEAPON_TYPES[weaponType]?.label ?? 'Arme'
-  return `${noun} ${CRAFTED_WEAPON_TIERS[rarity] ?? 'forgée'}`
+  sickle: { id: 'sickle', label: 'Faucille', plural: 'faucilles', icon: `${ICONS}/sickle.png` },
+  scepter: { id: 'scepter', label: 'Sceptre', plural: 'sceptres', icon: `${ICONS}/scepter.png` },
+  instrument: { id: 'instrument', label: 'Instrument', plural: 'instruments', icon: `${ICONS}/instrument.png` },
+  mace: { id: 'mace', label: 'Masse', plural: 'masses', icon: `${ICONS}/mace.png` },
 }
 
 /** Les types d'armes que chaque classe manie. */
