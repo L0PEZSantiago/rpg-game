@@ -72,6 +72,15 @@ function reset(event) {
   setDirection(null)
 }
 
+/**
+ * Un doigt qui se lève vaut, pour le navigateur, un « clic » sur ce qui se trouve alors dessous. Si le
+ * pas vient d'ouvrir une fenêtre (portail, coffre…), ce clic tombait sur son fond et la refermait
+ * aussitôt. Le pad garde ses appuis pour lui : aucun clic n'en sort.
+ */
+function swallow(event) {
+  if (event.cancelable) event.preventDefault()
+}
+
 onBeforeUnmount(() => reset())
 </script>
 
@@ -87,6 +96,8 @@ onBeforeUnmount(() => reset())
     @pointerup="reset"
     @pointercancel="reset"
     @lostpointercapture="reset"
+    @touchstart="swallow"
+    @touchend="swallow"
     @contextmenu.prevent
   >
     <span
