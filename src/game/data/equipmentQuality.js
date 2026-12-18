@@ -72,6 +72,21 @@ export const TRINKET_STAT_RANGES = {
   unique: { poor: [17, 17], good: [18, 18], perfect: [19, 19] },
 }
 
+/**
+ * Ce que vaut une pièce forgée, avant de la forger : { attack: [min, max], defense: [min, max] }.
+ * La forge ne sort jamais de « piètre qualité » : le bas de la fourchette est une pièce « de bonne
+ * facture », le haut une pièce « forgée par les dieux » (le jeu de la forge réussi).
+ */
+export function craftedStatRanges(slot, rarity) {
+  const span = (table) => {
+    const ranges = table[rarity] ?? table.common
+    return [ranges.good[0], ranges.perfect[1]]
+  }
+  if (slot === 'weapon') return { attack: span(WEAPON_ATTACK_RANGES), defense: [0, 0] }
+  if (slot === 'armor') return { attack: [0, ARMOR_PERFECT_ATTACK_BONUS[rarity] ?? 0], defense: span(ARMOR_DEFENSE_RANGES) }
+  return { attack: span(TRINKET_STAT_RANGES), defense: span(TRINKET_STAT_RANGES) }
+}
+
 // Distribution de rareté du loot d'équipement (somme = 100).
 export const EQUIPMENT_RARITY_DROP_WEIGHTS = {
   common: 49,

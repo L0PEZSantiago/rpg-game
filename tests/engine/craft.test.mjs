@@ -495,6 +495,39 @@ test('forge : peu commun au niveau 1, rare au niveau 2, épique et légendaire a
   }
 })
 
+test('la fiche d’une recette annonce la vraie fourchette de la pièce forgée : jamais moins, jamais plus, et les deux bouts sortent', () => {
+  const { engine, data } = game
+  const run = fresh('warrior')
+  const me = run.players.p1
+  engine.enterHub(run, 'p1', null)
+  run.world.camp.buildings.forge.level = 3
+  const recipes = engine.recipesFor('warrior').filter((recipe) => recipe.result.kind === 'equipment')
+  assert.ok(recipes.length >= 12)
+  for (const recipe of recipes) {
+    const range = data.craftedStatRanges(recipe.result.slot, recipe.result.rarity)
+    // le chiffre de la recette est le bas de la fourchette
+    assert.deepEqual([range.attack[0], range.defense[0]], [recipe.result.attack ?? 0, recipe.result.defense ?? 0], recipe.id)
+    const seen = { attack: new Set(), defense: new Set() }
+    seeded(7, () => {
+      for (let n = 0; n < 60; n += 1) {
+        rich(me)
+        // (le jeu de la forge : réussi, la pièce est « forgée par les dieux » ; raté, « de bonne facture »)
+        const made = engine.craftItem(run, 'p1', recipe.id, { quality: n % 2 ? 'perfect' : 'good' })
+        assert.equal(made.ok, true, `${recipe.id} : ${made.reason}`)
+        seen.attack.add(made.item.attack)
+        seen.defense.add(made.item.defense)
+        me.inventory = me.inventory.filter((item) => item.id !== made.item.id)
+      }
+    })
+    for (const stat of ['attack', 'defense']) {
+      const values = [...seen[stat]].sort((a, b) => a - b)
+      assert.deepEqual([values[0], values.at(-1)], range[stat], `${recipe.id}, ${stat} : ${values.join(' ')}`)
+    }
+  }
+  // un rang inconnu ne casse rien
+  assert.deepEqual(data.craftedStatRanges('weapon', 'inconnu'), { attack: [5, 8], defense: [0, 0] })
+})
+
 test('plus de forgeron sur les cartes : hors du campement rien ne se fabrique, quel que soit le niveau des bâtiments', () => {
   const { engine, data } = game
   // aucune carte n'en dessine…

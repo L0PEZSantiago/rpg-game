@@ -4,8 +4,12 @@
  * la même graine et les mêmes touches donnent la même partie.
  *
  *   const duel = createDuel({ seed, tier })
- *   stepDuel(duel, { dir: 'left', alt: null, bomb: true })   // un pas de DUEL_TICK
+ *   stepDuel(duel, { dir: 'left', step: null, bomb: true })  // un pas de DUEL_TICK
  *   advanceDuel(duel, elapsedMs, input)                      // autant de pas que le temps écoulé
+ *
+ * Le joueur marche comme sur la carte, case par case : `dir` est la direction qu'il tient (il avance
+ * tant qu'il la tient, et s'arrête au bout de sa case quand il la lâche) ; `step` est un appui, un seul
+ * pas, joué dès que le héros est libre — même si la touche est déjà relâchée — puis oublié.
  *
  * Le joueur est l'acteur 0 (en haut à gauche), le Boutefeu l'acteur 1 (en bas à droite) ; il joue seul
  * (voir `botControl`). Les règles chiffrées sont dans data/duel.js.
@@ -249,6 +253,12 @@ function driveActor(duel, actor, control) {
   const want = control(duel, actor) ?? IDLE
   if (want.bomb) placeBomb(duel, actor)
   if (actor.moving) return
+  // un appui : un pas, un seul — contre un mur il est perdu, comme sur la carte
+  if (DUEL_DIRS[want.step]) {
+    want.stepTaken = true
+    actor.facing = want.step
+    if (startStep(duel, actor, want.step, since)) return
+  }
   for (const dir of [want.dir, want.alt]) {
     if (!DUEL_DIRS[dir]) continue
     if (dir === want.dir) actor.facing = dir
@@ -305,7 +315,10 @@ function kill(duel, actor, cause) {
   }
 }
 
-/** Avance la partie d'un pas de DUEL_TICK. `input` : ce que veut le joueur ({ dir, alt, bomb }). */
+/**
+ * Avance la partie d'un pas de DUEL_TICK. `input` : ce que veut le joueur ({ dir, step, bomb }).
+ * Un `step` joué (ou perdu contre un mur) est signalé par `input.stepTaken = true`.
+ */
 export function stepDuel(duel, input = IDLE, inputs = null) {
   if (duel.phase === 'done') return duel
   duel.t += DUEL_TICK
@@ -396,16 +409,23 @@ export function stepDuel(duel, input = IDLE, inputs = null) {
   return duel
 }
 
-/** Avance la partie de `elapsedMs` (au plus un quart de seconde d'un coup). Rend le temps non consommé. */
+/**
+ * Avance la partie de `elapsedMs` (au plus un quart de seconde d'un coup). Rend le temps non consommé.
+ * L'appui `input.step`, une fois joué, est effacé de `input` : il ne vaut qu'un pas.
+ */
 export function advanceDuel(duel, elapsedMs, input = IDLE) {
   let left = Math.min(250, Math.max(0, elapsedMs))
   let first = true
+  let step = input.step ?? null
   while (left >= DUEL_TICK) {
-    // (la bombe demandée n'est posée qu'une fois, au premier pas)
-    stepDuel(duel, first ? input : { ...input, bomb: false })
+    // (la bombe demandée n'est posée qu'une fois, au premier pas ; l'appui ne vaut qu'un pas)
+    const now = { ...input, bomb: first && Boolean(input.bomb), step }
+    stepDuel(duel, now)
+    if (now.stepTaken) step = null
     first = false
     left -= DUEL_TICK
   }
+  if (input.step && !step) input.step = null
   return left
 }
 

@@ -86,7 +86,7 @@ function craft(recipe) {
    pour qu'une pièce d'équipement à cinq matériaux les montre tous sans défiler */
 @media (min-width: 761px) and (min-height: 521px) {
   .recipes .picker--side .picker__detail {
-    min-height: 360px;
+    min-height: clamp(360px, calc(100dvh - 450px), 450px);
   }
 }
 
@@ -95,6 +95,26 @@ function craft(recipe) {
 @media (max-width: 760px) and (max-height: 700px) {
   .camp .recipes .picker--side .picker__bag {
     max-height: calc(var(--slot) * 2.35 + var(--px-ui) * 14);
+  }
+}
+
+/* au campement, sur un téléphone debout : l'atelier prend la hauteur du cadre, la fiche (plus haute depuis
+   qu'elle se compare à la pièce portée) défile dans sa case et le bouton « Forger » reste dessous, à l'écran */
+@media (max-width: 760px) and (orientation: portrait) {
+  .camp__body > .recipes {
+    grid-template-rows: minmax(min-content, 1fr);
+  }
+
+  .camp__body > .recipes .picker--side {
+    grid-template-rows: auto minmax(13rem, 1fr);
+  }
+
+  .camp__body > .recipes .picker--side .picker__detail-inner {
+    position: absolute;
+  }
+
+  .camp__body > .recipes .picker__sheet {
+    overflow-y: auto;
   }
 }
 

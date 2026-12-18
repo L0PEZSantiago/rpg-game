@@ -526,6 +526,34 @@ function primaryAction(item) {
   }
 }
 
+/* Au campement, sur un téléphone debout, le panneau a la hauteur du cadre : la fiche défile dans sa case, ses
+   boutons (équiper, recycler, vendre) restent visibles dessous, et « Tout vendre » reste au pied, sans rien
+   recouvrir. Si l'écran est trop petit pour tout loger, c'est le panneau entier qui défile dans le cadre. */
+@media (max-width: 760px) and (orientation: portrait) {
+  .inv--embedded {
+    --inv-min-rows: 2;
+    grid-template-rows: auto auto minmax(min-content, 1fr) auto;
+  }
+
+  /* (deux rangées et l'amorce de la troisième : la place va à la fiche, le sac défile) */
+  .inv--embedded .inv__bag {
+    max-height: calc(var(--slot) * 2.45 + var(--px-ui) * 11);
+  }
+
+  .inv--embedded .inv__body {
+    grid-template-rows: auto minmax(13.5rem, 1fr);
+    min-height: min-content;
+  }
+
+  .inv--embedded .inv__detail-inner {
+    position: absolute;
+  }
+
+  .inv--embedded .inv__sheet {
+    overflow-y: auto;
+  }
+}
+
 /* Paysage mobile : sac et fiche côte à côte, hauteur comptée */
 @media (max-height: 520px) and (orientation: landscape) {
   .inv {

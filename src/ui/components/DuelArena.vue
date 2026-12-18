@@ -1,9 +1,11 @@
 <script setup>
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import RpgButton from './RpgButton.vue'
+import VirtualPad from './VirtualPad.vue'
 import { DUELIST, DUEL_RULES } from '../../game/data'
 import { DUEL_CELLS, advanceDuel, cellAt, createDuel, drainDuelEvents, mistView, positionOf, ringOf } from '../../game/duel'
 import { playSfx } from '../audio/sfx.js'
+import { controlPrefs } from '../input/controlPrefs'
 
 /**
  * Le Duel des mèches : l'arène, en plein écran. La partie elle-même est dans src/game/duel.js ; ici on
@@ -16,7 +18,7 @@ import { playSfx } from '../audio/sfx.js'
  *
  * Émet `finish(won)` une seule fois, quand la partie est jouée (ou abandonnée), puis `close`.
  *
- * Rien ne couvre l'arène : le tableau des manches est sur le cadre, au-dessus ; la croix et le bouton
+ * Rien ne couvre l'arène : le tableau des manches est sur le cadre, au-dessus ; le joystick et le bouton
  * de bombe sont dessous (téléphone debout) ou de part et d'autre (téléphone couché).
  */
 const props = defineProps({
@@ -37,7 +39,6 @@ const FIGURE = { frame: 64, footX: 31.5, footY: 48, tall: 36 }
 
 const stage = ref(null)
 const canvas = ref(null)
-const pad = ref(null)
 
 /** Ce que montre le cadre : il ne change que lorsque la partie change. */
 const hud = reactive({
@@ -53,7 +54,6 @@ const hud = reactive({
 /** null tant qu'on joue ; puis 'won' ou 'lost'. */
 const ended = ref(null)
 const leaving = ref(false)
-const padDir = ref(null)
 
 const duel = createDuel({ seed: props.seed, tier: props.tier })
 if (import.meta.env.DEV) window.__duel = duel
@@ -106,11 +106,39 @@ const KEY_DIRS = {
   z: 'up', w: 'up', s: 'down', q: 'left', a: 'left', d: 'right',
 }
 const BOMB_KEYS = new Set([' ', 'spacebar', 'enter', 'e', 'b'])
-/** Les directions tenues au clavier, la dernière pressée en tête. */
-let held = []
-let bombQueued = false
-/** Un appui bref (touche ou croix, relâché avant l'image suivante) vaut quand même un pas. */
-let tapped = null
+const VECTOR_DIRS = { '0,-1': 'up', '0,1': 'down', '-1,0': 'left', '1,0': 'right' }
+
+/**
+ * On marche ici comme sur la carte, case par case, avec le même joystick : un appui vaut un pas (joué
+ * même si le doigt est déjà relevé), tenir fait avancer, lâcher arrête le héros au bout de sa case.
+ * Plusieurs sources peuvent tenir une direction (une touche, le joystick) : la plus récente l'emporte,
+ * et la lâcher rend la main à la précédente.
+ */
+let sources = []
+/** La commande passée à la simulation : la direction tenue, l'appui d'un pas, la bombe. */
+const command = { dir: null, step: null, bomb: false }
+
+function pressDir(id, dir) {
+  if (ended.value || !dir) return
+  const at = sources.findIndex((entry) => entry.id === id)
+  if (at >= 0) {
+    if (sources[at].dir === dir) return
+    sources.splice(at, 1)
+  }
+  sources.push({ id, dir })
+  command.dir = dir
+  // (avant « Feu ! », un appui ne compte pas : seule une direction encore tenue fera partir le héros)
+  if (duel.phase === 'play') command.step = dir
+}
+function releaseDir(id) {
+  sources = sources.filter((entry) => entry.id !== id)
+  command.dir = sources.at(-1)?.dir ?? null
+}
+function releaseAll() {
+  sources = []
+  command.dir = null
+  command.step = null
+}
 
 function onKey(event) {
   if (ended.value) return
@@ -122,45 +150,18 @@ function onKey(event) {
   event.preventDefault()
   event.stopPropagation()
   if (dir) {
-    held = held.filter((entry) => entry !== dir)
-    if (down) {
-      held.unshift(dir)
-      if (!event.repeat) tapped = dir
-    }
+    if (!down) releaseDir(event.code)
+    else if (!event.repeat) pressDir(event.code, dir)
   } else if (down && !event.repeat && key !== 'escape') {
-    bombQueued = true
+    command.bomb = true
   }
 }
 
-function readPad(event) {
-  const box = pad.value.getBoundingClientRect()
-  const dx = event.clientX - (box.left + box.width / 2)
-  const dy = event.clientY - (box.top + box.height / 2)
-  if (Math.hypot(dx, dy) < box.width * 0.1) padDir.value = null
-  else padDir.value = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : dy > 0 ? 'down' : 'up'
-}
-function padDown(event) {
-  try {
-    pad.value.setPointerCapture?.(event.pointerId)
-  } catch {
-    // (un pointeur déjà relâché : la croix marche quand même, le temps de l'appui)
-  }
-  readPad(event)
-  if (padDir.value) tapped = padDir.value
-}
-function padMove(event) {
-  if (event.buttons || event.pointerType === 'touch') readPad(event)
-}
-function padUp() {
-  padDir.value = null
-}
+const onStick = (dx, dy) => pressDir('stick', VECTOR_DIRS[`${dx},${dy}`])
+const offStick = () => releaseDir('stick')
+
 function dropBomb() {
-  if (!ended.value) bombQueued = true
-}
-
-function currentInput() {
-  const dirs = padDir.value ? [padDir.value, ...held] : held
-  return { dir: dirs[0] ?? tapped, alt: dirs[1] ?? null, bomb: bombQueued }
+  if (!ended.value) command.bomb = true
 }
 
 /* ───────── La boucle ───────── */
@@ -207,8 +208,7 @@ function hear(event) {
 function finish(won) {
   if (ended.value) return
   ended.value = won ? 'won' : 'lost'
-  held = []
-  padDir.value = null
+  releaseAll()
   emit('finish', won)
 }
 
@@ -245,14 +245,11 @@ function loop(now) {
   const elapsed = Math.min(250, now - (last || now))
   last = now
   if (!ended.value || duel.phase !== 'done') {
-    const input = currentInput()
     const before = duel.t
-    carry = advanceDuel(duel, carry + elapsed, ended.value ? {} : input)
-    if (duel.t !== before) {
-      bombQueued = false
-      // (l'appui bref est retenu jusqu'à ce que le héros puisse faire son pas)
-      if (!duel.actors[0].moving || duel.phase !== 'play') tapped = null
-    }
+    // (un appui donné hors de la manche est oublié ; joué, la simulation l'efface elle-même)
+    if (duel.phase !== 'play') command.step = null
+    carry = advanceDuel(duel, carry + elapsed, ended.value ? {} : command)
+    if (duel.t !== before) command.bomb = false
     for (const event of drainDuelEvents(duel)) hear(event)
   }
   syncHud()
@@ -417,7 +414,7 @@ let observer = null
 onMounted(async () => {
   window.addEventListener('keydown', onKey, true)
   window.addEventListener('keyup', onKey, true)
-  window.addEventListener('blur', padUp)
+  window.addEventListener('blur', releaseAll)
   fit()
   observer = new ResizeObserver(fit)
   observer.observe(stage.value)
@@ -431,7 +428,7 @@ onBeforeUnmount(() => {
   observer?.disconnect()
   window.removeEventListener('keydown', onKey, true)
   window.removeEventListener('keyup', onKey, true)
-  window.removeEventListener('blur', padUp)
+  window.removeEventListener('blur', releaseAll)
   if (import.meta.env.DEV && window.__duel === duel) delete window.__duel
 })
 
@@ -489,23 +486,8 @@ const badgeOn = (side, key) => (key === 'shield' ? side.shield : key === 'speed'
       </div>
     </div>
 
-    <div v-if="!ended" class="mduel__pads">
-      <div
-        ref="pad"
-        class="mduel__dpad"
-        :data-dir="padDir"
-        aria-label="Se déplacer"
-        @pointerdown.prevent="padDown"
-        @pointermove.prevent="padMove"
-        @pointerup="padUp"
-        @pointercancel="padUp"
-        @lostpointercapture="padUp"
-      >
-        <i class="mduel__arrow mduel__arrow--up"></i>
-        <i class="mduel__arrow mduel__arrow--left"></i>
-        <i class="mduel__arrow mduel__arrow--right"></i>
-        <i class="mduel__arrow mduel__arrow--down"></i>
-      </div>
+    <div v-if="!ended" class="mduel__pads" :class="{ 'mduel__pads--right': controlPrefs.padSide === 'right' }">
+      <VirtualPad class="mduel__stick" @press="onStick" @release="offStick" />
       <button type="button" class="mduel__bomb" aria-label="Poser une bombe" @pointerdown.prevent="dropBomb">
         <i class="mduel__bomb-art"></i>
       </button>
@@ -755,7 +737,7 @@ const badgeOn = (side, key) => (key === 'shield' ? side.shield : key === 'speed'
   to { opacity: 1; translate: 0 0; }
 }
 
-/* ───────── La croix et la bombe (écrans tactiles) ───────── */
+/* ───────── Le joystick et la bombe (écrans tactiles) ───────── */
 
 .mduel__pads {
   display: none;
@@ -765,35 +747,9 @@ const badgeOn = (side, key) => (key === 'shield' ? side.shield : key === 'speed'
   padding: 4px 12px 8px;
 }
 
-.mduel__dpad {
-  position: relative;
-  width: min(42vw, 176px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: radial-gradient(circle, #3b2416 0%, #24150d 70%);
-  box-shadow: 0 0 0 3px #5b3d24, 0 0 0 5px #000, inset 0 0 18px rgba(0, 0, 0, 0.6);
-  touch-action: none;
-}
-
-.mduel__arrow {
-  position: absolute;
-  width: 0;
-  height: 0;
-  border: 16px solid transparent;
-  opacity: 0.55;
-}
-
-.mduel__arrow--up { left: 50%; top: 9%; translate: -50% 0; border-top: 0; border-bottom: 22px solid var(--gold, #e2a93f); }
-.mduel__arrow--down { left: 50%; bottom: 9%; translate: -50% 0; border-bottom: 0; border-top: 22px solid var(--gold, #e2a93f); }
-.mduel__arrow--left { top: 50%; left: 9%; translate: 0 -50%; border-left: 0; border-right: 22px solid var(--gold, #e2a93f); }
-.mduel__arrow--right { top: 50%; right: 9%; translate: 0 -50%; border-right: 0; border-left: 22px solid var(--gold, #e2a93f); }
-
-.mduel__dpad[data-dir='up'] .mduel__arrow--up,
-.mduel__dpad[data-dir='down'] .mduel__arrow--down,
-.mduel__dpad[data-dir='left'] .mduel__arrow--left,
-.mduel__dpad[data-dir='right'] .mduel__arrow--right {
-  opacity: 1;
-  filter: drop-shadow(0 0 6px rgba(255, 210, 110, 0.9));
+/* (le joystick est celui de la carte ; du côté choisi dans le menu) */
+.mduel__pads--right {
+  flex-direction: row-reverse;
 }
 
 .mduel__bomb {
@@ -967,7 +923,7 @@ const badgeOn = (side, key) => (key === 'shield' ? side.shield : key === 'speed'
   }
 }
 
-/* ───────── Téléphone couché : la croix à gauche, la bombe à droite, l'arène entre les deux ───────── */
+/* ───────── Téléphone couché : le joystick d’un côté, la bombe de l’autre, l'arène entre les deux ───────── */
 
 @media (max-height: 520px) and (orientation: landscape) {
   .mduel {
@@ -1017,20 +973,30 @@ const badgeOn = (side, key) => (key === 'shield' ? side.shield : key === 'speed'
     display: contents;
   }
 
-  .mduel__dpad {
+  .mduel__stick {
+    --size: min(24vw, 168px);
     grid-column: 1;
     grid-row: 2;
     align-self: center;
-    width: min(24vw, 168px);
-    margin-left: 8px;
+    justify-self: center;
+    margin: 0 8px;
   }
 
   .mduel__bomb {
     grid-column: 3;
     grid-row: 2;
     align-self: center;
+    justify-self: center;
     width: min(18vw, 124px);
-    margin-right: 12px;
+    margin: 0 12px;
+  }
+
+  .mduel__pads--right .mduel__stick {
+    grid-column: 3;
+  }
+
+  .mduel__pads--right .mduel__bomb {
+    grid-column: 1;
   }
 
   .mduel__end {

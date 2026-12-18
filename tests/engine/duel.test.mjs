@@ -48,6 +48,67 @@ function walk(duel, match, dir, cells = 1) {
 
 const cellsOf = (list) => list.map((cell) => `${cell.x},${cell.y}`).sort()
 
+test('on marche comme sur la carte : un appui, un pas ; tenir, on avance ; lâcher, on s’arrête au bout de sa case', async () => {
+  const duel = await sim()
+  const at = (match) => [match.actors[0].x, match.actors[0].y]
+  const stepMs = (match) => duel.stepMsOf(match.actors[0])
+  /** Fait tourner la partie comme l'écran : par images de 16 ms, avec la même commande d'une image à l'autre. */
+  const frames = (match, ms, command) => {
+    let carry = 0
+    for (let left = ms; left > 0; left -= 16) carry = duel.advanceDuel(match, carry + 16, command)
+  }
+
+  // un appui bref : exactement une case, puis plus rien — même en laissant passer du temps
+  let match = playing(duel, { bare: true })
+  let command = { dir: null, step: 'right', bomb: false }
+  frames(match, 2000, command)
+  assert.deepEqual(at(match), [1, 0], 'un appui, un pas')
+  assert.equal(command.step, null, 'l’appui est oublié une fois joué')
+  assert.equal(match.actors[0].moving, false)
+
+  // tenir : on avance case après case, sans à-coup ; lâcher : on finit sa case et on s'arrête
+  match = playing(duel, { bare: true })
+  command = { dir: 'right', step: 'right', bomb: false }
+  frames(match, stepMs(match) * 3.5, command)
+  assert.deepEqual(at(match), [4, 0], 'trois pas et demi : le quatrième est commencé')
+  assert.equal(match.actors[0].moving, true)
+  command.dir = null
+  frames(match, 2000, command)
+  assert.deepEqual(at(match), [4, 0], 'lâché : il finit sa case, et ne repart pas')
+  assert.equal(match.actors[0].moving, false)
+
+  // un appui donné pendant un pas est joué ensuite, même si la touche est déjà relâchée
+  match = playing(duel, { bare: true })
+  command = { dir: null, step: 'right', bomb: false }
+  frames(match, 60, command)
+  command.step = 'down'
+  frames(match, 2000, command)
+  assert.deepEqual(at(match), [1, 0], 'colonne 1 : un pilier dessous, on ne descend pas')
+  assert.equal(command.step, null, 'contre un pilier, l’appui est perdu — il n’attend pas')
+  assert.equal(match.actors[0].facing, 'down', 'mais le héros s’est tourné')
+  command.step = 'right'
+  frames(match, 60, command)
+  command.step = 'down'
+  frames(match, 2000, command)
+  assert.deepEqual(at(match), [2, 1], 'à droite puis en bas : le second appui attend la fin du premier pas')
+
+  // deux appuis pendant le même pas : seul le dernier compte (un pas en mémoire, pas une file)
+  match = playing(duel, { bare: true })
+  command = { dir: null, step: 'right', bomb: false }
+  frames(match, 60, command)
+  command.step = 'right'
+  frames(match, 30, command)
+  command.step = 'left'
+  frames(match, 2000, command)
+  assert.deepEqual(at(match), [0, 0], 'un pas à droite, puis le dernier demandé : à gauche')
+
+  // avant « Feu ! » rien ne bouge, et l'appui ne se joue pas tant que la manche n'a pas commencé
+  match = duel.createDuel({ seed: 11 })
+  command = { dir: null, step: 'right', bomb: false }
+  frames(match, 400, command)
+  assert.deepEqual([at(match), command.step], [[0, 0], 'right'])
+})
+
 test('l’arène : des piliers en quadrillage, des caisses ailleurs, les deux coins de départ libres — la même pour les deux', async () => {
   const duel = await sim()
   const { DUEL_RULES: R } = game.data

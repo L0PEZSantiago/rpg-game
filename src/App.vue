@@ -18,7 +18,7 @@ import {
   RECIPES,
   RESOURCE_TABLE,
 } from './game/data'
-import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, OBSTACLE_TILE, OBSTACLES, BLOCK_KINDS, WORK_TABLE } from './game/data'
+import { TUTORIAL_MAP_ID, EQUIPMENT_QUALITY, TRAP_TYPES, GATE_TILE, EQUIPMENT_BONUS_POOL, WEAPON_ATTACK_RANGES, craftedStatRanges, OBSTACLE_TILE, OBSTACLES, BLOCK_KINDS, WORK_TABLE } from './game/data'
 import { CLASS_WEAPON_TYPES, WEAPON_TYPES, canWield, isWeapon, weaponWielders } from './game/data'
 import TitleScreen from './ui/screens/TitleScreen.vue'
 import { GameHud, QuantityStepper, RpgBar, RpgButton, RpgCheckbox, RpgIconButton, RpgModal, VirtualPad } from './ui/components'
@@ -8282,13 +8282,33 @@ const npcShopView = computed(() => {
 })
 
 /** Fiche d'une recette (case = objet produit) pour RecipePicker. */
+/**
+ * L'écart d'une pièce à forger avec la pièce portée, quand il tient dans une fourchette : « ▲5–8 » (toujours
+ * mieux), « ▼2–5 » (toujours moins bien), « ▼2 à ▲1 » (selon la forge).
+ */
+function forgedDelta(low, high) {
+  if (low === high) return { delta: low }
+  if (low >= 0) return { delta: high, deltaText: `▲${low}–${high}` }
+  if (high <= 0) return { delta: low, deltaText: `▼${-high}–${-low}` }
+  return { delta: 0, deltaText: `▼${-low} à ▲${high}`, deltaTone: 'mixed' }
+}
+
 function recipeView(recipe) {
   const result = recipe.result ?? {}
   const craftable = canCraftRecipe(recipe)
   const stats = []
+  // une pièce à forger se lit face à celle qu'on porte au même endroit, comme dans le sac
+  const worn = result.kind === 'equipment' ? (hero.value?.equipment?.[result.slot] ?? null) : null
   if (result.kind === 'equipment') {
-    if (result.attack) stats.push({ id: 'atk', label: 'ATK', icon: STAT_ICONS.atk, tip: STAT_NAMES.atk, value: result.attack, delta: 0 })
-    if (result.defense) stats.push({ id: 'def', label: 'DEF', icon: STAT_ICONS.def, tip: STAT_NAMES.def, value: result.defense, delta: 0 })
+    // ce que la pièce vaudra vraiment : du moins bon « de bonne facture » au meilleur « forgé par les dieux »
+    const range = craftedStatRanges(result.slot, result.rarity)
+    for (const [id, key] of [['atk', 'attack'], ['def', 'defense']]) {
+      const [low, high] = range[key]
+      const mine = worn?.[key] ?? 0
+      // (une armure sans attaque n'affiche pas « ATK 0 », sauf si elle en fait perdre)
+      if (!high && !mine) continue
+      stats.push({ id, label: id.toUpperCase(), icon: STAT_ICONS[id], tip: STAT_NAMES[id], value: low === high ? low : `${low}–${high}`, ...(worn ? forgedDelta(low - mine, high - mine) : { delta: 0 }) })
+    }
   }
   return {
     id: recipe.id,
@@ -8306,6 +8326,8 @@ function recipeView(recipe) {
     quantity: (result.quantity ?? 1) > 1 ? result.quantity : null,
     description: recipe.description ?? '',
     stats,
+    // (ses bonus se tirent à la forge : on ne compare que l'attaque et la défense, et on dit à quoi)
+    versus: worn ? { name: itemDisplayName(worn), color: rarityColor(worn.rarity), deltas: [] } : null,
     costs: recipeRequirementEntries(recipe).map((cost) => ({ ...cost, style: materialIconStyle(cost.material) })),
     craftable,
     dim: !craftable,

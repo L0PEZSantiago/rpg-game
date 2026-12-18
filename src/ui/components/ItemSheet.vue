@@ -7,7 +7,8 @@ import { GLYPHS } from '../icons/glyphs'
  * l'objet porté, description, bonus. Sans action : le parent place ses boutons.
  *
  *   detail = Case + { rarityLabel, quality, typeLabel, equipped, description,
- *                     stats: [{ id, label, icon, tip, value, delta }], affixes: [],
+ *                     stats: [{ id, label, icon, tip, value, delta, deltaText?, deltaTone? }], affixes: [],
+ *                       (deltaText : un écart en fourchette, « ▲5–8 » ; deltaTone 'mixed' : mieux ou moins bien)
  *                     versus: { name, color, deltas: [{ id, label, text, delta }] } | null,
  *                     wield: { ok, text } | null — pour une arme : qui la manie, et si le héros le peut }
  */
@@ -38,12 +39,15 @@ defineProps({
       <span>{{ detail.wield.text }}</span>
     </p>
 
-    <div v-if="detail.stats?.length" class="rpg-sheet__stats">
+    <div v-if="detail.stats?.length" class="rpg-sheet__stats" :class="{ 'rpg-sheet__stats--ranges': detail.stats.some((stat) => stat.deltaText || typeof stat.value === 'string') }">
       <div v-for="stat in detail.stats" :key="stat.id" class="rpg-sheet__stat" v-tip="stat.tip">
         <img :src="stat.icon" alt="" />
         <span class="rpg-sheet__stat-label">{{ stat.label }}</span>
         <strong>{{ stat.value }}</strong>
-        <span v-if="stat.delta" class="rpg-sheet__delta" :class="stat.delta > 0 ? 'is-up' : 'is-down'">
+        <span v-if="stat.deltaText" class="rpg-sheet__delta" :class="stat.deltaTone === 'mixed' ? 'is-mixed' : stat.delta > 0 ? 'is-up' : 'is-down'">
+          {{ stat.deltaText }}
+        </span>
+        <span v-else-if="stat.delta" class="rpg-sheet__delta" :class="stat.delta > 0 ? 'is-up' : 'is-down'">
           {{ stat.delta > 0 ? '▲' : '▼' }}{{ Math.abs(stat.delta) }}
         </span>
       </div>
@@ -160,6 +164,16 @@ defineProps({
   gap: calc(var(--px-ui) * 3);
 }
 
+/* (des fourchettes, « 10–13 ▲5–8 » : une tuile par ligne, rien ne se coupe) */
+.rpg-sheet__stats--ranges {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.rpg-sheet__stat strong,
+.rpg-sheet__delta {
+  white-space: nowrap;
+}
+
 .rpg-sheet__stat {
   display: flex;
   align-items: center;
@@ -195,6 +209,10 @@ defineProps({
 
 .rpg-sheet .is-up {
   color: var(--xp-hi);
+}
+
+.rpg-sheet .is-mixed {
+  color: var(--gold, #e2a93f);
 }
 
 .rpg-sheet .is-down {
