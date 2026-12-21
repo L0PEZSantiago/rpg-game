@@ -6640,6 +6640,10 @@ export function nearbyInteractions(run, pid) {
     const steps = Math.abs(me.position.x - other.position.x) + Math.abs(me.position.y - other.position.y)
     if (steps <= reviveRange(run, pid)) push('corpse', other.id, { x: other.position.x, y: other.position.y, id: other.id, name: other.name })
   }
+  // le sac d'un allié à terre, contre son corps : on y prend ce qu'on veut
+  for (const other of fallenAlliesInReach(run, pid)) {
+    push('fallen', other.id, { x: other.position.x, y: other.position.y, id: other.id, name: other.name })
+  }
   // un allié pris dans un piège à mâchoires, à portée de main : on peut le libérer
   for (const other of playerList(run)) {
     if (other.id === pid || !other.snared || other.away || other.dead || other.mapId !== me.mapId || other.phase === 'hub' || me.phase === 'hub') continue
@@ -8636,38 +8640,55 @@ function giftDone(run, pid, target, label) {
   return { ok: true, given: label }
 }
 
+/**
+ * Un objet du sac (`{ itemId, quantity? }`, une pile en partie ou en entier) ou des matériaux (`{ material,
+ * quantity? }`, un par défaut) passent du sac de `fromPid` à celui de `toPid`. Rend `{ label }` — ce qui est
+ * passé, en mots —, `{ missing: 'item' | 'material' }` si le sac ne l'a pas, ou null si `what` ne désigne rien.
+ */
+function passBetweenBags(run, fromPid, toPid, what) {
+  const from = playerOf(run, fromPid)
+  if (what.itemId) {
+    const item = from.inventory.find((entry) => entry.id === what.itemId)
+    if (!item) {
+      return { missing: 'item' }
+    }
+    const stack = Math.max(1, item.quantity ?? 1)
+    const quantity = clamp(Math.floor(Number(what.quantity) || stack), 1, stack)
+    if (quantity < stack) {
+      item.quantity = stack - quantity
+      addInventoryItem(run, toPid, { ...deepClone(item), id: uid('gift'), quantity })
+    } else {
+      removeInventoryItem(run, fromPid, item.id)
+      addInventoryItem(run, toPid, item)
+    }
+    return { label: `${item.name}${quantity > 1 ? ` x${quantity}` : ''}` }
+  }
+  if (what.material) {
+    const material = String(what.material)
+    const owned = Object.hasOwn(MATERIAL_LABELS, material) ? (from.materials[material] ?? 0) : 0
+    if (owned < 1) {
+      return { missing: 'material' }
+    }
+    const quantity = clamp(Math.floor(Number(what.quantity) || 1), 1, owned)
+    from.materials[material] = owned - quantity
+    addMaterial(run, toPid, material, quantity)
+    return { label: `${MATERIAL_LABELS[material]} x${quantity}` }
+  }
+  return null
+}
+
 export function giveToAlly(run, pid, targetPid, gift = {}) {
   const me = playerOf(run, pid)
   const target = alliesInReach(run, pid).find((other) => other.id === targetPid)
   if (!target) {
     return { ok: false, reason: 'Approche-toi de ton allié pour lui donner quelque chose.' }
   }
-  if (gift.itemId) {
-    const item = me.inventory.find((entry) => entry.id === gift.itemId)
-    if (!item) {
-      return { ok: false, reason: 'Cet objet n’est pas dans ton sac.' }
+  const passed = passBetweenBags(run, pid, targetPid, gift)
+  if (passed) {
+    if (passed.missing) {
+      return { ok: false, reason: passed.missing === 'item' ? 'Cet objet n’est pas dans ton sac.' : 'Tu n’en as pas.' }
     }
-    const stack = Math.max(1, item.quantity ?? 1)
-    const quantity = clamp(Math.floor(Number(gift.quantity) || stack), 1, stack)
-    if (quantity < stack) {
-      item.quantity = stack - quantity
-      addInventoryItem(run, targetPid, { ...deepClone(item), id: uid('gift'), quantity })
-    } else {
-      removeInventoryItem(run, pid, item.id)
-      addInventoryItem(run, targetPid, item)
-    }
-    return giftDone(run, pid, target, `${item.name}${quantity > 1 ? ` x${quantity}` : ''}`)
-  }
-  if (gift.material) {
-    const material = String(gift.material)
-    const owned = Object.hasOwn(MATERIAL_LABELS, material) ? (me.materials[material] ?? 0) : 0
-    if (owned < 1) {
-      return { ok: false, reason: 'Tu n’en as pas.' }
-    }
-    const quantity = clamp(Math.floor(Number(gift.quantity) || 1), 1, owned)
-    me.materials[material] = owned - quantity
-    addMaterial(run, targetPid, material, quantity)
-    return giftDone(run, pid, target, `${MATERIAL_LABELS[material]} x${quantity}`)
+    return giftDone(run, pid, target, passed.label)
   }
   const gold = Math.floor(Number(gift.gold) || 0)
   if (gold > 0) {
@@ -8679,6 +8700,49 @@ export function giveToAlly(run, pid, targetPid, gift = {}) {
     return giftDone(run, pid, target, `${gold} or`)
   }
   return { ok: false, reason: 'Rien à donner.' }
+}
+
+/**
+ * Les alliés à terre dont `pid` peut fouiller le sac : sur sa carte, hors combat, à une case au plus, et
+ * dont le sac n'est pas vide. (L'utilisateur, le 2026-12-21 : « que l'on puisse récupérer le butin de notre
+ * allié, et sans forcément tout récupérer, on peut récupérer ce que l'on veut » — l'allié à terre.)
+ */
+export function fallenAlliesInReach(run, pid) {
+  const me = playerOf(run, pid)
+  if (!me || me.dead || me.phase === 'hub' || combatOf(run, pid)) {
+    return []
+  }
+  return playerList(run).filter((other) => {
+    if (other.id === pid || !other.dead || other.away || other.mapId !== me.mapId || other.phase === 'hub' || combatOf(run, other.id)) return false
+    if (Math.abs(other.position.x - me.position.x) + Math.abs(other.position.y - me.position.y) > 1) return false
+    return other.inventory.length > 0 || Object.values(other.materials ?? {}).some((quantity) => quantity > 0)
+  })
+}
+
+/**
+ * `pid` prend dans le sac de l'allié à terre `targetPid` (fallenAlliesInReach) ce qu'il veut, une chose à
+ * la fois : `{ itemId, quantity? }` un objet du sac (une pile en partie ou en entier), `{ material,
+ * quantity? }` des matériaux (un par défaut). Ni l'or (il porte la pénalité de qui abandonne), ni ce que
+ * l'allié a sur lui. Les deux en sont avertis, dans leur journal et à l'écran.
+ */
+export function takeFromFallenAlly(run, pid, targetPid, what = {}) {
+  const me = playerOf(run, pid)
+  const target = fallenAlliesInReach(run, pid).find((other) => other.id === targetPid)
+  if (!target) {
+    return { ok: false, reason: 'Aucun allié à terre à fouiller ici.' }
+  }
+  const passed = passBetweenBags(run, targetPid, pid, what && typeof what === 'object' ? what : {})
+  if (!passed) {
+    return { ok: false, reason: 'Rien à prendre.' }
+  }
+  if (passed.missing) {
+    return { ok: false, reason: passed.missing === 'item' ? 'Cet objet n’est plus dans son sac.' : 'Il n’en a plus.' }
+  }
+  appendLog(run, pid, `Tu prends ${passed.label} dans le sac de ${target.name}.`)
+  appendLog(run, targetPid, `${me.name} prend ${passed.label} dans ton sac.`)
+  notifyPlayer(run, pid, 'gift', `Tu as pris ${passed.label} dans le sac de ${target.name}.`)
+  notifyPlayer(run, targetPid, 'gift', `${me.name} a pris ${passed.label} dans ton sac.`)
+  return { ok: true, taken: passed.label }
 }
 
 /** Les bourses de butin à portée de `pid` (sur sa case ou à côté). */

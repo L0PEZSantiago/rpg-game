@@ -1212,6 +1212,116 @@ test('échanges : on donne un objet, de l’or ou des matériaux à un allié vo
   })
 })
 
+test('allié à terre : on fouille son sac et l’on y prend ce qu’on veut, pièce par pièce — ni son or, ni ce qu’il porte', async () => {
+  const { engine } = game
+  const net = await game.load('/src/net/coop.js')
+  // (l'utilisateur, le 2026-12-21 : « que l'on puisse récupérer le butin de notre allié, et sans forcément
+  // tout récupérer, on peut récupérer ce que l'on veut » — précisé : l'allié à terre)
+  assert.ok(net.GUEST_ACTIONS.has('takeFromFallenAlly'), 'un invité fouille aussi')
+  seeded(97, () => {
+    const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+    engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+    const ana = run.players.p1
+    const bo = run.players.p2
+    ana.inventory.length = 0
+    bo.inventory.length = 0
+    bo.inventory.push({ id: 'epee', kind: 'equipment', slot: 'weapon', name: 'Lame', rarity: 'rare', weaponType: 'sword', attack: 9, defense: 0, value: 80 })
+    bo.inventory.push({ id: 'potions', kind: 'consumable', name: 'Potion', effect: 'heal_50', rarity: 'common', quantity: 5, value: 20 })
+    for (const key of Object.keys(bo.materials)) bo.materials[key] = 0
+    Object.assign(bo.materials, { wood: 4, resurrection_stone: 1 })
+    ana.materials.resurrection_stone = 0
+    ana.materials.wood = 0
+    bo.gold = 300
+    const anaGold = ana.gold
+    const fallenChoice = () => engine.nearbyInteractions(run, 'p1').find((choice) => choice.kind === 'fallen')
+    bo.position = { x: ana.position.x, y: ana.position.y + 1 }
+
+    // debout : son sac est à lui — on lui donne, on ne lui prend rien
+    assert.deepEqual(engine.fallenAlliesInReach(run, 'p1'), [])
+    assert.equal(fallenChoice(), undefined)
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    assert.ok(bo.inventory.some((item) => item.id === 'epee'))
+
+    // à terre, mais trop loin : rien
+    bo.dead = true
+    bo.hp = 0
+    bo.position = { x: ana.position.x + 2, y: ana.position.y }
+    assert.deepEqual(engine.fallenAlliesInReach(run, 'p1'), [])
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    assert.equal(fallenChoice(), undefined)
+
+    // contre son corps : son sac est proposé, à côté de « le relever »
+    bo.position = { x: ana.position.x, y: ana.position.y + 1 }
+    assert.deepEqual(engine.fallenAlliesInReach(run, 'p1').map((ally) => ally.id), ['p2'])
+    assert.deepEqual(fallenChoice().entity, { x: bo.position.x, y: bo.position.y, id: 'p2', name: 'Bo' })
+    assert.ok(engine.nearbyInteractions(run, 'p1').some((choice) => choice.kind === 'corpse' && choice.entity.id === 'p2'))
+    assert.ok(!engine.nearbyInteractions(run, 'p1').some((choice) => choice.kind === 'ally'), 'on ne donne pas à un allié à terre')
+
+    // on prend ce qu'on veut : deux potions sur cinq, trois bois sur quatre, et la lame reste
+    const taken = engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'potions', quantity: 2 })
+    assert.deepEqual(taken, { ok: true, taken: 'Potion x2' })
+    assert.equal(bo.inventory.find((item) => item.id === 'potions').quantity, 3)
+    assert.equal(ana.inventory.filter((item) => item.effect === 'heal_50').reduce((sum, item) => sum + item.quantity, 0), 2)
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { material: 'wood', quantity: 3 }).ok, true)
+    assert.deepEqual([bo.materials.wood, ana.materials.wood], [1, 3])
+    assert.ok(bo.inventory.some((item) => item.id === 'epee'), 'ce qu’on n’a pas pris reste chez lui')
+    // … les deux le lisent, dans leur journal et à l'écran
+    assert.match(ana.eventLog[0], /Tu prends Bois brut x3 dans le sac de Bo\./)
+    assert.match(bo.eventLog[0], /Ana prend Bois brut x3 dans ton sac\./)
+    assert.deepEqual(ana.notices.map((notice) => [notice.kind, notice.text]), [['gift', 'Tu as pris Potion x2 dans le sac de Bo.'], ['gift', 'Tu as pris Bois brut x3 dans le sac de Bo.']])
+    assert.deepEqual(bo.notices.map((notice) => notice.text), ['Ana a pris Potion x2 dans ton sac.', 'Ana a pris Bois brut x3 dans ton sac.'])
+
+    // ni son or, ni ce qu'il porte, ni plus qu'il n'a, ni une clé piégée, ni rien du tout
+    const worn = bo.equipment.weapon
+    assert.ok(worn, 'Bo porte une arme')
+    for (const what of [{ gold: 100 }, { itemId: worn.id }, { itemId: 'inconnu' }, { material: 'herb' }, { material: '__proto__', quantity: 1 }, {}, null, 'epee', 7]) {
+      const refused = engine.takeFromFallenAlly(run, 'p1', 'p2', what)
+      assert.equal(refused.ok, false, JSON.stringify(what))
+      assert.ok(refused.reason)
+    }
+    assert.deepEqual([bo.gold, ana.gold, bo.equipment.weapon?.id], [300, anaGold, worn.id])
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { material: 'wood', quantity: 50 }).ok, true, 'au plus ce qu’il a')
+    assert.deepEqual([bo.materials.wood, ana.materials.wood], [0, 4])
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p1', { itemId: 'epee' }).ok, false, 'pas dans son propre sac')
+    assert.equal(ana.notices.length, 3, 'un refus n’annonce rien')
+
+    // en combat, à terre soi-même, ou l'allié encore pris dans un combat : pas de fouille
+    const enemy = run.world.maps[ana.mapId].enemies.find((entry) => entry.alive && !entry.isBoss)
+    engine.startCombat(run, 'p1', enemy)
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    run.combats.length = 0
+    ana.dead = true
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    ana.dead = false
+    // un allié absent (déconnecté) : son sac ne se fouille pas
+    bo.away = true
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    bo.away = false
+
+    // le cas qui compte : sa pierre de résurrection était dans son sac — on la prend, et on le relève avec
+    assert.equal(engine.resurrectAlly(run, 'p1', 'p2').ok, false, 'sans pierre, on ne relève pas')
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { material: 'resurrection_stone' }).ok, true)
+    assert.deepEqual([bo.materials.resurrection_stone, ana.materials.resurrection_stone], [0, 1])
+    // la partie enregistrée garde les deux sacs tels quels
+    const kept = engine.hydrateRun(saved(run))
+    assert.deepEqual(kept.players.p2.inventory.map((item) => [item.id, item.quantity ?? 1]), [['epee', 1], ['potions', 3]])
+    assert.equal(engine.resurrectAlly(run, 'p1', 'p2').ok, true)
+    assert.equal(bo.dead, false)
+    // debout de nouveau : plus de fouille, et il garde ce qu'on lui a laissé
+    assert.deepEqual(engine.fallenAlliesInReach(run, 'p1'), [])
+    assert.equal(engine.takeFromFallenAlly(run, 'p1', 'p2', { itemId: 'epee' }).ok, false)
+    assert.deepEqual(bo.inventory.map((item) => item.id), ['epee', 'potions'])
+
+    // un sac vide : rien à fouiller, le choix n'est pas proposé
+    bo.dead = true
+    bo.inventory.length = 0
+    assert.deepEqual(engine.fallenAlliesInReach(run, 'p1'), [])
+    assert.equal(fallenChoice(), undefined)
+    bo.dead = false
+    assert.deepEqual(campaignProblems(engine, run), [])
+  })
+})
+
 /** Ana et Bo sur la première carte, avec un joueur de dés posé là pour l'essai. */
 function withChallenger() {
   const { engine, data } = game

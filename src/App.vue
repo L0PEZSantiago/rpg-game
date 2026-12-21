@@ -145,7 +145,7 @@ import {
 import { campaignFileName, decodeCampaignFile, encodeCampaignFile, newCampaignId } from './game/campaignFile'
 import * as gameEngine from './game/engine'
 import { checkAdmin, runTestTool, testTools } from './game/debugTools'
-import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
+import { CHAT_LIMITS, SAVE_VERSION, TWENTY_ONE, adoptGeneratedMaps, enemyInSight, floorCoopOf, floorEventOf, floorModifiersOf, floorStormOf, torchStepsLeft, brazierInReach, alliesInReach, fallenAlliesInReach, combatViewOf, gamblerCanPlay, isGroupCampaign, npcStateFor, setPlayerPresence, twentyOneStakes } from './game/engine'
 import { GEAR_BY_ID, FIELD_RECHARGE_TEXT, FIELD_SKILLS, MAP_ORDER, RARITY_RANKING, SUMMONS, UNIQUE_RARITY } from './game/data'
 import { CERBERUS_FORMS, MONSTER_SPRITES, monsterSheet, monsterSpritesForSource } from './game/data/monsterSprites.js'
 import WarriorWardrobe from './ui/components/WarriorWardrobe.vue'
@@ -780,6 +780,8 @@ const npcOpen = ref(false)
 const lootBagId = ref(null)
 /** L'allié à qui l'on donne (fenêtre ouverte), et la somme d'or saisie. */
 const tradeWithId = ref(null)
+/** 'give' : on donne à un allié debout ; 'take' : on fouille le sac d'un allié à terre. */
+const tradeMode = ref('give')
 const tradeGold = ref(0)
 const questPanelOpen = ref(false)
 const infoMessage = ref('')
@@ -921,7 +923,7 @@ const interactionFocusKey = ref(/** @type {string | null} */ (null))
 
 function interactionRank(choice) {
   if (choice.kind === 'npc') return npcStatus(choice.entity) === 'done' ? 4 : 0
-  return { corpse: 0, snared: 0, bag: 1, chest: 1, resource: 2, lever: 3, barrel: 3, block: 3, rune: 3, ally: 5 }[choice.kind] ?? 3
+  return { corpse: 0, snared: 0, bag: 1, fallen: 1, chest: 1, resource: 2, lever: 3, barrel: 3, block: 3, rune: 3, ally: 5 }[choice.kind] ?? 3
 }
 
 /** 0 quand la cible est sur la case devant le héros (celle vers laquelle il vient de marcher). */
@@ -1155,6 +1157,10 @@ function describeInteraction(choice) {
   if (choice.kind === 'ally') {
     return { type: 'ally', name: choice.entity.name, label: `Donner à ${choice.entity.name}` }
   }
+  if (choice.kind === 'fallen') {
+    // (à côté de « Relever Bo », la pastille dit ce qu'elle ouvre : son sac)
+    return { type: 'fallen', name: `Sac de ${choice.entity.name}`, label: `Fouiller le sac de ${choice.entity.name}` }
+  }
   if (choice.kind === 'snared') {
     return { type: 'snared', name: choice.entity.name, label: `Libérer ${choice.entity.name} du piège` }
   }
@@ -1354,6 +1360,10 @@ async function triggerInteraction(choice) {
     persistRun()
   } else if (choice.kind === 'ally') {
     tradeGold.value = 0
+    tradeMode.value = 'give'
+    tradeWithId.value = choice.entity.id
+  } else if (choice.kind === 'fallen') {
+    tradeMode.value = 'take'
     tradeWithId.value = choice.entity.id
   } else if (choice.kind === 'bag') {
     lootBagId.value = choice.entity.id
@@ -3045,17 +3055,25 @@ const lootBagView = computed(() => {
   }
 })
 
-/** Ce que le héros peut donner à l'allié choisi : la fenêtre se ferme s'il s'éloigne ou si un combat commence. */
+/**
+ * Ce que le héros peut donner à l'allié choisi — ou, si cet allié est à terre, ce qu'il peut prendre dans
+ * son sac (`take`) : la fenêtre se ferme s'il s'éloigne, si un combat commence, ou si l'allié se relève.
+ */
 const tradeView = computed(() => {
   if (!tradeWithId.value || !run.value || heroCombat.value) return null
-  const ally = alliesInReach(run.value, heroId.value).find((other) => other.id === tradeWithId.value)
+  const take = tradeMode.value === 'take'
+  const ally = (take ? fallenAlliesInReach : alliesInReach)(run.value, heroId.value).find((other) => other.id === tradeWithId.value)
   if (!ally) return null
+  const owner = take ? ally : hero.value
   return {
     pid: ally.id,
     name: ally.name,
+    take,
+    verb: take ? 'Prendre' : 'Donner',
+    icon: take ? '/assets/Icons/backpack.png' : '/assets/Icons/coop.svg',
     gold: hero.value.gold,
-    items: hero.value.inventory.map((item) => ({ ...itemSheetView(item), isNew: false })),
-    materials: Object.entries(hero.value.materials ?? {})
+    items: owner.inventory.map((item) => ({ ...itemSheetView(item), isNew: false })),
+    materials: Object.entries(owner.materials ?? {})
       .filter(([, quantity]) => quantity > 0)
       .map(([material, quantity]) => ({ key: material, label: MATERIAL_LABELS[material] ?? material, quantity, style: materialIconStyle(material) })),
   }
@@ -3074,14 +3092,14 @@ const tradeMaterialView = computed(() => {
   return entry ? { ...entry, give: tradeQtyOf(`mat:${entry.key}`, entry.quantity) } : null
 })
 // (la fenêtre se referme, ou s'ouvre pour un autre allié : on repart de 1 partout)
-watch(() => tradeView.value?.pid ?? null, () => {
+watch(() => (tradeView.value ? `${tradeMode.value}:${tradeView.value.pid}` : null), () => {
   tradeMaterial.value = null
   for (const key of Object.keys(tradeQty)) delete tradeQty[key]
 })
 
 async function giveAction(gift) {
   if (!tradeView.value) return
-  const result = await act('giveToAlly', tradeView.value.pid, gift)
+  const result = await act(tradeView.value.take ? 'takeFromFallenAlly' : 'giveToAlly', tradeView.value.pid, gift)
   if (!result?.ok) {
     if (result?.reason) setInfo(result.reason)
   } else if (gift.gold) {
@@ -9298,6 +9316,7 @@ const INTERACTION_ICONS = {
   bag: '/assets/Icons/loot_bag.svg',
   ally: '/assets/Icons/coop.svg',
   corpse: '/assets/Icons/resurrection_stone.svg',
+  fallen: '/assets/Icons/backpack.png',
   barrel: MAP_BARREL_SPRITE,
 }
 
@@ -10335,15 +10354,15 @@ onBeforeUnmount(() => {
         </div>
       </RpgModal>
 
-      <RpgModal :open="Boolean(tradeView)" :title="`Donner à ${tradeView?.name ?? ''}`" width="620px" @close="tradeWithId = null">
+      <RpgModal :open="Boolean(tradeView)" :title="tradeView?.take ? `Sac de ${tradeView.name}` : `Donner à ${tradeView?.name ?? ''}`" width="620px" @close="tradeWithId = null">
         <div v-if="tradeView" class="gs-bag gs-trade">
-          <div class="gs-trade__gold">
+          <div v-if="!tradeView.take" class="gs-trade__gold">
             <img src="/assets/Icons/gold_coin.png" alt="" />
             <input v-model.number="tradeGold" class="rpg-input" type="number" min="0" :max="tradeView.gold" inputmode="numeric" aria-label="Or à donner" />
             <RpgButton size="sm" variant="gold" :disabled="!(tradeGold > 0) || tradeGold > tradeView.gold" @click="giveAction({ gold: tradeGold })">Donner l’or</RpgButton>
             <span class="gs-trade__own">Tu as {{ tradeView.gold }} or</span>
           </div>
-          <div v-if="tradeView.materials.length" class="gs-bag__mats" role="group" aria-label="Matériaux à donner">
+          <div v-if="tradeView.materials.length" class="gs-bag__mats" role="group" :aria-label="tradeView.take ? 'Matériaux à prendre' : 'Matériaux à donner'">
             <button
               v-for="entry in tradeView.materials"
               :key="entry.key"
@@ -10352,46 +10371,46 @@ onBeforeUnmount(() => {
               :class="{ 'is-picked': tradeMaterial === entry.key }"
               v-tip="entry.label"
               :aria-pressed="tradeMaterial === entry.key"
-              :aria-label="`${entry.label} (tu en as ${entry.quantity})`"
+              :aria-label="`${entry.label} (${tradeView.take ? 'il y en a' : 'tu en as'} ${entry.quantity})`"
               @click="tradeMaterial = tradeMaterial === entry.key ? null : entry.key"
             >
               <i class="material-icon" :style="entry.style"></i>×{{ entry.quantity }}
             </button>
           </div>
-          <!-- le matériau choisi : combien en donner -->
+          <!-- le matériau choisi : combien en donner (ou en prendre) -->
           <div v-if="tradeMaterialView" class="gs-trade__give">
             <span class="gs-trade__what"><i class="material-icon" :style="tradeMaterialView.style"></i>{{ tradeMaterialView.label }}</span>
             <QuantityStepper
               :model-value="tradeMaterialView.give"
               :max="tradeMaterialView.quantity"
-              :label="`Combien de ${tradeMaterialView.label} donner`"
+              :label="`Combien de ${tradeMaterialView.label} ${tradeView.take ? 'prendre' : 'donner'}`"
               @update:model-value="tradeQty[`mat:${tradeMaterialView.key}`] = $event"
             />
-            <RpgButton size="sm" variant="gold" icon="/assets/Icons/coop.svg" @click="giveAction({ material: tradeMaterialView.key, quantity: tradeMaterialView.give })">
-              Donner ×{{ tradeMaterialView.give }}
+            <RpgButton size="sm" variant="gold" :icon="tradeView.icon" @click="giveAction({ material: tradeMaterialView.key, quantity: tradeMaterialView.give })">
+              {{ tradeView.verb }} ×{{ tradeMaterialView.give }}
             </RpgButton>
           </div>
-          <ItemPicker v-if="tradeView.items.length" :items="tradeView.items" layout="stack" label="Ton sac">
+          <ItemPicker v-if="tradeView.items.length" :items="tradeView.items" layout="stack" :label="tradeView.take ? 'Son sac' : 'Ton sac'">
             <template #actions="{ item }">
-              <!-- une pile (potions, rations…) : on choisit combien en donner -->
+              <!-- une pile (potions, rations…) : on choisit combien en donner (ou en prendre) -->
               <QuantityStepper
                 v-if="item.quantity > 1"
                 :model-value="tradeQtyOf(`item:${item.id}`, item.quantity)"
                 :max="item.quantity"
-                :label="`Combien de ${item.name} donner`"
+                :label="`Combien de ${item.name} ${tradeView.take ? 'prendre' : 'donner'}`"
                 @update:model-value="tradeQty[`item:${item.id}`] = $event"
               />
               <RpgButton
                 size="sm"
                 variant="gold"
-                icon="/assets/Icons/coop.svg"
+                :icon="tradeView.icon"
                 @click="giveAction(item.quantity > 1 ? { itemId: item.id, quantity: tradeQtyOf(`item:${item.id}`, item.quantity) } : { itemId: item.id })"
               >
-                Donner{{ item.quantity > 1 ? ` ×${tradeQtyOf(`item:${item.id}`, item.quantity)}` : '' }}
+                {{ tradeView.verb }}{{ item.quantity > 1 ? ` ×${tradeQtyOf(`item:${item.id}`, item.quantity)}` : '' }}
               </RpgButton>
             </template>
           </ItemPicker>
-          <p v-else class="gs-bag__hint">Ton sac est vide.</p>
+          <p v-else-if="!tradeView.take" class="gs-bag__hint">Ton sac est vide.</p>
         </div>
       </RpgModal>
 

@@ -110,6 +110,7 @@ export const GUEST_ACTIONS = new Set([
   'answerGroupTravel',
   'cancelGroupTravel',
   'giveToAlly',
+  'takeFromFallenAlly',
   'sendChat',
   'freePrisoner',
   'interruptRitual',

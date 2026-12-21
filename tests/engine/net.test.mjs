@@ -321,6 +321,50 @@ test('l’invité archer prépare ses rations, lit une pierre à la loupe, donne
   host.close()
 })
 
+test('l’invité fouille le sac de l’hôte à terre : il y prend ce qu’il veut, et les deux écrans suivent', async () => {
+  await modules()
+  const { engine } = game
+  const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
+  const { host, code, network, holder } = await hostWith(run)
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo', choose: { create: { name: 'Bo', classId: 'mage' } } })
+  await until(() => mirror.run, 'arrivée')
+  const bo = () => holder.run.players.p2
+  const ana = () => holder.run.players.p1
+  const state = holder.run.world.maps[bo().mapId]
+  state.modifiers = []
+  for (const enemy of state.enemies) if (enemy.alive) Object.assign(enemy, { x: -40, y: -40 })
+  bo().position = { ...ana().position }
+  ana().inventory.length = 0
+  ana().inventory.push({ id: 'potions', kind: 'consumable', name: 'Potion', effect: 'heal_50', rarity: 'common', quantity: 5, value: 20 })
+  ana().materials.wood = 6
+  bo().materials.wood = 0
+  const gold = ana().gold
+  const boPotions = () => bo().inventory.filter((item) => item.effect === 'heal_50').reduce((sum, item) => sum + item.quantity, 0)
+  const had = boPotions()
+  host.flush()
+
+  // l'hôte est debout : rien ne se prend
+  assert.equal((await guest.act('takeFromFallenAlly', ['p1', { itemId: 'potions' }])).ok, false)
+  ana().dead = true
+  ana().hp = 0
+  host.flush()
+  await until(() => mirror.run.players.p1.dead, 'l’invité voit l’hôte à terre')
+  assert.ok(engine.nearbyInteractions(mirror.run, 'p2').some((choice) => choice.kind === 'fallen' && choice.entity.id === 'p1'), 'son écran propose le sac')
+
+  // une partie de la pile, une partie du bois ; l'or ne passe pas, quoi qu'il envoie
+  assert.deepEqual(await guest.act('takeFromFallenAlly', ['p1', { itemId: 'potions', quantity: 2 }]), { ok: true, taken: 'Potion x2' })
+  assert.equal((await guest.act('takeFromFallenAlly', ['p1', { material: 'wood', quantity: 4 }])).ok, true)
+  assert.equal((await guest.act('takeFromFallenAlly', ['p1', { gold: 50 }])).ok, false)
+  assert.equal((await guest.act('takeFromFallenAlly', ['p1', null])).ok, false)
+  assert.equal((await guest.act('takeFromFallenAlly', [{ pid: 'p1' }, { itemId: 'potions' }])).ok, false)
+  assert.deepEqual([ana().inventory.find((item) => item.id === 'potions').quantity, ana().materials.wood, ana().gold], [3, 2, gold])
+  assert.deepEqual([boPotions(), bo().materials.wood], [had + 2, 4])
+  await until(() => mirror.run.players.p2.materials.wood === 4, 'sa copie est à jour')
+  assert.deepEqual(mirror.run, sharedView(holder.run))
+  assert.equal(ana().notices.at(-1).text, 'Bo a pris Bois brut x4 dans ton sac.')
+  host.close()
+})
+
 test('une autre version du jeu est refusée poliment', async () => {
   await modules()
   const { engine } = game
