@@ -646,14 +646,14 @@ function fieldLookOf(player) {
   return {
     stealth: Boolean(player?.stealth),
     auras: ['shield', 'anthem', 'ward'].filter((key) => buffs[key]),
-    summon: kind ? { src: kind.sprite, frames: kind.frames } : null,
+    summon: kind ? { kind: kind.id, src: kind.sprite, frames: kind.frames } : null,
   }
 }
 /** Le compagnon d'un joueur, pour la scène de combat : son image et sa vie ; `turn` : c'est son tour. */
 function summonViewOf(player, turn = false) {
   const kind = player?.summon ? SUMMONS[player.summon.kind] : null
   const pet = player?.summon
-  return kind ? { name: pet.name, src: kind.sprite, frames: kind.frames, hp: pet.hp, maxHp: pet.maxHp, strikes: pet.strikes ?? 0, guards: pet.guards ?? 0, lastHit: pet.lastHit ?? 0, lastTaken: pet.lastTaken ?? 0, turn } : null
+  return kind ? { kind: kind.id, name: pet.name, src: kind.sprite, frames: kind.frames, hp: pet.hp, maxHp: pet.maxHp, strikes: pet.strikes ?? 0, guards: pet.guards ?? 0, lastHit: pet.lastHit ?? 0, lastTaken: pet.lastTaken ?? 0, turn } : null
 }
 /** Le tour d'un compagnon, pour le bandeau du tour : « Tour du tréant ». */
 function summonTurnLabel(view) {
@@ -5093,8 +5093,12 @@ function announceTrap(trap) {
     playSfx('slam')
     return
   }
+  if (trap.type === 'arrow' && !trap.hpLost) {
+    playSfx('fx-clang')
+    return
+  }
   if (trap.type === 'boulder' && !trap.hpLost) {
-    // la dalle vient de céder : le rocher est en l'air, il reste une seconde pour sortir de sa course
+    // la dalle vient de céder : le rocher est en l'air, il faut sortir de sa course
     setInfo('Rocher ! Il se décroche de la voûte : sors de sa course.')
     showSpeechBubble('Un rocher\u202f!')
     playSfx('rumble')
@@ -5121,8 +5125,12 @@ function handleWorldEvents(events) {
         announceMerchantDeparture(event.npcId, event.npcName)
       }
       worthSaving = true
+    } else if (event.type === 'arrowShot') {
+      if (here && !heroCombat.value) playSfx('fx-arrow')
+    } else if (event.type === 'volleyEnded') {
+      worthSaving = true
     } else if (event.type === 'trapHit') {
-      // un jet de flammes s'est allumé sous quelqu'un : s'il s'agit de moi, je le sens passer
+      worthSaving = true
       if (event.pid === heroId.value) {
         announceTrap(event.trap)
         if (event.trap.fell) {
@@ -5383,11 +5391,21 @@ function buildMapCellSprite(cell, mapId) {
   return null
 }
 
-/** Ce qui bouge tout seul sur une carte, hors monstres : les rochers qui tombent ou roulent. */
+/** Ce qui bouge tout seul sur une carte, hors monstres : les rochers et les salves de flèches. */
 function hazardsOf(mapState) {
-  return (mapState?.traps ?? [])
-    .filter((trap) => trap.type === 'boulder' && trap.boulder)
-    .map((trap) => ({ kind: 'boulder', id: trap.id, x: trap.boulder.x, y: trap.boulder.y, dx: trap.dir.dx, dy: trap.dir.dy, falling: Boolean(trap.boulder.falling) }))
+  const hazards = []
+  for (const trap of mapState?.traps ?? []) {
+    if (trap.type === 'boulder' && trap.boulder) {
+      hazards.push({ kind: 'boulder', id: trap.id, x: trap.boulder.x, y: trap.boulder.y, ...trap.dir, falling: Boolean(trap.boulder.falling) })
+    }
+    if (trap.type === 'arrow' && trap.volley) {
+      hazards.push({ kind: 'lane', ...trap.from, ...trap.dir, length: trap.length, warning: trap.volley.step < 0 })
+      for (const arrow of trap.volley.arrows) {
+        hazards.push({ kind: 'arrow', id: trap.id + ':' + arrow.index, x: arrow.x, y: arrow.y, ...trap.dir })
+      }
+    }
+  }
+  return hazards
 }
 
 const caveHazards = computed(() => hazardsOf(activeMapState.value))
@@ -5599,6 +5617,15 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
   const inSight = new Set(mapState.enemies.filter((entry) => entry.alive && enemyInSight(run.value, viewerId, entry)).map((entry) => entry.id))
   const brokenWalls = new Set((mapState.brokenWalls ?? []).map(([wx, wy]) => toKey(wx, wy)))
   // les énigmes de blocs : leur dallage, leur rune (elle bat dès qu'un bloc a quitté sa place), leurs blocs
+  const grooves = new Map()
+  for (const rock of mapState.obstacles ?? []) {
+    if (rock.kind !== 'rock' || rock.set || !Array.isArray(rock.lane)) continue
+    for (let i = rock.at; i < rock.lane.length; i++) {
+      const cell = rock.lane[i]
+      const ends = [i > rock.at && rock.lane[i - 1], rock.lane[i + 1]].filter(Boolean)
+      grooves.set(toKey(cell.x, cell.y), ends.map(end => [end.x - cell.x, end.y - cell.y]))
+    }
+  }
   const paved = new Set()
   const runes = new Map()
   for (const puzzle of mapState.puzzles ?? []) {
@@ -5702,6 +5729,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         rubble: discovered && ground === '.' && brokenWalls.has(toKey(x, y)),
         // les obstacles à mécanisme, la dalle d'abord (elle est au sol) ; un gué comblé
         gears: discovered ? gearViews(mapState, gears, ford, x, y) : [],
+        groove: discovered && grooves.get(toKey(x, y)),
         paved: discovered && paved.has(toKey(x, y)),
         rune: discovered ? (runes.get(toKey(x, y)) ?? null) : null,
         block: discovered ? blockView(mapState, x, y) : null,
@@ -5712,7 +5740,7 @@ function buildMapCells(map, mapState, viewerId, { interactive = true } = {}) {
         trap,
         // jet de flammes : 'idle', 'warn' (il rougeoie) ou 'fire' ; dalle de herse ; mur de herse
         flame: trap?.type === 'flame' ? (trap.phase ?? 'idle') : null,
-        plate: trap?.type === 'gate' || trap?.type === 'boulder' || trap?.type === 'snare',
+        plate: trap?.type === 'gate' || trap?.type === 'boulder' || trap?.type === 'snare' || trap?.type === 'arrow',
         // un piège à mâchoires déjà refermé : 'closed' (il tient quelqu'un) ou 'spent' (ouvert, inoffensif)
         snare,
         // un coffre de récompense qu'une colonne de lumière signale (même là où l'on ne voit pas encore)

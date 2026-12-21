@@ -62,7 +62,7 @@ onBeforeUnmount(() => {
 
 <template>
   <span class="pet" :class="[act ? `is-${act}` : '', { 'is-turn': summon.turn }]" role="img" :aria-label="`${summon.name} : ${summon.hp} points de vie sur ${summon.maxHp}`">
-    <i class="pet__sprite" :style="{ backgroundImage: `url('${encodeURI(summon.src)}')`, '--frames': summon.frames }"></i>
+    <i class="pet__sprite" :class="{ 'pet__sprite--skeleton': summon.kind === 'skeleton' }" :style="{ backgroundImage: `url('${encodeURI(summon.src)}')`, '--frames': summon.frames }"></i>
     <span class="pet__hp"><b :style="{ width: `${Math.max(0, Math.min(100, (summon.hp / Math.max(1, summon.maxHp)) * 100))}%` }"></b></span>
     <b v-if="popup" :key="popup.id" class="pet__pop" :class="`is-${popup.kind}`" aria-hidden="true">{{ popup.text }}</b>
   </span>
@@ -88,6 +88,18 @@ onBeforeUnmount(() => {
   image-rendering: pixelated;
   filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.55));
   animation: pet-idle 0.8s steps(var(--frames, 4), jump-none) infinite;
+}
+
+/* La bande du squelette contient de larges marges. Seul le dessin grandit. */
+@media (max-width: 760px), (max-height: 500px) {
+  .pet__sprite--skeleton {
+    transform-origin: 50% 71%;
+    transform: translateY(20%) scale(2.2);
+  }
+
+  .ps__pet .pet__sprite--skeleton {
+    transform: translate(-16%, 19%) scale(1.85);
+  }
 }
 
 .pet__hp {

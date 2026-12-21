@@ -500,6 +500,18 @@ function solveDrawing(tiles, start, { pull = true } = {}) {
   return null
 }
 
+test('dallages avancés : détours et tirages nécessaires, même sur la solution la plus courte', () => {
+  const { ZONES, PUZZLE_PATTERNS } = game.data
+  for (const [id, min] of Object.entries({ pair: 12, elbow: 12, cross: 17, trio: 17, riser: 14, webbed: 12 })) {
+    const { tiles } = [...PUZZLE_PATTERNS, ...ZONES].find(entry => entry.id === id)
+    const y = tiles.findIndex(row => row.includes('.'))
+    const start = { x: tiles[y].indexOf('.'), y }
+    const steps = solveDrawing(tiles, start)
+    assert.ok(steps >= min, id + ' en ' + steps + ' gestes')
+    assert.equal(solveDrawing(tiles, start, { pull: false }), null, id)
+  }
+})
+
 test('les salles à blocs respectent leurs règles de dessin : une plaque lourde, une rune hors du dallage, de quoi gagner — et chacune se résout', () => {
   const { data } = game
   const count = (tiles, marks) => [...tiles.join('')].filter((mark) => marks.includes(mark)).length

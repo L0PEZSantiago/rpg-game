@@ -3022,7 +3022,7 @@ function assembleFloor(arenaAt = null, { mapIndex = null, several = false, start
   for (const quarter of order) {
     const zones = mapIndex == null || quarter === arenaAt
       ? []
-      : ZONES.filter((zone) => mapIndex >= zone.from && !rooms.includes(zone.id) && (!zone.coop || several) && (!zone.danger || quarter !== startAt))
+      : ZONES.filter((zone) => mapIndex >= zone.from && mapIndex < (zone.until ?? Infinity) && !rooms.includes(zone.id) && (!zone.coop || several) && (!zone.danger || quarter !== startAt))
     const zone = zones.length && chance(ASSEMBLY.zoneChance) ? randomChoice(zones) : null
     const choices = (quarter === arenaAt ? ROOMS.filter((room) => room.arena) : ROOMS).filter((room) => !rooms.includes(room.id))
     const room = zone ?? randomChoice(choices)
@@ -3066,6 +3066,52 @@ function assembleFloor(arenaAt = null, { mapIndex = null, several = false, start
 
 /** Le retournement qui tourne les portes d'une zone vers les couloirs, pour chaque quart de la carte. */
 const ZONE_FLIPS = ['none', 'flip_x', 'flip_y', 'flip_xy']
+
+/** Meurtrière dans une paroi, avec une échappatoire latérale au droit de la dalle. */
+function placeArrowTrap(tiles, blocked, start, traps, trapped) {
+  const def = TRAP_TYPES.arrow
+  // Réutiliser la disposition tirée pour cet étage sans décaler les autres tirages.
+  let seed = 0
+  for (const c of tiles.join('') + traps.map(t => t.x + ',' + t.y).join('|')) {
+    seed = (Math.imul(seed, 31) + c.charCodeAt(0)) >>> 0
+  }
+  if (!trapped && seed / 2 ** 32 >= def.chance) return null
+  const free = (x, y) => tiles[y]?.[x] === '.' && !blocked.has(toKey(x, y)) &&
+    manhattanDistance(start, { x, y }) >= 3
+  const spots = []
+  for (let y = 0; y < tiles.length; y++) {
+    for (let x = 0; x < tiles[y].length; x++) {
+      if (!free(x, y)) continue
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (tiles[y - dy]?.[x - dx] !== '#') continue
+        let length = 1
+        while (length < def.range && free(x + dx * length, y + dy * length)) length++
+        for (let i = 2; i < length - 1; i++) {
+          const px = x + dx * i
+          const py = y + dy * i
+          if (!free(px + dy, py - dx) && !free(px - dy, py + dx)) continue
+          spots.push({ id: `trap_arrow_${px}_${py}`, type: 'arrow', x: px, y: py,
+            from: { x, y }, dir: { dx, dy }, length, triggered: false })
+        }
+      }
+    }
+  }
+  return spots.length ? spots[seed % spots.length] : null
+}
+
+// Marques retournées avec la salle. Les anciennes rigoles droites et les nouvelles
+// rigoles à virages gardent le même format de sauvegarde.
+function rockLane(start, features) {
+  const marks = new Set(features.filter(cell => cell.quarter === start.quarter && ':_'.includes(cell.mark)))
+  const lane = [start]
+  while (marks.size) {
+    const next = [...marks].find(cell => manhattanDistance(cell, lane.at(-1)) === 1)
+    if (!next) break
+    lane.push(next)
+    marks.delete(next)
+  }
+  return lane
+}
 
 /** La case que laisse sur la carte chaque marque d'une zone (voir ZONES) ; toute autre marque : du sol. */
 const ZONE_TILES = { R: OBSTACLE_TILE, B: OBSTACLE_TILE, W: OBSTACLE_TILE, G: OBSTACLE_TILE, N: OBSTACLE_TILE, K: OBSTACLE_TILE, H: OBSTACLE_TILE, O: OBSTACLE_TILE, C: '#', P: '~', Q: '~', D: '~', X: OBSTACLE_TILE, Y: OBSTACLE_TILE, E: '~', S: '#' }
@@ -3139,15 +3185,9 @@ function buildZoneFeatures(map, mapIndex, features, into, dx = 0) {
     const target = inRoom(feature, ['D']).map((entry) => made.get(entry))[0] ?? inRoom(feature, ['G']).map((entry) => made.get(entry))[0]
     if (target) into.obstacleLevers.push({ id: uid('lever'), x: feature.x + dx, y: feature.y, opens: target.id })
   }
-  // le rocher : sa rigole va tout droit jusqu'à la dalle, qui lève la herse de la zone
+  // Le rocher suit la rigole jusqu’à la dalle qui lève la herse.
   for (const feature of features.filter((entry) => entry.mark === 'O')) {
-    const plate = inRoom(feature, ['_'])[0]
-    if (!plate || (plate.x !== feature.x && plate.y !== feature.y)) continue
-    const lane = []
-    const steps = Math.abs(plate.x - feature.x) + Math.abs(plate.y - feature.y)
-    for (let step = 0; step <= steps; step += 1) {
-      lane.push({ x: feature.x + dx + Math.sign(plate.x - feature.x) * step, y: feature.y + Math.sign(plate.y - feature.y) * step })
-    }
+    const lane = rockLane(feature, features).map(cell => ({ x: cell.x + dx, y: cell.y }))
     const slab = inRoom(feature, ['H']).map((entry) => made.get(entry))[0]
     gear('rock', { x: feature.x + dx, y: feature.y }, { lane, at: 0, opens: slab?.id ?? null, set: false })
   }
@@ -3217,7 +3257,15 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
 
   const blocked = new Set()
   // les cases que dessinent les zones de l'étage sont réservées : rien d'autre ne s'y pose, pas même le départ
-  for (const feature of assembly?.features ?? []) blocked.add(toKey(feature.x, feature.y))
+  for (const feature of assembly?.features ?? []) {
+    blocked.add(toKey(feature.x, feature.y))
+    if (feature.mark !== 'O') continue
+    // Garder les appuis libres, en particulier la case au-dessus du premier virage.
+    const lane = rockLane(feature, assembly.features)
+    for (let i = 1; i < lane.length; i++) {
+      blocked.add(toKey(2 * lane[i - 1].x - lane[i].x, 2 * lane[i - 1].y - lane[i].y))
+    }
+  }
   const start = findNearestWalkable(map, transformedStart.x, transformedStart.y, blocked, tiles)
   blocked.add(toKey(start.x, start.y))
 
@@ -3586,6 +3634,10 @@ function createMapState(mapId, spawnCounters = { sinceSocketer: 0, sinceIdentifi
     }
   }
 
+  if (livingTraps && mapIndex > 0) {
+    const arrow = placeArrowTrap(tiles, blocked, start, traps, modifiers.includes('trapped'))
+    if (arrow) traps.push(arrow)
+  }
   const levers = Object.fromEntries(leversOf(map, { cacheLevers, obstacleLevers }).map((l) => [l.id, false]))
 
   return {
@@ -5278,6 +5330,9 @@ export function hydrateRun(rawSnapshot) {
       state.backPortal = null
     }
     state.traps ??= []
+    // Les anciens étages restent intacts. Une salve illisible ne doit ni bloquer
+    // le rendu ni rejouer ses dégâts lors de l’import d’une partie.
+    state.traps = state.traps.filter(trap => trap?.type !== 'arrow' || validArrowTrap(trap))
     if (state.exit && map.exit) {
       state.exit.targetMapId = map.exit.targetMapId
     }
@@ -6343,8 +6398,79 @@ function boulderCrush(run, mapId, trap, events) {
   }
 }
 
+function validArrowTrap(trap) {
+  const { dir, from, length, volley } = trap
+  if (!Number.isInteger(length) || length < 4 || length > TRAP_TYPES.arrow.range) return false
+  if (![dir?.dx, dir?.dy, from?.x, from?.y].every(Number.isInteger) || Math.abs(dir.dx) + Math.abs(dir.dy) !== 1) return false
+  if (!volley) return true
+  const gap = TRAP_TIMING.arrowInterval / TRAP_TIMING.arrowStep
+  const last = gap * (TRAP_TYPES.arrow.shots - 1)
+  if (!trap.triggered || !Number.isInteger(volley.step) || volley.step < -1 || volley.step >= last + length) return false
+  return Array.isArray(volley.arrows) && volley.arrows.length <= TRAP_TYPES.arrow.shots && volley.arrows.every(arrow => {
+    if (!Array.isArray(arrow?.hit) || !Number.isInteger(arrow.index) || arrow.index < 0 || arrow.index > last || arrow.index % gap) return false
+    const step = volley.step - arrow.index
+    return step >= 0 && step < length && arrow.x === from.x + dir.dx * step && arrow.y === from.y + dir.dy * step
+  })
+}
+
+function arrowHit(run, pid, arrow) {
+  const me = playerOf(run, pid)
+  const def = TRAP_TYPES.arrow
+  arrow.hit.push(pid)
+  const { hpLost, fell } = woundOnMap(run, pid, derivedStats(run, pid).maxHp * def.damagePercent)
+  appendLog(run, pid, `Une flèche te transperce (−${hpLost} PV).`)
+  if (fell) fallOnMap(run, pid, 'Une flèche t’a terrassé.', `${me.name} est tombé sous les flèches.`)
+  return { type: 'arrow', label: def.label, icon: def.icon, hpLost, fell, x: arrow.x, y: arrow.y }
+}
+
+// L’hôte avance la salve case par case. Chaque flèche traverse le groupe, mais ne touche
+// une même personne qu’une fois, même si elle court avec elle ou recharge sa partie.
+function tickVolley(run, mapId, state, trap, clock, now, events) {
+  const volley = trap.volley
+  const { arrowWarning, arrowStep, arrowInterval } = TRAP_TIMING
+  const times = (clock.volleys ??= {})
+  const interval = arrowInterval / arrowStep
+  const last = (TRAP_TYPES.arrow.shots - 1) * interval
+  times[trap.id] ??= now + (volley.step < 0 ? arrowWarning : arrowStep)
+  while (now >= times[trap.id]) {
+    times[trap.id] += arrowStep
+    volley.step++
+    if (volley.step <= last && volley.step % interval === 0) {
+      volley.arrows.push({ index: volley.step, hit: [] })
+      events.push({ type: 'arrowShot', mapId, trapId: trap.id })
+    }
+    volley.arrows = volley.arrows.filter(arrow => {
+      const step = volley.step - arrow.index
+      if (step >= trap.length) return false
+      arrow.x = trap.from.x + trap.dir.dx * step
+      arrow.y = trap.from.y + trap.dir.dy * step
+      if (state.tiles[arrow.y]?.[arrow.x] !== '.') return false
+      for (const player of playersOnMap(run, mapId)) {
+        if (player.position.x !== arrow.x || player.position.y !== arrow.y) continue
+        if (player.duel || combatOf(run, player.id) || arrow.hit.includes(player.id)) continue
+        events.push({ type: 'trapHit', mapId, pid: player.id, trap: arrowHit(run, player.id, arrow) })
+      }
+      return true
+    })
+    if (volley.step >= last && !volley.arrows.length) {
+      delete trap.volley
+      delete times[trap.id]
+      events.push({ type: 'volleyEnded', mapId, trapId: trap.id })
+      break
+    }
+  }
+}
+
 /** Ce qui arrive à `pid` en posant le pied sur le piège `trap` (il venait de la case `from`), ou null. */
 function triggerTrap(run, pid, trap, from = null) {
+  if (trap.type === 'arrow') {
+    trap.triggered = true
+    trap.volley = { step: -1, arrows: [] }
+    const clock = mapClockOf(run, playerOf(run, pid).mapId)
+    clock.volleys ??= {}
+    clock.volleys[trap.id] = clockOf(run).t + TRAP_TIMING.arrowWarning
+    return { type: 'arrow', label: TRAP_TYPES.arrow.label, icon: TRAP_TYPES.arrow.icon, hpLost: 0 }
+  }
   if (trap.type === 'flame') {
     return flamePhaseAt(trap, clockOf(run).t) === 'fire' ? flameBurn(run, pid, trap) : null
   }
@@ -10344,6 +10470,16 @@ export function attemptMove(run, pid, dx, dy, options = {}) {
   if (rock && !trapEvent?.fell && !rock.boulder.hit.includes(pid)) {
     trapEvent = boulderHit(run, pid, rock)
   }
+  if (!trapEvent?.fell) {
+    for (const source of mapState.traps ?? []) {
+      if (source.type !== 'arrow') continue
+      const arrow = source.volley?.arrows.find(a => a.x === nx && a.y === ny && !a.hit.includes(pid))
+      if (arrow) {
+        trapEvent = arrowHit(run, pid, arrow)
+        break
+      }
+    }
+  }
   if (trapEvent?.fell) {
     syncCoopGate(run, map.id)
     return { ok: true, fell: 'trap', dead: Boolean(me.dead), trapEvent, burnEvent }
@@ -13674,7 +13810,9 @@ function tickMap(run, mapId, events) {
  */
 function tickTraps(run, mapId, mapState, mapClock, now, events) {
   for (const trap of mapState.traps ?? []) {
-    if (trap.type === 'flame') {
+    if (trap.type === 'arrow' && trap.volley) {
+      tickVolley(run, mapId, mapState, trap, mapClock, now, events)
+    } else if (trap.type === 'flame') {
       const phase = flamePhaseAt(trap, now)
       if (trap.phase === phase) continue
       trap.phase = phase
@@ -13712,7 +13850,7 @@ function tickTraps(run, mapId, mapState, mapClock, now, events) {
       const due = (mapClock.boulders[trap.id] ??= now + TRAP_TIMING.boulderStep)
       if (now < due) continue
       const rock = trap.boulder
-      mapClock.boulders[trap.id] = now + TRAP_TIMING.boulderStep
+      mapClock.boulders[trap.id] = due + TRAP_TIMING.boulderStep
       if (rock.falling) {
         // il touche le sol, puis se met à rouler
         rock.falling = false
@@ -13842,8 +13980,10 @@ export function teamPhaseRemaining(run, pid) {
  *   { type: 'enemyTurn', mapId, pid, combatId, over }            l'ennemi a joué son tour ; `over` si le combat est fini
  *   { type: 'summonTurn', mapId, pid, combatId, acted, over }    le compagnon de `pid` a porté son coup (`acted`) ou fini son tour
  *   { type: 'merchantLeft', mapId, npcId, npcName }              un marchand ambulant est reparti
- *   { type: 'trapHit', mapId, pid, trap: { type, label, hpLost, x, y } }   un jet de flammes a brûlé un joueur
+ *   { type: 'trapHit', mapId, pid, trap: { type, label, hpLost, x, y } }   un piège mobile a blessé un joueur
  *   { type: 'gateOpened', mapId, trapId, x, y }                  le mur d'une herse s'est relevé
+ *   { type: 'arrowShot', mapId, trapId }                       la meurtrière vient de tirer
+ *   { type: 'volleyEnded', mapId, trapId }                     aucune flèche ne reste en vol
  *   { type: 'boulderLanded', mapId, trapId, x, y }               un rocher a touché le sol : il va rouler
  *   { type: 'boulderCrashed', mapId, trapId, x, y }              un rocher s'est fracassé contre une paroi
  *   { type: 'coopLeverReset', mapId, leverId, x, y }             un levier de réserve s'est relâché (le second n'a pas suivi)

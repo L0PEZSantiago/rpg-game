@@ -1,4 +1,5 @@
 import { cameraSize, cameraOffset, worldCell } from './camera'
+import { TRAP_TIMING } from '../../game/data/traps'
 import { biomeFor } from './biomes'
 import { hash2, seedFromString } from './noise'
 import { ART, renderTerrain, renderVeil } from './terrain'
@@ -144,8 +145,8 @@ const GATE_DROP_MS = 170
 const GATE_RISE_MS = 460
 const SHAKE_MS = 300
 /** Le rocher : durée de sa chute, et d'un pas de sa course (les mêmes que dans le moteur). */
-const BOULDER_FALL_MS = 650
-const BOULDER_STEP_MS = 280
+const BOULDER_FALL_MS = TRAP_TIMING.boulderFall
+const BOULDER_STEP_MS = TRAP_TIMING.boulderStep
 
 /** Silhouette d'un jet de flammes : hauteur de chacune de ses huit colonnes, en pixels d'art. */
 const FLAME_PROFILE = [6, 10, 14, 17, 17, 14, 10, 6]
@@ -205,6 +206,7 @@ export function createCaveRenderer(canvas) {
   let shake = null
   /** Les rochers en mouvement, tels qu'on les dessine : identifiant → position affichée, chute, chemin roulé. */
   const rocks = new Map()
+  const flights = new Map()
   /** Les ressources en vue : « x,y » → coups déjà vus, instant du dernier (c'est ce qui fait voler les éclats). */
   const works = new Map()
   /** Les explosions qu'on anime : identifiant → { start, x, y, cells } ; `blastsSeen` : celles qu'on connaît déjà. */
@@ -464,7 +466,25 @@ export function createCaveRenderer(canvas) {
   function drawGearFloor(scene, now) {
     for (const cell of scene.cells) {
       if (!cell.discovered) continue
-      // le dallage d'une énigme : c'est là, et là seulement, que ses blocs glissent
+      // Le sillon de la pierre lourde court jusqu’à sa dalle.
+      if (cell.groove) {
+        const u = tile / 16
+        const cx = (cell.x + 0.5) * tile
+        const cy = (cell.y + 0.5) * tile
+        for (const [dx, dy] of cell.groove) {
+          ctx.save()
+          ctx.translate(Math.round(cx), Math.round(cy))
+          ctx.rotate(Math.atan2(dy, dx))
+          ctx.fillStyle = '#211715'
+          ctx.fillRect(-2 * u, -3 * u, 10 * u, 6 * u)
+          ctx.fillStyle = '#564237'
+          ctx.fillRect(-u, -2 * u, 9 * u, 4 * u)
+          ctx.fillStyle = '#bd9256'
+          for (const sign of [-1, 1]) ctx.fillRect(2 * u, sign * 2 * u, 6 * u, u)
+          ctx.restore()
+        }
+      }
+      // Le dallage d’une énigme limite la course des blocs.
       if (cell.paved) {
         const paving = image(PUZZLE_ART.paving)
         if (paving) drawFrame(paving, 1, 0, cell.x, cell.y)
@@ -761,10 +781,18 @@ export function createCaveRenderer(canvas) {
         if (look.summon) {
           // son compagnon (squelette, tréant) se tient contre lui, un peu en retrait
           const pet = image(look.summon.src)
-          const petSize = tile * 1.05
+          const skeleton = look.summon.kind === 'skeleton' && Math.min(canvas.width, canvas.height) / pixelRatio <= 760
+          const petSize = tile * (skeleton ? 1.8 : 1.05)
+          // Entre deux héros côte à côte, garder la silhouette de chacun lisible.
+          const busy = side => actors.some(other => other !== actor &&
+            Math.abs(other.x - actor.x - side) < 0.6 && Math.abs(other.y - actor.y) < 0.65)
+          const right = skeleton && busy(-1)
+          const behind = right && busy(1)
+          const petX = skeleton ? (behind ? 0 : right ? 0.69 : -0.69) : -0.495
+          const petY = skeleton ? (behind ? 0.48 : 1.33) : 1
           // (il trottine quand son maître marche : il sautille, ses images défilent plus vite)
           const hop = actor.walking && !scene.reducedMotion ? Math.round(Math.abs(Math.sin(now / 95)) * tile * 0.1) : 0
-          if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / (actor.walking ? 110 : 220)), { x: cx - tile * 1.02, y: top + tile - petSize - hop, w: petSize, h: petSize }, {})
+          if (pet) stripSprite(list, pet, look.summon.frames ?? 4, Math.floor(now / (actor.walking ? 110 : 220)), { x: cx + tile * petX - petSize / 2, y: top + tile * petY - petSize - hop, w: petSize, h: petSize }, {})
         }
         // furtif : on le voit à peine
         stripSprite(list, img, frames, frame, { x: cx - size / 2, y: top - tile * 0.6 + bob, w: size, h: size }, { ...(filter ? { filter } : {}), ...(look.stealth ? { alpha: 0.42 } : {}), ...(flip ? { flip: true } : {}) })
@@ -1611,6 +1639,65 @@ export function createCaveRenderer(canvas) {
     }
   }
 
+  // Les chevrons donnent le sens du tir dès le déclic. Pas de marque hors du brouillard exploré.
+  function drawArrows(scene, now) {
+    const seen = new Set()
+    const discovered = (x, y) => x >= 0 && x < cols && y >= 0 && y < rows && scene.cells[y * cols + x]?.discovered
+    for (const h of scene.hazards ?? []) {
+      if (h.kind !== 'lane' && h.kind !== 'arrow') continue
+      const { x, y, dx, dy } = h
+      let trail = 0
+      if (h.kind === 'arrow') {
+        seen.add(h.id)
+        const old = flights.get(h.id)
+        if (!old || old.x !== x || old.y !== y) flights.set(h.id, { x, y, since: now })
+        if (!scene.reducedMotion && discovered(x - dx, y - dy)) {
+          trail = 1 - clamp01((now - flights.get(h.id).since) / TRAP_TIMING.arrowStep)
+        }
+      }
+      ctx.save()
+      ctx.translate(Math.round((x + 0.5 - dx * trail) * tile), Math.round((y + 0.5 - dy * trail) * tile))
+      ctx.rotate(Math.atan2(dy, dx))
+      const u = tile / 24
+      const rect = (a, b, w, height, color) => {
+        ctx.fillStyle = color
+        ctx.fillRect(Math.round(a * u), Math.round(b * u), Math.ceil(w * u), Math.ceil(height * u))
+      }
+      if (h.kind === 'lane') {
+        for (let i = 0; i < h.length; i++) {
+          if (discovered(x + dx * i, y + dy * i)) {
+            ctx.globalAlpha = h.warning ? (scene.reducedMotion ? 0.82 : 0.72 + 0.22 * Math.sin(now / 70)) : 0.4
+            rect(-12, -3, 24, 6, '#81331266')
+            for (const side of [-1, 1]) {
+              rect(-11, side * 4, 17, 1, '#fd942b')
+              for (let j = 0; j < 4; j++) rect(4 - j, side * j, 2, 1, '#ffdc78')
+            }
+            if (!i) {
+              rect(-12, -6, 6, 13, '#24151c')
+              rect(-11, -5, 4, 11, '#b28962')
+              rect(-10, -3, 4, 7, '#22191f')
+              rect(-9, -1, 3, 3, '#ff9425')
+            }
+          }
+          ctx.translate(tile, 0)
+        }
+      } else if (discovered(x, y)) {
+        rect(-15, -1, 12, 3, '#ffba4d73')
+        rect(-9, -1, 17, 3, '#261826')
+        rect(-8, 0, 15, 1, '#ffcd72')
+        for (let j = 0; j < 4; j++) rect(4 + j, -4 + j, 2, 9 - j * 2, '#24152a')
+        for (const side of [-1, 1]) {
+          for (let j = 0; j < 4; j++) {
+            rect(-7 - j, side * j, 4, 1, j === 3 ? '#ffddb3' : '#dd3822')
+          }
+        }
+        for (let j = 0; j < 4; j++) rect(5 + j, -3 + j, 1, 7 - j * 2, j === 0 ? '#9ea0bc' : '#fff9e6')
+      }
+      ctx.restore()
+    }
+    for (const id of flights.keys()) if (!seen.has(id)) flights.delete(id)
+  }
+
   /** Un rocher : un disque de pierre éclairé d'en haut à gauche, dont le grain défile quand il roule. */
   function drawBoulders(scene, now, alpha) {
     if (!rocks.size) return
@@ -2133,6 +2220,7 @@ export function createCaveRenderer(canvas) {
     drawLifts(scene, now)
     drawGates(scene, now, 0.5)
     drawBoulders(scene, now, 0.5)
+    drawArrows(scene, now)
     drawFlames(scene, now)
     drawBlasts(scene, now)
     drawWallFx(scene, now)
@@ -2165,6 +2253,7 @@ export function createCaveRenderer(canvas) {
       // d'autres cases : les pièges qu'on y voit n'ont pas de transition en cours
       trapFx.clear()
       rocks.clear()
+      flights.clear()
       works.clear()
       blasts.clear()
       blastsSeen = null

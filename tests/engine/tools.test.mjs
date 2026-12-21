@@ -965,9 +965,14 @@ test('fissures, tonneaux et salpêtre à la création d’un étage : jamais sur
           const events = []
           for (let left = data.BOMB_RULES.fuseMs + 200; left > 0; left -= 100) events.push(...engine.tickWorld(copy, 100))
           const broken = events.filter((event) => event.type === 'blast').flatMap((event) => event.blast.broken)
-          assert.ok(broken.length >= 1, `${mapId} : le tonneau ouvre sa fissure`)
+          assert.ok(broken.some((cell) => drawnCracks.some((crack) => crack.x === cell.x && crack.y === cell.y && crack.hides === cell.hides)), `${mapId} : le tonneau ouvre sa fissure`)
           for (const cell of broken) {
             assert.equal(copyState.tiles[cell.y][cell.x], '.')
+            // Une explosion en chaîne peut aussi ouvrir l'entrée d'une salle voisine.
+            if (cell.hides === 'room') {
+              assert.ok(copyState.cracks.some((crack) => crack.zone && crack.broken && crack.x === cell.x && crack.y === cell.y))
+              continue
+            }
             assert.ok(copyState.chests.some((chest) => chest.x === cell.x && chest.y === cell.y) || copyState.resources.some((resource) => resource.x === cell.x && resource.y === cell.y), `${mapId} : la niche cache quelque chose`)
           }
         }

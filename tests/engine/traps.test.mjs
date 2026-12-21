@@ -566,6 +566,107 @@ function boulderMap() {
   throw new Error('aucun rocher avec de la place')
 }
 
+test('rocher : le temps de chute reste le même, il roule en 180 ms par case', () => {
+  assert.equal(game.data.TRAP_TIMING.boulderFall, 650)
+  assert.equal(game.data.TRAP_TIMING.boulderStep, 180)
+})
+
+function arrowLane() {
+  const { engine, data } = game
+  const ctx = heroOn(data.MAP_ORDER[0])
+  const { state, me, run } = ctx
+  const trap = { id: 'arrow', type: 'arrow', x: 5, y: 5, dir: { dx: 1, dy: 0 }, from: { x: 2, y: 5 }, length: 8, triggered: false }
+  state.traps = [trap]
+  state.tiles[4] = state.tiles[5] = '#..............#'
+  state.blocks = []
+  state.puzzles = []
+  clearEnemies(state)
+  me.position = { x: 5, y: 4 }
+  engine.syncVitals(run, 'p1', true)
+  assert.equal(engine.attemptMove(run, 'p1', 0, 1).trapEvent?.type, 'arrow')
+  return { ...ctx, trap }
+}
+
+function flight(run, ms) {
+  const events = []
+  for (; ms > 0; ms -= 50) events.push(...game.engine.tickWorld(run, Math.min(ms, 50)))
+  return events
+}
+
+test('flèches : une paroi, un couloir libre et une esquive latérale, jamais sur la première carte', () => {
+  const { data } = game
+  let lanes = 0
+  for (let i = 0; i < 80; i++) seeded(i, () => {
+    const { state, run } = heroOn(data.MAP_ORDER[1 + i % 16])
+    assert.ok(!run.world.maps[data.MAP_ORDER[0]].traps.some(t => t.type === 'arrow'))
+    for (const t of state.traps.filter(t => t.type === 'arrow')) {
+      lanes++
+      const { dx, dy } = t.dir
+      assert.equal(state.tiles[t.from.y - dy][t.from.x - dx], '#')
+      assert.ok(t.length >= 4 && t.length <= 8)
+      assert.ok([-1, 1].some(sign => state.tiles[t.y + sign * dx][t.x + sign * dy] === '.'))
+      for (let j = 0; j < t.length; j++) assert.equal(state.tiles[t.from.y + j * dy][t.from.x + j * dx], '.')
+    }
+  })
+  assert.ok(lanes >= 5, lanes + ' couloirs')
+})
+
+test('flèches : déclic, trois tirs traversants et mortels, une blessure par personne et par tir', () => seeded(501, () => {
+  const { engine } = game
+  const { run, me, trap, state } = arrowLane()
+  const bo = engine.addPlayer(run, { name: 'Bo', classId: 'mage' })
+  clearEnemies(state)
+  bo.position = { x: 7, y: 5 }
+  bo.hp = 1
+  const hp = me.hp
+  flight(run, 649)
+  assert.equal(trap.volley.step, -1)
+  assert.equal(me.hp, hp)
+  const events = flight(run, 2500)
+  assert.equal(events.filter(e => e.type === 'arrowShot').length, 3)
+  const hits = events.filter(e => e.type === 'trapHit')
+  assert.deepEqual(hits.filter(e => e.pid === 'p1').map(e => e.trap.hpLost), Array(3).fill(Math.floor(hp / 10)))
+  assert.ok(hits.some(e => e.pid === bo.id && e.trap.fell))
+  assert.equal(trap.volley, undefined)
+  assert.ok(trap.triggered)
+}))
+
+test('flèches : un pas de côté suffit, même si les trois projectiles arrivent', () => seeded(503, () => {
+  const { engine } = game
+  const { me, run, trap } = arrowLane()
+  const hp = me.hp
+  assert.ok(engine.attemptMove(run, 'p1', 0, -1).ok)
+  const events = flight(run, 2600)
+  assert.equal(events.filter(e => e.type === 'arrowShot').length, 3)
+  assert.equal(me.hp, hp)
+  assert.equal(trap.volley, undefined)
+  assert.equal(engine.attemptMove(run, 'p1', 0, 1).trapEvent, null)
+}))
+
+test('flèches : écart, mur, retour sur un projectile et reprise en pleine salve', () => seeded(502, () => {
+  const { engine } = game
+  const { run, me, trap } = arrowLane()
+  const hp = me.hp
+  assert.ok(engine.attemptMove(run, 'p1', 0, -1).ok)
+  flight(run, 950)
+  assert.equal(me.hp, hp)
+  assert.equal(trap.volley.arrows[0].x, 5)
+  const hit = engine.attemptMove(run, 'p1', 0, 1)
+  assert.equal(hit.trapEvent?.hpLost, Math.floor(hp / 10), 'revenir dans le tir blesse immédiatement')
+  const copy = engine.hydrateRun(saved(run))
+  const floor = engine.currentMapState(copy, 'p1')
+  assert.deepEqual(floor.traps[0].volley, trap.volley)
+  const broken = saved(copy)
+  broken.world.maps[me.mapId].traps[0].volley.arrows[0].hit = null
+  assert.equal(engine.currentMapState(engine.hydrateRun(broken), 'p1').traps.length, 0)
+  floor.tiles[5] = '#...#..........#'
+  copy.players.p1.position = { x: 6, y: 5 }
+  const events = flight(copy, 2500)
+  assert.equal(events.filter(e => e.type === 'arrowShot').length, 2)
+  assert.ok(!events.some(e => e.type === 'trapHit'))
+  assert.equal(floor.traps[0].volley, undefined)
+}))
+
 test('rocher : la dalle à trois ou quatre cases de la voûte d’où il tombe, dans un couloir quand la carte en a un', () => {
   const { engine, data } = game
   let checked = 0

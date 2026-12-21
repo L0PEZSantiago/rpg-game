@@ -14,6 +14,7 @@
 //          voûte quelques cases plus loin, puis roule droit vers la dalle et au-delà, jusqu'à se
 //          fracasser contre une paroi. Il enlève la moitié de leur vie à ceux qu'il rattrape : il faut
 //          sortir de sa course.
+//   arrow  meurtrière : la dalle révèle la ligne de tir, puis trois flèches la parcourent.
 //   snare  piège à mâchoires (campagnes à plusieurs seulement) : il se referme sur la jambe de celui
 //          qui marche dessus, qui ne peut plus bouger tant qu'un allié n'est pas venu l'ouvrir.
 
@@ -49,6 +50,15 @@ export const TRAP_TYPES = {
     triggerText: 'Un rocher se décroche de la voûte et roule droit sur toi : sors de sa course !',
     hitText: 'Le rocher te passe dessus !',
   },
+  arrow: {
+    id: 'arrow',
+    label: 'Salve de flèches',
+    icon: '/assets/Icons/gear/bow.png',
+    damagePercent: 0.1,
+    shots: 3,
+    chance: 0.45,
+    range: 8,
+  },
   snare: {
     id: 'snare',
     label: 'Piège à mâchoires',
@@ -71,7 +81,10 @@ export const TRAP_TIMING = Object.freeze({
   flameStagger: 500,
   /** Un rocher met `boulderFall` à toucher le sol, puis avance d'une case tous les `boulderStep` (le héros court à 190). */
   boulderFall: 650,
-  boulderStep: 280,
+  boulderStep: 180,
+  arrowWarning: 650,
+  arrowStep: 100,
+  arrowInterval: 400,
   /** Un mur de herse reste abattu ce temps ; il tremble pendant les dernières `gateWarning`. */
   gateClosed: 20000,
   gateWarning: 3000,

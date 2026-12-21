@@ -397,14 +397,15 @@ for (const [seed, difficulty, classes] of [
 ]) {
   test(`${classes.length} joueurs automatiques vivent dans la même campagne (${classes.join(', ')}, ${difficulty})`, () => {
     const { engine } = game
-    // Trois tirages : les règles sont vérifiées à chaque pas de chacun ; ce que les joueurs ont vécu
+    // À quatre, six tirages pour couvrir aussi les étages où les robots butent sur un puzzle.
+    // Les règles sont vérifiées à chaque pas de chacun ; ce que les joueurs ont vécu
     // (étages différents, combats en même temps, cartes visitées) se juge sur l'ensemble, parce
     // qu'un tirage isolé peut très bien les garder tous sur la première carte.
     const floorsBest = new Map()
     let apart = 0
     let simultaneousFights = 0
     let fights = 0
-    const SEEDS = [seed, seed + 100, seed + 200]
+    const SEEDS = Array.from({ length: classes.length === 4 ? 6 : 3 }, (_, i) => seed + i * 100)
     for (const draw of SEEDS) {
       seeded(draw, () => {
         const newCampaign = () => {

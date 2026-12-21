@@ -71,6 +71,12 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
         } else if (family === 'coop') {
           assert.equal(state.coop?.kind, name, label)
           assert.ok(near(me.position, state.coop.gate) <= 3, `${label} : posé près de la herse`)
+        } else if (family === 'trap') {
+          assert.ok(state.traps.some(t => t.type === name && near(me.position, t) === 1), label)
+        } else if (tool.id === 'switchback') {
+          assert.ok(state.obstacles.some(o => o.kind === 'rock' && o.lane.length === 6 && near(me.position, o) <= 3), label)
+        } else if (tool.id === 'paving') {
+          assert.ok(state.puzzles.some(p => p.plates.length === 3 && near(me.position, { x: p.rune[0], y: p.rune[1] }) <= 3), label)
         } else if (tool.id === 'snare') {
           const trap = state.traps.find((entry) => entry.type === 'snare')
           assert.ok(trap && near(me.position, trap) === 1, `${label} : le piège est sur la case voisine`)

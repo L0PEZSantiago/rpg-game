@@ -159,6 +159,10 @@ export function testTools(engine) {
     {
       title: 'Cartes et lieux',
       tools: [
+        { id: 'trap:arrow', label: 'Salve de flèches', hint: 'Déclenche la dalle voisine et esquive de côté.' },
+        { id: 'trap:boulder', label: 'Rocher lancé', hint: 'Déclenche la chute du rocher à côté de toi.' },
+        { id: 'switchback', label: 'Rigole à virages', hint: 'Fais rouler la pierre jusqu’à la dalle.' },
+        { id: 'paving', label: 'Dallage à trois blocs', hint: 'Trois plaques à enfoncer près de la rune.' },
         { id: 'wardrobe', label: 'Essayage des huit classes', hint: 'Essaie les armes et les tenues sans modifier ton sac.' },
         { id: 'gearGallery', label: 'Catalogue d’équipement', hint: 'Toutes les pièces par rareté et par emplacement.' },
         { id: 'atlas', label: 'Caméra et mini-carte', hint: 'Ouvre le plan avec le champ de la caméra et les alliés, sans dévoiler l’étage.' },
@@ -221,6 +225,29 @@ export function runTestTool(ctx, id) {
   if (run.combats?.length) return fail('Pas pendant un combat.')
   const [family, name] = String(id).split(':')
   const many = engine.isGroupCampaign(run)
+
+  if (family === 'trap' && ['arrow', 'boulder'].includes(name)) {
+    let target
+    const state = rerollFloor(ctx, MAP_ORDER[2], floor => {
+      target = floor.traps.find(t => t.type === name && standNear(ctx, t, 1, { exact: true }))
+      return Boolean(target)
+    })
+    if (!state) return fail('Aucun couloir libre sur cet étage.')
+    const side = target.x > me.position.x ? 'à droite' : target.x < me.position.x ? 'à gauche' : target.y > me.position.y ? 'en bas' : 'en haut'
+    return ok(`Dalle juste ${side}.`)
+  }
+  if (id === 'switchback') {
+    const state = rerollFloor(ctx, MAP_ORDER[15], floor => {
+      const rock = floor.obstacles.find(o => o.kind === 'rock' && o.lane.length > 3)
+      return rock && standNear(ctx, rock)
+    })
+    return state ? ok('Rigole à deux virages.') : fail('Rigole introuvable.')
+  }
+  if (id === 'paving') {
+    const state = rerollFloor(ctx, MAP_ORDER[15], floor => floor.puzzles.some(puzzle =>
+      puzzle.plates.length === 3 && standNear(ctx, { x: puzzle.rune[0], y: puzzle.rune[1] })))
+    return state ? ok('Trois plaques près de la rune.') : fail('Dallage introuvable.')
+  }
 
   if (id === 'wardrobe' || id === 'gearGallery') return { ...ok('Arsenal ouvert.'), openWardrobe: true, gallery: id === 'gearGallery' }
   if (id === 'atlas') {

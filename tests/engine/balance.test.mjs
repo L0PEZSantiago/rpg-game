@@ -633,17 +633,20 @@ test('en difficile et en hardcore aussi : comme avant au début, puis un cran de
   const { data } = game
   // hardcore : la mort y est définitive et le premier boss arrête presque toutes les campagnes ; pour
   // mesurer la suite, le simulateur laisse la campagne continuer (le combat reste compté comme perdu)
+  // Les nouveaux tracés changent les rencontres. Sur six campagnes par classe, le gain
+  // en difficile varie de plusieurs points. Prolonger les deux séries sans changer les seuils.
+  const campaigns = (first) => [first, first + 101, ...Array.from({ length: 16 }, (_, i) => first + (i + 1) * 1000)]
   const cases = [
     // en hardcore la mort est définitive : le danger d'un combat y monte à peine, la marche passe par la durée
     // (dernières valeurs : le danger de fin de parcours — mesuré 37,6 % contre 27,4 % sur les trois cartes d'avant en
     // 5,5 tours ; avec l'attaque d'avant, 35,2 % et un recul de 5,8 points à la carte 12)
-    ['difficile', { difficulte: 'hard' }, [606, 707, 1606, 2606, 3606, 4606], { turns: 2.6, lost: 0.2 }, { slack: 0.1, lateSlack: 0.01, overall: 0.1 }, 0.7, { gain: 0.09, turnsMax: 5.95 }],
+    ['difficile', { difficulte: 'hard' }, campaigns(606), { turns: 2.6, lost: 0.2 }, { slack: 0.1, lateSlack: 0.01, overall: 0.1 }, 0.7, { gain: 0.09, turnsMax: 5.95 }],
     // (en hardcore on ne compte que les combats gagnés, et le joueur automatique en perd beaucoup sur les
     // dernières cartes : la durée moyenne y saute d'une carte à l'autre, d'où une marge plus large)
     // (sept campagnes par classe : avec cinq, la seizième carte n'avait que 66 combats et sa moyenne sautait ;
     // dix depuis le 2026-12-11 : les boss de fin frappant moins fort, il atteint plus souvent les deux dernières
     // cartes, jugées à leur tour, et avec sept la dix-septième n'avait que 93 combats)
-    ['hardcore', { difficulte: 'hardcore', immortel: true }, [808, 909, 1808, 2808, 3808, 4808, 5808, 6808, 7808, 8808], { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2, { gain: 0.03, turnsMax: 6.7 }],
+    ['hardcore', { difficulte: 'hardcore', immortel: true }, campaigns(808), { turns: 3.2, lost: 0.26 }, { slack: 0.07, overall: 0.015, blocks: false }, 1.2, { gain: 0.03, turnsMax: 6.7 }],
     // (hardcore : mesuré 32,4 % contre 27,9 % sur les trois cartes d'avant en 6,3 tours ; avec l'attaque d'avant, 28,4 %)
   ]
   for (const [name, options, seeds, first, danger, turnsSlack, late] of cases) {

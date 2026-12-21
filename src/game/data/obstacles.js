@@ -189,10 +189,12 @@ export const PUZZLE_PATTERNS = Object.freeze([
   Object.freeze({ id: 'lesson', from: 0, tiles: Object.freeze(['  ..', '#X:.', ' eU*']) }),
   // la même sans mur dans le dos du bloc : on le pousse deux fois
   Object.freeze({ id: 'nudge', from: 0, tiles: Object.freeze(['  ..', '.X:.', ' eU*']) }),
-  // la paire : deux blocs dos au mur, deux plaques ; à deux, l'un tient la plaque ronde
-  Object.freeze({ id: 'pair', from: 3, tiles: Object.freeze(['#X:_.', '#Y:U.', ' *e  ']) }),
-  // le trio : deux blocs à tirer, un à pousser entre les deux
-  Object.freeze({ id: 'trio', from: 8, tiles: Object.freeze(['#X:_.', '#U:Y.', '#X:_.', ' *e  ']) }),
+  // Les deux blocs se gênent. Il faut dégager une case avant de remplir l’angle.
+  Object.freeze({ id: 'pair', from: 2, tiles: Object.freeze(['_XY', 'U::', '.*e']) }),
+  Object.freeze({ id: 'elbow', from: 4, tiles: Object.freeze(['XU_', 'Y::', '.*e']) }),
+  // Faire passer trois blocs par le centre sans condamner le retour vers la rune.
+  Object.freeze({ id: 'trio', from: 8, tiles: Object.freeze(['U_:.', '_::.', 'YXX*', ' e  ']) }),
+  Object.freeze({ id: 'cross', from: 10, tiles: Object.freeze([':__.', '::U.', 'XYX*', ' e  ']) }),
 ])
 
 /**

@@ -65,7 +65,7 @@ export const ROOMS = [
  *   F  pont de cordes : il se rompt derrière celui qui le passe
  *   N  galerie obscure                 T  brasero, où prendre du feu
  *   K  porte runique (la clé se gagne sur l'étage)
- *   O  rocher lourd, à pousser le long de sa rigole jusqu'à la dalle _ : elle lève la herse H
+ *   O  rocher lourd, à pousser le long de sa rigole (:) jusqu'à la dalle _ : elle lève la herse H
  *   L  levier (du pont-levis ou de la grille de la zone)
  *   X  bloc de pierre, Y  grosse caisse : on les pousse et on les tire sur le dallage  :  de la zone
  *   _  plaque (dans une zone à blocs : un bloc l'enfonce, ou un joueur quand on est plusieurs)
@@ -105,7 +105,9 @@ export const ZONES = [
   // le pont de cordes : l'îlot où il mène, et l'éboulis par où l'on en ressort
   { id: 'ropes', from: 2, tiles: ['c,F...', ',,~...', '#R....', '......'] },
   // le rocher lourd : le pousser jusqu'à la dalle lève la herse
-  { id: 'boulder', from: 2, tiles: ['c,H...', '###...', '_,O...', '##....'] },
+  { id: 'boulder', from: 2, until: 6, tiles: ['c,H...', '###...', '_:O...', '##....'] },
+  // Après la leçon en ligne droite, deux virages obligent à repasser derrière le rocher.
+  { id: 'switchback', from: 6, tiles: ['c,H...', '###:O.', '_:::..', '##....'] },
   // les deux haies : une réserve derrière deux rangs de ronces
   { id: 'hedge', from: 2, tiles: ['c,B,B.', 'm,###.', '###...', '......'] },
   // le donjon : un pont-levis dont le levier est dedans, une fissure derrière
@@ -139,12 +141,12 @@ export const ZONES = [
   { id: 'blocked', from: 4, tiles: ['cvH...', '###*..', 'XRU...', '##....'] },
   // le mur qui s'ouvre : rien n'annonce la chambre, derrière
   { id: 'hidden', from: 5, tiles: ['U#cgS.', ':###..', 'X*....', '......'] },
-  // la caisse dans l'angle : la tirer, la tirer encore, puis la pousser — un coffre sort du sol
-  { id: 'riser', from: 7, tiles: ['Y:....', '#:e*..', '#U....', '##....'] },
+  // Deux blocs à extraire du coin, un seul couloir pour les amener aux plaques.
+  { id: 'riser', from: 7, tiles: ['YX_U..', '#:::..', '##:e*.', '#.....'] },
   // les trois plaques
-  { id: 'trio', from: 10, tiles: ['X:U...', '_:Y*..', 'X:_e..', '##....'] },
+  { id: 'trio', from: 10, tiles: ['YX:...', ':X:*..', '__Ue..', '##....'] },
   // la toile en travers : la trancher, puis tirer le bloc
-  { id: 'webbed', from: 13, tiles: ['cgH...', '###*..', 'XWU...', '##....'] },
+  { id: 'webbed', from: 13, tiles: ['cgH...', '##_U*.', 'YX:W..', '##....'] },
 ]
 
 /** Les cases de porte d'une zone, dans son dessin (quart en haut à gauche) : à droite, puis en bas. */

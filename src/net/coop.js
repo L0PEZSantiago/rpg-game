@@ -22,7 +22,7 @@ import { newRoomCode } from './transports.js'
  * 3 : en combat de groupe, un seul joueur a la main à la fois (`turnOf`, `order`) ; avis d'échange.
  * Hôte et invités doivent lire la campagne pareil : une autre version est refusée poliment.
  */
-export const PROTOCOL = 6
+export const PROTOCOL = 7
 
 /** Taille au-delà de laquelle une fiche de personnage reçue d'un invité n'est même pas examinée. */
 const SHEET_MAX_CHARS = 400000

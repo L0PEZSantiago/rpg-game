@@ -192,19 +192,27 @@ test('les zones à obstacles respectent leurs règles de dessin', () => {
       }))
     }
     const count = (mark) => [...zone.tiles.join('')].filter((entry) => entry === mark).length
-    // un levier commande un pont-levis ou une grille ; un rocher a sa dalle en ligne droite, et une herse
+    // un levier commande un pont-levis ou une grille ; un rocher a un trajet continu vers sa dalle, et une herse
     if (count('L')) assert.ok(count('D') + count('G') >= 1, `${label} : le levier commande quelque chose`)
     if (count('D')) assert.equal(count('L'), 1, `${label} : un pont-levis a son levier`)
     if (count('N')) assert.ok(count('T') >= 1, `${label} : une galerie obscure a son brasero`)
     if (count('O')) {
       assert.deepEqual([count('O'), count('_'), count('H')], [1, 1, 1], `${label} : un rocher, une dalle, une herse`)
       const find = (mark) => { const y = zone.tiles.findIndex((row) => row.includes(mark)); return { x: zone.tiles[y].indexOf(mark), y } }
-      const rock = find('O')
-      const plate = find('_')
-      assert.ok(rock.x === plate.x || rock.y === plate.y, `${label} : la rigole est droite`)
-      // de quoi se tenir derrière le rocher pour le pousser
-      const behind = { x: rock.x + Math.sign(rock.x - plate.x), y: rock.y + Math.sign(rock.y - plate.y) }
-      assert.equal(at(behind.x, behind.y), '.', `${label} : on peut se placer derrière le rocher`)
+      const route = [find('O')]
+      while (route.length <= count(':') + 1) {
+        const last = route.at(-1)
+        const steps = AROUND.filter(([dx, dy]) => {
+          const x = last.x + dx
+          const y = last.y + dy
+          return [':', '_'].includes(at(x, y)) && !route.some(cell => cell.x === x && cell.y === y)
+        })
+        assert.equal(steps.length, 1, label + ' : rigole continue sans embranchement')
+        const [[dx, dy]] = steps
+        assert.ok(['.', ':', 'O'].includes(at(last.x - dx, last.y - dy)), label + ' : emplacement du pousseur')
+        route.push({ x: last.x + dx, y: last.y + dy })
+      }
+      assert.deepEqual(route.at(-1), find('_'))
     }
   }
   // toute la table du cahier des charges est dessinée quelque part
@@ -1325,6 +1333,36 @@ test('une porte runique : sa clé se gagne sur l’étage — l’événement re
   onZone('runes', ({ run, state }) => {
     engine.tickWorld(run, 100)
     assert.equal(state.runeKey, true)
+  })
+})
+
+test('la rigole à deux virages impose de contourner le rocher et se reprend en chemin', () => {
+  const { engine } = game
+  onZone('switchback', ({ run, state, me, at }) => {
+    const rock = gearAt(state, at(4, 1), 'rock')
+    const slab = gearAt(state, at(2, 0), 'slab')
+    assert.deepEqual(rock.lane, [[4, 1], [3, 1], [3, 2], [2, 2], [1, 2], [0, 2]].map(([x, y]) => at(x, y)))
+    const right = at(5, 1).x - at(4, 1).x
+    const down = at(3, 2).y - at(3, 1).y
+    place(me, at(5, 1))
+    const step = (x, y) => engine.attemptMove(run, me.id, x * right, y * down)
+    assert.equal(step(-1, 0).pushed, true)
+    assert.ok(step(-1, 0).ok)
+    assert.equal(step(-1, 0).ok, false)
+    assert.ok(step(0, -1).ok && step(-1, 0).ok)
+    assert.equal(step(0, 1).pushed, true)
+    assert.equal(slab.open, false)
+    const loaded = engine.hydrateRun(saved(run))
+    const copy = engine.currentMapState(loaded, me.id).obstacles.find(o => o.id === rock.id)
+    assert.deepEqual(copy.lane, rock.lane)
+    assert.equal(copy.at, 2)
+    assert.ok(step(1, 0).ok && step(0, 1).ok && step(0, 1).ok)
+    for (let i = 0; i < 3; i++) {
+      assert.equal(slab.open, false)
+      assert.equal(step(-1, 0).pushed, true)
+      assert.ok(step(-1, 0).ok)
+    }
+    assert.ok(slab.open && rock.set)
   })
 })
 
