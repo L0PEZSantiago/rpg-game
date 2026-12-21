@@ -551,7 +551,7 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   const { engine } = game
   const trial = await game.load('/src/ui/fx/reflexTrial.js')
   const sfx = await game.load('/src/ui/audio/sfx.js')
-  for (const sound of ['fx-charge', 'rumble', 'fx-aegis', 'fx-clang', 'deny', 'whoosh', 'crash']) assert.ok(sfx.SFX_NAMES.includes(sound), `le bruitage « ${sound} » existe`)
+  for (const sound of ['fx-charge', 'rumble', 'fx-aegis', 'fx-clang', 'deny', 'crash']) assert.ok(sfx.SFX_NAMES.includes(sound), `le bruitage « ${sound} » existe`)
 
   // au bon moment : le cercle touche la cible dans la durée que le moteur accorde, jamais au même instant
   const duration = engine.QTE_RULES.timingMs
@@ -600,84 +600,70 @@ test('l’épreuve à l’écran : le bon moment se juge à la milliseconde prè
   }
   assert.ok(trial.arrowPlan({ ...engine.meteorRain(14, 2) }).travel < trial.arrowPlan({ ...engine.meteorRain(10, 1) }).travel, 'ils tombent plus vite en dernière phase')
 
-  // dans la scène : le sol brûle partout sauf là où se tient le héros, et le couloir sûr ne s'éteint qu'au début de sa marge
-  for (const [phase, count] of [[1, 10], [2, 14]]) {
-    for (let n = 0; n < 40; n += 1) {
-      const plan = trial.arrowPlan({ ...engine.meteorRain(count, phase), lead: engine.QTE_RULES.arrowLeadMs })
-      const stage = trial.rainStage(plan)
-      assert.ok(trial.ARROW_LANES.includes(stage.start) && stage.start !== plan.arrows[0].dir, 'le héros ne part pas du premier couloir sûr')
-      assert.equal(stage.waves.length, count)
-      let lane = stage.start
-      stage.waves.forEach((wave, index) => {
-        const arrow = plan.arrows[index]
-        assert.deepEqual([wave.safe, wave.openAt, wave.hitAt], [arrow.dir, arrow.at - plan.window, arrow.at + plan.window], 'la marge du jugement, ni plus ni moins')
-        assert.equal(wave.landAt, arrow.at, 'la roche touche le sol au milieu de la marge : appuyer à l’impact, c’est appuyer juste')
-        assert.equal(wave.struck, lane, 'le météore tombe là où se tenait le héros, et nulle part ailleurs')
-        assert.notEqual(wave.struck, wave.safe, 'jamais sur le couloir sûr')
-        // avant sa marge, le couloir sûr brûle encore : y bondir trop tôt, c'est se brûler
-        assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - 1), `météore ${index} : le couloir sûr brûle jusqu’à sa marge`)
-        assert.ok(trial.laneBurning(stage, wave.safe, wave.openAt - plan.early), 'et pendant toute la zone du « trop tôt »')
-        // pendant la marge : le couloir sûr est éteint, les deux autres brûlent ; celui du héros tient jusqu'à l'impact
-        for (const time of [wave.openAt, arrow.at, wave.hitAt]) {
-          assert.ok(!trial.laneBurning(stage, wave.safe, time), 'éteint pendant la marge')
-          for (const other of trial.ARROW_LANES) if (other !== wave.safe && other !== lane) assert.ok(trial.laneBurning(stage, other, time), `le couloir ${other} brûle`)
-        }
-        for (const time of [wave.openAt, wave.landAt - 1]) assert.ok(!trial.laneBurning(stage, lane, time), 'le couloir du héros tient jusqu’à l’impact')
-        // l'impact embrase le couloir quitté
-        assert.ok(trial.laneBurning(stage, lane, wave.landAt), 'le couloir quitté s’embrase à l’impact')
-        lane = wave.safe
-      })
-      assert.ok(!trial.laneBurning(stage, lane, stage.endAt - 1), 'le dernier abri tient jusqu’au bout')
-      assert.ok(stage.endAt <= engine.qteDuration({ kind: 'arrows', arrows: plan.arrows.map((arrow) => arrow.dir), times: plan.arrows.map((arrow) => arrow.at) }), 'le sol retombe dans la durée de l’épreuve')
-      for (const lane of trial.ARROW_LANES) assert.ok(!trial.laneBurning(stage, lane, stage.endAt), 'tout est éteint à la fin')
-    }
-  }
-  // le héros va là où l'on appuie : un bond dans la marge esquive, hors de la marge on se brûle ou c'est libre
+  // à l'écran (l'utilisateur, le 2026-12-21 : « que l'on voie les flèches arriver, à la guitar hero […] l'ancien
+  // système avec les touches qui arrivent d'en haut, et on doit cliquer au bon moment quand elle arrive ») :
+  // chaque météore tombe du haut de la scène sur sa dalle, à vitesse constante, et y est à son instant
+  for (const name of ['rainStage', 'laneBurning', 'judgeHop', 'RAIN_STAGE']) assert.equal(trial[name], undefined, `${name} : plus de sol qui brûle ni de couloir sûr à deviner`)
   for (const [phase, count] of [[1, 10], [2, 14]]) {
     for (let n = 0; n < 20; n += 1) {
       const plan = trial.arrowPlan({ ...engine.meteorRain(count, phase), lead: engine.QTE_RULES.arrowLeadMs })
-      const stage = trial.rainStage(plan)
-      /** Joue la pluie : `moves` = [instant, couloir] ; rend le tableau des météores et le couloir final. */
-      const play = (moves) => {
-        const played = []
-        let lane = stage.start
-        for (const [time, dir] of [...moves].sort((a, b) => a[0] - b[0])) {
-          for (const index of trial.missedArrows(plan, played, time)) played[index] = 'hit'
-          const result = trial.judgeHop(plan, stage, played, lane, dir, time)
-          if (result && played[result.index] === undefined) played[result.index] = result.ok ? 'ok' : 'hit'
-          lane = dir
-        }
-        for (const index of trial.missedArrows(plan, played, plan.total + 1)) played[index] = 'hit'
-        return { played, lane, dodged: played.filter((entry) => entry === 'ok').length }
+      const beyond = trial.noteOvershoot(plan)
+      assert.ok(beyond > 1 && beyond < 1.2, `il ne dépasse sa dalle que d’un rien (${beyond})`)
+      for (const arrow of plan.arrows) {
+        assert.equal(trial.noteProgress(plan, arrow, arrow.at - plan.travel - 1), null, 'pas encore à l’écran')
+        assert.equal(trial.noteProgress(plan, arrow, arrow.at - plan.travel), 0, 'il entre par le haut')
+        assert.equal(trial.noteProgress(plan, arrow, arrow.at), 1, 'sur sa dalle à son instant : appuyer quand il s’y pose, c’est appuyer juste')
+        assert.ok(Math.abs(trial.noteProgress(plan, arrow, arrow.at - plan.travel / 2) - 0.5) < 1e-9, 'à vitesse constante')
+        assert.ok(Math.abs(trial.noteProgress(plan, arrow, arrow.at + plan.window) - beyond) < 1e-9, 'à la fin de sa marge, là où il s’arrête')
+        // on le voit venir de loin : toute sa marge tient dans le dernier cinquième de sa chute
+        assert.ok(trial.noteProgress(plan, arrow, arrow.at - plan.window) > 0.8)
       }
-      // à l'impact, pile : tout esquivé — de même au tout début et à la toute fin de la marge
-      for (const shift of [0, -plan.window, plan.window]) {
-        assert.equal(play(stage.waves.map((wave) => [wave.landAt + shift, wave.safe])).dodged, count, `décalage ${shift} ms`)
-      }
-      // un rien trop tard, la roche l'a écrasé ; un rien trop tôt, le couloir brûlait encore
-      assert.equal(play(stage.waves.map((wave) => [wave.hitAt + 1, wave.safe])).dodged, 0, 'trop tard')
-      assert.equal(play(stage.waves.map((wave) => [wave.openAt - 1, wave.safe])).dodged, 0, 'trop tôt')
-      // sans bouger : rien d'esquivé, et le héros n'a pas quitté son couloir (personne ne le déplace)
-      assert.deepEqual([play([]).dodged, play([]).lane], [0, stage.start])
-      // un bond avant que le sol s'embrase est libre : il ne coûte aucun météore
-      const idle = trial.ARROW_LANES.find((lane) => lane !== stage.start && lane !== plan.arrows[0].dir)
-      assert.equal(trial.judgeHop(plan, stage, [], stage.start, idle, trial.RAIN_STAGE.igniteMs - 1), null)
-      // sauter dans le feu loin de toute marge : brûlé, le prochain météore est perdu
-      assert.deepEqual(trial.judgeHop(plan, stage, [], stage.start, idle, trial.RAIN_STAGE.igniteMs + 1), { index: 0, ok: false, burn: true })
-      // appuyer sur son propre couloir hors marge ne fait rien
-      assert.equal(trial.judgeHop(plan, stage, [], stage.start, stage.start, trial.RAIN_STAGE.igniteMs + 1), null)
-      // manqué de peu, on rejoint en retard le couloir éteint : libre, le météore suivant reste jouable
-      const late = [[stage.waves[0].hitAt + 40, stage.waves[0].safe], ...stage.waves.slice(1).map((wave) => [wave.landAt, wave.safe])]
-      assert.equal(play(late).dodged, count - 1, 'un seul météore perdu')
-      // marteler les touches : chaque bond au hasard se paie
-      const mash = []
-      for (let time = 600; time < plan.total; time += 90) mash.push([time, trial.ARROW_LANES[(mash.length * 7 + n) % 4]])
-      assert.ok(play(mash).dodged <= count * 0.35, `marteler n’esquive presque rien (${play(mash).dodged} sur ${count})`)
+      // plusieurs météores à l'écran à la fois, jamais une foule : on lit le suivant pendant qu'on joue celui-ci
+      const shown = (time) => plan.arrows.filter((arrow) => { const at = trial.noteProgress(plan, arrow, time); return at !== null && at <= beyond }).length
+      const crowd = Math.max(...plan.arrows.map((arrow) => shown(arrow.at)))
+      assert.ok(crowd >= 2 && crowd <= 4, `${crowd} météores à l’écran au plus`)
     }
   }
-  // (une pluie d'avant, où un couloir revient deux fois de suite : le héros y est déjà, rien ne l'en chasse)
-  const old = trial.rainStage(trial.arrowPlan({ arrows: ['left', 'left', 'up'], times: [1800, 2400, 3000], beat: 600 }))
-  assert.deepEqual([old.start, old.waves[0].struck, old.waves[1].struck, trial.laneBurning(old, 'left', 2400)], ['down', 'down', null, false])
+  // le héros va là où l'on appuie, et seul l'appui est jugé : la bonne flèche, quand le météore est sur sa dalle
+  for (const [phase, count] of [[1, 10], [2, 14]]) {
+    for (let n = 0; n < 20; n += 1) {
+      const plan = trial.arrowPlan({ ...engine.meteorRain(count, phase), lead: engine.QTE_RULES.arrowLeadMs })
+      /** Joue la pluie : `moves` = [instant, flèche] ; rend le tableau des météores et ceux qu'on a brisés. */
+      const play = (moves) => {
+        const played = []
+        for (const [time, dir] of [...moves].sort((a, b) => a[0] - b[0])) {
+          for (const index of trial.missedArrows(plan, played, time)) played[index] = 'hit'
+          const result = trial.judgeArrow(plan, played, dir, time)
+          if (result && played[result.index] === undefined) played[result.index] = result.ok ? 'ok' : 'hit'
+        }
+        for (const index of trial.missedArrows(plan, played, plan.total + 1)) played[index] = 'hit'
+        return { played, broken: played.filter((entry) => entry === 'ok').length }
+      }
+      // sur la dalle, pile : tout brisé — de même au tout début et à la toute fin de la marge
+      for (const shift of [0, -plan.window, plan.window]) {
+        assert.equal(play(plan.arrows.map((arrow) => [arrow.at + shift, arrow.dir])).broken, count, `décalage ${shift} ms`)
+      }
+      // un rien trop tard, il a touché ; un rien trop tôt aussi (on n'appuie pas « à peu près »)
+      assert.equal(play(plan.arrows.map((arrow) => [arrow.at + plan.window + 1, arrow.dir])).broken, 0, 'trop tard')
+      assert.equal(play(plan.arrows.map((arrow) => [arrow.at - plan.window - 1, arrow.dir])).broken, 0, 'trop tôt')
+      // sans appuyer : rien de brisé
+      assert.equal(play([]).broken, 0)
+      // la mauvaise flèche au bon instant : rien non plus
+      const other = (dir) => trial.ARROW_LANES[(trial.ARROW_LANES.indexOf(dir) + 1) % 4]
+      assert.equal(play(plan.arrows.map((arrow) => [arrow.at, other(arrow.dir)])).broken, 0, 'mauvaise flèche')
+      // se promener d'un couloir à l'autre loin de tout météore ne coûte rien (plus de sol qui brûle)
+      const stroll = [[300, 'left'], [600, 'right'], [900, 'up']].filter(([time]) => time < plan.arrows[0].at - plan.early)
+      assert.ok(stroll.length >= 2)
+      assert.equal(play([...stroll, ...plan.arrows.map((arrow) => [arrow.at, arrow.dir])]).broken, count, 'bouger avant la pluie est libre')
+      // manqué de peu, l'appui en retard ne coûte que ce météore-là : le suivant reste jouable
+      const late = [[plan.arrows[0].at + plan.window + 40, plan.arrows[0].dir], ...plan.arrows.slice(1).map((arrow) => [arrow.at, arrow.dir])]
+      assert.equal(play(late).broken, count - 1, 'un seul météore perdu')
+      // marteler les touches : chaque appui au hasard se paie
+      const mash = []
+      for (let time = 600; time < plan.total; time += 90) mash.push([time, trial.ARROW_LANES[(mash.length * 7 + n) % 4]])
+      assert.ok(play(mash).broken <= count * 0.35, `marteler ne brise presque rien (${play(mash).broken} sur ${count})`)
+    }
+  }
   // (une épreuve sans `times`, d'une partie enregistrée avant : rythme régulier)
   assert.deepEqual(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).arrows.map((arrow) => arrow.at), [1500, 2300])
   assert.equal(trial.arrowPlan({ arrows: ['left', 'up'], beat: 800, lead: 1500 }).window, trial.ARROW_TRIAL.windowMaxMs, 'même lente, une pluie garde une marge serrée')
@@ -744,6 +730,13 @@ test('l’épreuve se joue dans la scène du combat : plus de fenêtre à part, 
   // les images : toutes celles que la scène appelle existent, faites par script
   const sheets = [...new Set([...`${stage}${combat}`.matchAll(/\/assets\/sprites\/trials\/([a-z_]+)\.svg/g)].map((match) => match[1]))]
   assert.ok(sheets.length >= 10, `${sheets.length} planches`)
+  // la pluie : un météore qui porte sa flèche et tombe sur sa dalle — plus de sol en feu, d'ombre ni d'anneau au sol
+  assert.ok(sheets.includes('note') && sheets.includes('slab') && sheets.includes('arrow'))
+  for (const gone of ['meteor', 'flames', 'shadow']) {
+    assert.ok(!sheets.includes(gone) && !existsSync(`./assets/sprites/trials/${gone}.svg`), `${gone}.svg n’est plus appelée ni sur le disque`)
+  }
+  assert.match(stage, /class="st__note st__timed"/, 'chaque météore est minuté sur l’horloge de l’épreuve')
+  assert.ok(!/st__fire|is-burning|st__shadow|judgeHop|rainStage/.test(stage), 'la scène ne dessine plus de couloir en feu')
   const script = readFileSync('./scripts/gen-trial-assets.mjs', 'utf8')
   for (const name of sheets) {
     assert.ok(existsSync(`./assets/sprites/trials/${name}.svg`), `${name}.svg est sur le disque`)

@@ -380,7 +380,7 @@ export const ADAPTIVE_BOSS = Object.freeze({
  *   combat.qte = { seq, kind, skillId, name, foe, turn, phase, for: [pid…], answers: { pid: réponse }, done?,
  *                  arrows?: ['left' | 'right' | 'up' | 'down'…], times?: l'instant (ms) où chaque météore arrive,
  *                  beat?: l'écart normal entre deux météores (ms) }
- *   réponse : 'perfect' | 'good' | 'miss' (timing) ; le nombre de météores esquivés (arrows)
+ *   réponse : 'perfect' | 'good' | 'miss' (timing) ; le nombre de météores brisés à temps (arrows)
  */
 export const QTE_ARROWS = Object.freeze(['left', 'right', 'up', 'down'])
 export const QTE_RULES = Object.freeze({
@@ -12541,9 +12541,9 @@ export function qteDuration(qte) {
 }
 
 /**
- * Une pluie de `count` météores à la phase `phase` du boss : la flèche de chacun, et l'instant où il
- * arrive — la flèche est celle du seul couloir où l'on est à l'abri à cet instant (voir `rainStage`
- * dans ui/fx/reflexTrial.js). Jamais deux fois la même de suite. Le rythme n'est pas régulier :
+ * Une pluie de `count` météores à la phase `phase` du boss : la flèche de chacun — celle du couloir où
+ * il tombe, sur laquelle on appuie quand il se pose sur sa dalle (voir ui/fx/reflexTrial.js) — et
+ * l'instant où il y est. Jamais deux fois la même de suite. Le rythme n'est pas régulier :
  * certains écarts sont serrés (deux météores coup sur coup) — jamais le premier, jamais deux de suite.
  */
 export function meteorRain(count, phase = 0) {
@@ -12556,8 +12556,9 @@ export function meteorRain(count, phase = 0) {
     if (quick.size >= Math.round(gaps * QTE_RULES.arrowQuickShare[tier])) break
     if (!quick.has(gap - 1) && !quick.has(gap + 1)) quick.add(gap)
   }
-  // Chaque météore chasse le héros de son couloir : jamais deux fois le même de suite. Et après un
-  // écart serré, jamais le couloir qu'il vient de quitter — son feu n'aurait pas le temps de retomber.
+  // Jamais deux fois le même couloir de suite : le héros, qui va là où l'on appuie, change de dalle à
+  // chaque météore. Et après un écart serré, jamais le couloir d'avant-dernier non plus : deux météores
+  // coup sur coup ne font pas un aller-retour.
   const arrows = []
   for (let n = 0; n < count; n += 1) {
     const barred = [arrows[n - 1], quick.has(n - 1) ? arrows[n - 2] : undefined]
@@ -12598,7 +12599,7 @@ export function openQte(run, pid) {
   return qte
 }
 
-/** La réponse de `pid` à l'épreuve `seq` de son combat : 'perfect' | 'good' | 'miss', ou le nombre de météores esquivés. */
+/** La réponse de `pid` à l'épreuve `seq` de son combat : 'perfect' | 'good' | 'miss', ou le nombre de météores brisés à temps. */
 export function answerQte(run, pid, seq, answer) {
   const qte = combatOf(run, pid)?.qte
   if (!qte || qte.done || qte.seq !== seq || !qte.for.includes(pid) || qte.answers[pid] !== undefined) {
@@ -12619,7 +12620,7 @@ function payEnemySkill(battle, skill) {
 /**
  * Une attaque annoncée qui se joue aux réflexes part enfin : chacun encaisse selon sa réponse à
  * l'épreuve (voir QTE_RULES). Au bon moment : l'attaque perd de sa force sur sa victime. Pluie de
- * météores : elle tombe sur tous ceux qui tiennent debout, un coup par météore qu'on n'a pas esquivé.
+ * météores : elle tombe sur tous ceux qui tiennent debout, un coup par météore qu'on n'a pas brisé à temps.
  */
 function releaseWithReflexes(run, victim, battle, skill) {
   const qte = battle.qte?.skillId === skill.id && battle.qte.turn === battle.turn ? battle.qte : null

@@ -10,20 +10,20 @@
  *     kind                'timing' — le boss prend son élan, son attaque part, un anneau se referme sur le
  *                                    repère du héros : on appuie quand il s'y pose — l'attaque touche à
  *                                    cet instant précis — et le héros esquive
- *                         'arrows' — pluie de météores : quatre couloirs au sol (← ↓ ↑ →). Le héros va là
- *                                    où l'on appuie, toujours, et personne d'autre ne le déplace. Le sol
- *                                    brûle partout sauf sous lui ; chaque météore lui tombe dessus, un
- *                                    seul couloir s'éteint juste avant : on y bondit à l'impact
+ *                         'arrows' — pluie de météores : quatre couloirs au sol (← ↓ ↑ →), une dalle dans
+ *                                    chacun. Chaque météore tombe du haut de la scène droit sur sa dalle,
+ *                                    sa flèche dessus : on appuie sur cette flèche quand il s'y pose.
+ *                                    Le héros va là où l'on appuie, et brise le météore s'il y est
  *     skill, foe          l'attaque (elle choisit ce qui part du boss) et le boss qui la lance
  *     name                le nom de l'attaque
  *     duration            ce que dure l'épreuve (ms)
  *     phase               la phase du boss (l'anneau se referme plus vite)
- *     arrows, times       ('arrows') le couloir sûr de chaque météore, l'instant du milieu de sa marge
+ *     arrows, times       ('arrows') le couloir de chaque météore, l'instant où il est sur sa dalle
  *     beat, lead          ('arrows') l'écart normal entre deux météores, le temps avant le premier
  *     answered            le joueur a déjà répondu (partie rouverte en pleine épreuve) : on attend seulement
  *   }
  *
- * Événement : `answer` (réponse, seq) — 'perfect' | 'good' | 'miss', ou le nombre de météores esquivés.
+ * Événement : `answer` (réponse, seq) — 'perfect' | 'good' | 'miss', ou le nombre de météores brisés.
  * Une seule fois, un instant après la fin : le verdict se lit avant que le combat reprenne.
  * Clavier : Espace ou Entrée (au bon moment) ; flèches, ZQSD ou WASD (météores).
  * Exposé au parent (les touches de l'épreuve, à la place de la barre d'actions) : press(couloir),
@@ -31,7 +31,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { playSfx } from '../audio/sfx.js'
-import { ARROW_KEYS, ARROW_LANES, RAIN_STAGE, arrowPlan, judgeHop, judgeTiming, laneBurning, missedArrows, rainStage, timingPlan } from '../fx/reflexTrial.js'
+import { ARROW_KEYS, ARROW_LANES, arrowPlan, judgeArrow, judgeTiming, missedArrows, noteOvershoot, noteProgress, timingPlan } from '../fx/reflexTrial.js'
 
 const props = defineProps({
   trial: { type: Object, required: true },
@@ -42,28 +42,31 @@ const emit = defineEmits(['answer'])
 const VERDICT_MS = 480
 /** Ce que le héros met à bondir d'un couloir à l'autre (ms) : assez vif pour suivre deux météores coup sur coup. */
 const DASH_MS = 90
+/** La taille d'un météore quand il entre par le haut de la scène, par rapport à celle qu'il a sur sa dalle. */
+const NOTE_FAR_SCALE = 0.6
+/** Le couloir où le héros attend la pluie. */
+const START_LANE = 'down'
+/** Ce que l'on attend encore après le dernier météore joué, pour voir son éclat avant le compte (ms). */
+const LAST_NOTE_MS = 240
 
 const timing = props.trial.kind !== 'arrows'
 const plan = timing
   ? timingPlan(props.trial.duration, Math.random, props.trial.phase)
   : arrowPlan({ arrows: props.trial.arrows, times: props.trial.times, beat: props.trial.beat, lead: props.trial.lead })
-const rain = timing ? null : rainStage(plan)
 /** Ce qui part du boss au « bon moment », selon l'attaque : il charge lui-même, une vague de feu, trois gueules. */
 const attack = { cerberus_rush: 'rush', cerberus_inferno: 'wave', cerberus_maw: 'jaws' }[props.trial.skill] ?? 'wave'
 
 /** 'play' pendant l'épreuve, puis le verdict : 'perfect' | 'good' | 'miss' (au bon moment) ou 'done' (météores). */
 const verdict = ref(props.trial.answered ? 'wait' : 'play')
-/** Météores : une case par météore — vide, 'ok' (esquivé) ou 'hit' (touché). */
+/** Météores : une case par météore — vide, 'ok' (brisé) ou 'hit' (il a touché). */
 const played = reactive([])
-/** Par météore : le couloir que le héros a quitté en l'esquivant, et celui où la roche s'est écrasée. */
-const leftLane = reactive([])
-const landLane = reactive([])
-/** Les couloirs dont la touche est enfoncée. */
+/** Par météore joué : là où il était sur son couloir à cet instant ({ x, y, scale }) — son éclat s'y dessine. */
+const fate = reactive([])
+/** Les couloirs dont la touche est enfoncée, et ceux dont la dalle vient de briser un météore. */
 const down = reactive({})
-/** Les couloirs en feu, celui du héros, et si le sol s'est déjà embrasé. */
-const burning = reactive(Object.fromEntries(ARROW_LANES.map((lane) => [lane, false])))
-const heroLane = ref(rain?.start ?? 'down')
-const lit = ref(false)
+const struck = reactive({})
+/** Le couloir du héros. */
+const heroLane = ref(START_LANE)
 /** La poussière d'un bond et l'étincelle d'une esquive : { id, x, y }. */
 const puff = ref(null)
 const flash = ref(null)
@@ -88,7 +91,7 @@ let timers = []
 let sent = false
 let pending = null
 let effectId = 0
-let landed = 0
+let settledAt = 0
 const motions = []
 
 const dodged = computed(() => played.filter((entry) => entry === 'ok').length)
@@ -112,31 +115,39 @@ const laneX = (index, depth) => geo.w * lerp(0.5 + (index - 1.5) * 0.16, 0.125 +
 const laneEdge = (index, depth) => geo.w * lerp(0.5 + (index - 2) * 0.16, index * 0.25, depth)
 const groundDepth = computed(() => depthOf(geo.ground))
 const laneWidth = computed(() => laneEdge(1, groundDepth.value) - laneEdge(0, groundDepth.value))
+/** La hauteur d'un météore à l'écran (voir .st__note : la largeur de la dalle, une image de 30 × 26). */
+const noteHeight = computed(() => (laneWidth.value * 0.74 * 26) / 30)
 
-/** Chaque couloir : où le héros s'y tient, son tracé, ses flammes, ses anneaux, les roches qui y tombent. */
-const lanes = computed(() => ARROW_LANES.map((lane, index) => {
-  const x = laneX(index, groundDepth.value)
-  const fires = [0.16, 0.5, 0.88].map((depth) => {
-    const width = (laneEdge(index + 1, depth) - laneEdge(index, depth)) * 0.9
-    return { depth, x: laneX(index, depth), y: lerp(geo.horizon, geo.h, depth), width, height: width * 0.46 }
-  })
-  return {
-    lane,
-    index,
-    x,
-    points: [[laneEdge(index, 0), geo.horizon], [laneEdge(index + 1, 0), geo.horizon], [laneEdge(index + 1, 1), geo.h], [laneEdge(index, 1), geo.h]].map((point) => point.join(',')).join(' '),
-    fires,
-    rings: timing ? [] : plan.arrows.filter((arrow) => arrow.dir === lane),
-  }
-}))
+/** Chaque couloir : où est sa dalle (le héros s'y tient), et son tracé. */
+const lanes = computed(() => ARROW_LANES.map((lane, index) => ({
+  lane,
+  index,
+  x: laneX(index, groundDepth.value),
+  points: [[laneEdge(index, 0), geo.horizon], [laneEdge(index + 1, 0), geo.horizon], [laneEdge(index + 1, 1), geo.h], [laneEdge(index, 1), geo.h]].map((point) => point.join(',')).join(' '),
+})))
 
 /**
- * Les roches : chacune vise le héros, là où il se tient, et le suit s'il bouge — jusqu'à ce qu'il
- * l'esquive (elle s'écrase alors sur le couloir qu'il vient de quitter) ou qu'elle touche le sol.
+ * Un météore du couloir `index` quand il en est à `progress` de sa chute (0 : il entre par le haut de la
+ * scène ; 1 : sur sa dalle — voir noteProgress) : sa place sur la scène et sa taille. Il tombe droit
+ * au-dessus de sa dalle, et grossit un peu en approchant.
  */
-const rocks = computed(() => (timing ? [] : rain.waves.filter((wave) => wave.struck !== null).map((wave) => {
-  const lane = landLane[wave.index] ?? (played[wave.index] === 'ok' ? leftLane[wave.index] ?? wave.struck : heroLane.value)
-  return { index: wave.index, x: laneX(ARROW_LANES.indexOf(lane), groundDepth.value), landAt: wave.landAt, landed: landLane[wave.index] !== undefined }
+function notePlace(index, progress) {
+  return {
+    x: laneX(index, groundDepth.value),
+    y: lerp(-noteHeight.value * 0.3, geo.ground, progress),
+    scale: lerp(NOTE_FAR_SCALE, 1, progress),
+  }
+}
+
+/**
+ * Les météores : chacun tombe droit sur sa dalle, à vitesse constante, du haut de la scène (il est sur
+ * la dalle à son instant), puis s'y enfonce un peu le temps de sa marge si on le laisse passer.
+ */
+const notes = computed(() => (timing ? [] : plan.arrows.map((arrow) => {
+  const index = ARROW_LANES.indexOf(arrow.dir)
+  const from = notePlace(index, 0)
+  const to = notePlace(index, noteOvershoot(plan))
+  return { index: arrow.index, dir: arrow.dir, lane: index, x: laneX(index, groundDepth.value), from, to, showAt: arrow.at - plan.travel }
 })))
 
 /** Mesure la scène, le héros et le boss à leur place de repos (ce qui les déplace est levé le temps de la mesure). */
@@ -303,7 +314,7 @@ function stageAttack() {
 
 /* ── pluie de météores ── */
 
-/** Le héros bondit dans le couloir `dir` : là où l'on appuie, toujours — même dans le feu. */
+/** Le héros bondit dans le couloir `dir` : là où l'on appuie, toujours. */
 function hop(dir) {
   const from = heroLane.value
   if (dir === from) return
@@ -314,32 +325,48 @@ function hop(dir) {
   place()
 }
 
-/** Le météore `index` est joué : esquivé, ou le héros est touché (roche, feu). */
-function settle(index, ok) {
+/** Le héros frappe le météore arrivé sur sa dalle : un petit saut, l'arme abattue. */
+function smash() {
+  move(actorOf(heroEl), [
+    { transform: 'translate(0, 0)', offset: 0 },
+    { transform: `translate(0, ${-geo.hero.h * 0.14}px)`, offset: 0.35 },
+    { transform: 'translate(0, 0)', offset: 1 },
+  ], { duration: 150, easing: 'ease-out' })
+}
+
+/**
+ * Le météore `index` est joué à l'instant `time` : brisé sur sa dalle, ou il éclate là où il en était
+ * (trop tôt, mauvaise flèche, ou passé sans qu'on appuie) et le héros est touché.
+ */
+function settle(index, ok, time) {
   if (played[index] !== undefined) return
+  const arrow = plan.arrows[index]
+  const lane = ARROW_LANES.indexOf(arrow.dir)
+  fate[index] = notePlace(lane, ok ? 1 : Math.min(noteOvershoot(plan), noteProgress(plan, arrow, time) ?? 0))
   played[index] = ok ? 'ok' : 'hit'
+  settledAt = time
   if (ok) {
-    playSfx('whoosh')
+    struck[arrow.dir] = (struck[arrow.dir] ?? 0) + 1
+    playSfx('fx-clang')
+    smash()
     return
   }
   playSfx('crash')
   hurt()
 }
 
-/** Une flèche pressée (clavier, couloir touché, touche de la barre) : le héros y va, puis on juge le bond. */
+/** Une flèche pressée (clavier, couloir touché, touche de la barre) : le héros y va, puis on juge l'appui. */
 function press(dir) {
   if (timing || verdict.value !== 'play' || !running.value) return
   down[dir] = true
   later(() => { down[dir] = false }, 130)
-  const from = heroLane.value
-  const result = judgeHop(plan, rain, played, from, dir, now())
+  const time = now()
+  const result = judgeArrow(plan, played, dir, time)
   hop(dir)
-  if (!result) return
-  if (result.ok) leftLane[result.index] = from
-  settle(result.index, result.ok)
+  if (result) settle(result.index, result.ok, time)
 }
 
-/** Le temps passe : le sol brûle ou retombe, les roches tombent, la pluie finie on rend le compte. */
+/** Le temps passe : les météores qu'on laisse passer touchent ; la pluie finie, on rend le compte. */
 function tick() {
   if (verdict.value !== 'play') return
   const time = now()
@@ -351,26 +378,9 @@ function tick() {
       return
     }
   } else {
-    if (!lit.value && time >= RAIN_STAGE.igniteMs) {
-      lit.value = true
-      playSfx('hell-embers')
-    }
-    for (const lane of ARROW_LANES) {
-      const on = laneBurning(rain, lane, time)
-      if (burning[lane] !== on) burning[lane] = on
-    }
-    // les roches touchent le sol, là où elles visaient : sur le héros, ou sur le couloir qu'il a quitté à temps
-    while (landed < rain.waves.length && time >= rain.waves[landed].landAt) {
-      const wave = rain.waves[landed]
-      landed += 1
-      if (wave.struck === null) continue
-      landLane[wave.index] = played[wave.index] === 'ok' ? leftLane[wave.index] ?? wave.struck : heroLane.value
-      playSfx('slam')
-    }
-    // (qui n'a pas bougé à la fin de la marge est touché — et reste où il est : lui seul se déplace)
-    for (const index of missedArrows(plan, played, time)) settle(index, false)
-    if (landed >= rain.waves.length && plan.arrows.every((arrow) => played[arrow.index] !== undefined) && time >= Math.min(plan.total, rain.waves.at(-1).hitAt + 180)) {
-      for (const lane of ARROW_LANES) burning[lane] = false
+    // (un météore qu'on laisse passer touche à la fin de sa marge — le héros reste où il est : lui seul se déplace)
+    for (const index of missedArrows(plan, played, time)) settle(index, false, time)
+    if (plan.arrows.every((arrow) => played[arrow.index] !== undefined) && time >= settledAt + LAST_NOTE_MS) {
       verdict.value = 'done'
       conclude(dodged.value)
       return
@@ -459,7 +469,7 @@ onBeforeUnmount(() => {
   <div
     ref="root"
     class="st"
-    :class="[`is-${timing ? 'timing' : 'arrows'}`, { 'is-running': running, 'is-lit': lit, 'is-loosed': loosed, 'is-struck': struckAt }]"
+    :class="[`is-${timing ? 'timing' : 'arrows'}`, { 'is-running': running, 'is-loosed': loosed, 'is-struck': struckAt }]"
     :data-verdict="verdict"
     :style="{
       '--st-travel': `${timing ? plan.close : plan.travel}ms`,
@@ -475,33 +485,13 @@ onBeforeUnmount(() => {
     <!-- ── le sol, sous les combattants ── -->
     <div v-if="!timing && geo.ready" class="st__floor" aria-hidden="true">
       <svg class="st__lanes" :viewBox="`0 0 ${geo.w} ${geo.h}`" preserveAspectRatio="none">
-        <polygon v-for="entry in lanes" :key="entry.lane" :points="entry.points" class="st__strip" :class="{ 'is-burning': burning[entry.lane], 'is-held': entry.lane === heroLane && !burning[entry.lane] }" />
+        <polygon v-for="entry in lanes" :key="entry.lane" :points="entry.points" class="st__strip" :class="{ 'is-held': entry.lane === heroLane }" />
       </svg>
-      <template v-for="entry in lanes" :key="entry.lane">
-        <i
-          v-for="fire in entry.fires"
-          :key="`${entry.lane}-${fire.depth}`"
-          class="st__fire"
-          :class="{ 'is-on': burning[entry.lane] }"
-          :style="{ left: `${fire.x}px`, top: `${fire.y}px`, width: `${fire.width}px`, height: `${fire.height}px`, animationDelay: `${-fire.depth * 300 - entry.index * 110}ms` }"
-        ></i>
-        <span class="st__spot" :class="[`is-${entry.lane}`, { 'is-pressed': down[entry.lane] }]" :style="{ left: `${entry.x}px` }">
-          <i class="st__slab" :data-state="burning[entry.lane] ? 'hot' : lit ? 'safe' : 'cold'"></i>
-          <i class="st__arrow" :style="{ rotate: `${ROTATION[entry.lane]}deg` }"></i>
-          <!-- l'anneau de chaque moment où ce couloir devient le seul abri : il se referme sur la dalle -->
-          <i
-            v-for="arrow in entry.rings"
-            :key="`ring-${arrow.index}`"
-            class="st__closing st__timed"
-            :class="played[arrow.index] ? `is-${played[arrow.index]}` : ''"
-            :style="{ animationDelay: `${arrow.at - plan.travel}ms` }"
-          ></i>
-        </span>
-      </template>
-      <!-- l'ombre de chaque roche grandit sous le héros jusqu'à l'impact, et le suit s'il bouge -->
-      <template v-for="rock in rocks" :key="`shadow-${rock.index}`">
-        <i v-if="!rock.landed" class="st__shadow st__timed" :style="{ left: `${rock.x}px`, animationDelay: `${rock.landAt - plan.travel}ms` }"></i>
-      </template>
+      <!-- la dalle au bout de chaque couloir : c'est là que son météore se brise -->
+      <span v-for="entry in lanes" :key="entry.lane" class="st__spot" :class="[`is-${entry.lane}`, { 'is-pressed': down[entry.lane] }]" :style="{ left: `${entry.x}px` }">
+        <i :key="struck[entry.lane] ?? 0" class="st__slab" :class="{ 'is-struck': struck[entry.lane] }" data-state="safe"></i>
+        <i class="st__arrow" :style="{ rotate: `${ROTATION[entry.lane]}deg` }"></i>
+      </span>
       <i v-if="puff" :key="puff.id" class="st__dust" :style="{ left: `${puff.x}px`, top: `${puff.y}px` }"></i>
     </div>
 
@@ -531,10 +521,35 @@ onBeforeUnmount(() => {
           :style="{ left: `${entry.index * 25}%` }"
           @pointerdown.prevent="press(entry.lane)"
         ></span>
-        <!-- chaque roche tombe sur le héros ; esquivée, elle s'écrase sur le couloir qu'il vient de quitter -->
-        <template v-for="rock in rocks" :key="`rock-${rock.index}`">
-          <i v-if="rock.landed" class="st__burst" :style="{ left: `${rock.x}px` }"></i>
-          <i v-else class="st__meteor st__timed" :style="{ left: `${rock.x}px`, animationDelay: `${rock.landAt - plan.travel}ms`, '--st-from-x': `${geo.w * 0.12}px`, '--st-from-y': `${-(geo.ground + geo.h * 0.25)}px` }"></i>
+        <!-- chaque météore tombe sur sa dalle, sa flèche dessus ; joué, il laisse son éclat là où il en était -->
+        <template v-for="note in notes" :key="`note-${note.index}`">
+          <i
+            v-if="played[note.index] === 'ok'"
+            class="st__spark st__spark--note"
+            :style="{ left: `${fate[note.index].x}px`, top: `${fate[note.index].y}px` }"
+          ></i>
+          <i
+            v-else-if="played[note.index] === 'hit'"
+            class="st__burst"
+            :style="{ left: `${fate[note.index].x}px`, top: `${fate[note.index].y}px`, scale: fate[note.index].scale.toFixed(3) }"
+          ></i>
+          <span
+            v-else
+            class="st__note st__timed"
+            :style="{
+              left: `${note.x}px`,
+              animationDelay: `${note.showAt}ms`,
+              '--st-from-x': `${(note.from.x - note.x).toFixed(1)}px`,
+              '--st-from-y': `${(note.from.y - geo.ground).toFixed(1)}px`,
+              '--st-from-s': note.from.scale.toFixed(3),
+              '--st-to-x': `${(note.to.x - note.x).toFixed(1)}px`,
+              '--st-to-y': `${(note.to.y - geo.ground).toFixed(1)}px`,
+              '--st-to-s': note.to.scale.toFixed(3),
+            }"
+          >
+            <i class="st__ember"></i>
+            <i class="st__arrow" :style="{ rotate: `${ROTATION[note.dir]}deg` }"></i>
+          </span>
         </template>
       </template>
 
@@ -581,10 +596,8 @@ onBeforeUnmount(() => {
  * sous les combattants, le ciel au-dessus.
  */
 .st {
-  --st-meteor: url('/assets/sprites/trials/meteor.svg');
-  --st-flames: url('/assets/sprites/trials/flames.svg');
+  --st-note: url('/assets/sprites/trials/note.svg');
   --st-burst: url('/assets/sprites/trials/burst.svg');
-  --st-shadow: url('/assets/sprites/trials/shadow.svg');
   --st-slab: url('/assets/sprites/trials/slab.svg');
   --st-arrow: url('/assets/sprites/trials/arrow.svg');
   --st-closing: url('/assets/sprites/trials/closing.svg');
@@ -729,32 +742,11 @@ onBeforeUnmount(() => {
   transition: fill 90ms linear;
 }
 
-.st__strip.is-burning {
-  fill: rgba(255, 92, 20, 0.42);
-  stroke: rgba(255, 150, 60, 0.75);
-}
-
 .st__strip.is-held {
   fill: rgba(255, 214, 110, 0.16);
 }
 
-.st__fire {
-  position: absolute;
-  translate: -50% -100%;
-  background: var(--st-flames) 0 0 / 400% 100% no-repeat;
-  opacity: 0;
-  scale: 1 0.2;
-  transform-origin: 50% 100%;
-  transition: opacity 80ms linear, scale 110ms ease-out;
-  animation: st-frames-4 420ms steps(4, jump-none) infinite;
-}
-
-.st__fire.is-on {
-  opacity: 1;
-  scale: 1 1;
-}
-
-/* la dalle de chaque couloir, sous les pieds du héros : froide, brûlante, sûre */
+/* la dalle au bout de chaque couloir, sous les pieds du héros : c'est sur elle qu'on brise son météore */
 .st__spot {
   position: absolute;
   top: var(--st-ground);
@@ -765,7 +757,7 @@ onBeforeUnmount(() => {
 
 .st__slab,
 .st__arrow,
-.st__shadow,
+.st__ember,
 .st__closing {
   position: absolute;
   display: block;
@@ -778,6 +770,11 @@ onBeforeUnmount(() => {
 
 .st__slab[data-state='hot'] { background-position-x: 50%; }
 .st__slab[data-state='safe'] { background-position-x: 100%; }
+
+/* (un météore vient de s'y briser : la dalle luit un instant) */
+.st__slab.is-struck {
+  animation: st-flash 200ms ease-out;
+}
 
 .st__arrow {
   top: 50%;
@@ -794,19 +791,7 @@ onBeforeUnmount(() => {
   opacity: 1;
 }
 
-.st__shadow {
-  top: var(--st-ground);
-  width: calc(var(--st-lane) * 0.92);
-  aspect-ratio: 26 / 10;
-  translate: -50% -52%;
-  background: var(--st-shadow) center / 100% 100% no-repeat;
-  opacity: 0;
-  transition: left var(--st-dash) ease-out;
-  animation: st-shadow var(--st-travel) linear both, st-show var(--st-travel) linear;
-  animation-fill-mode: none;
-}
-
-/* l'anneau du bon instant : il se referme pendant la chute, touche la dalle au milieu de la marge */
+/* l'anneau du bon instant : il se referme sur le repère du héros, et le touche à l'instant juste */
 .st__closing {
   top: 50%;
   left: 50%;
@@ -816,19 +801,6 @@ onBeforeUnmount(() => {
   background: var(--st-closing) center / contain no-repeat;
   opacity: 0;
   animation: st-close var(--st-travel) linear forwards, st-show calc(var(--st-travel) + var(--st-window)) linear;
-}
-
-.st__floor .st__closing {
-  /* (couché sur le sol, comme la dalle : il se pose sur son bord) */
-  width: 104%;
-  aspect-ratio: 30 / 14;
-  background-size: 100% 100%;
-}
-
-.st__closing.is-ok,
-.st__closing.is-hit {
-  animation: none;
-  opacity: 0;
 }
 
 .st__dust {
@@ -849,24 +821,38 @@ onBeforeUnmount(() => {
   width: 25%;
 }
 
-.st__meteor {
+/*
+ * Un météore : une roche en feu de la taille de la dalle, sa flèche dessus, sa traîne au-dessus.
+ * Posé sur sa dalle (c'est là qu'il est à son instant) ; l'animation le fait tomber du haut de la
+ * scène, droit, à vitesse constante, en grossissant un peu — puis s'enfoncer un rien le temps de sa
+ * marge. Le centre de la roche est aux 19/26 de l'image : c'est lui qui se pose sur le centre de la dalle.
+ */
+.st__note {
   position: absolute;
   top: var(--st-ground);
-  width: calc(var(--st-lane) * 0.46);
-  aspect-ratio: 18 / 34;
-  margin-left: calc(var(--st-lane) * -0.23);
-  background: var(--st-meteor) 0 0 / 300% 100% no-repeat;
+  width: calc(var(--st-lane) * 0.74);
+  aspect-ratio: 30 / 26;
+  margin: calc(var(--st-lane) * -0.4756) 0 0 calc(var(--st-lane) * -0.37);
+  transform-origin: 50% 73.08%;
   opacity: 0;
   pointer-events: none;
-  rotate: 14deg;
-  transform-origin: 50% 100%;
-  transition: left var(--st-dash) ease-out;
-  animation: st-fall var(--st-travel) linear, st-frames-3 240ms steps(3, jump-none) infinite, st-show var(--st-travel) linear;
+  animation: st-note calc(var(--st-travel) + var(--st-window)) linear both, st-show calc(var(--st-travel) + var(--st-window)) linear;
+}
+
+.st__ember {
+  inset: 0;
+  background: var(--st-note) 0 0 / 300% 100% no-repeat;
+  animation: st-frames-3 240ms steps(3, jump-none) infinite;
+}
+
+.st__note .st__arrow {
+  top: 73.08%;
+  margin: -14.7% 0 0 -17%;
+  opacity: 1;
 }
 
 .st__burst {
   position: absolute;
-  top: var(--st-ground);
   width: calc(var(--st-lane) * 1.05);
   aspect-ratio: 32 / 24;
   translate: -50% -66%;
@@ -874,6 +860,11 @@ onBeforeUnmount(() => {
   opacity: 0;
   pointer-events: none;
   animation: st-frames-5 380ms steps(5, jump-none) forwards, st-show 380ms linear;
+}
+
+/* (l'étincelle d'un météore brisé, à la taille de sa dalle) */
+.st__spark--note {
+  width: calc(var(--st-lane) * 0.9);
 }
 
 .st__score {
@@ -1037,10 +1028,9 @@ onBeforeUnmount(() => {
 @keyframes st-close-hero { from { scale: 2.5; } to { scale: 0.62; } }
 @keyframes st-late { from { scale: 0.62; opacity: 1; } to { scale: 0.44; opacity: 0; } }
 @keyframes st-flash { from { filter: brightness(3); scale: 1.12; } to { filter: none; scale: 1; } }
-@keyframes st-shadow { from { scale: 0.16; } to { scale: 1; } }
-@keyframes st-fall {
-  from { translate: var(--st-from-x) var(--st-from-y); }
-  to { translate: 0 -100%; }
+@keyframes st-note {
+  from { translate: var(--st-from-x) var(--st-from-y); scale: var(--st-from-s); }
+  to { translate: var(--st-to-x) var(--st-to-y); scale: var(--st-to-s); }
 }
 @keyframes st-surge {
   from { transform: translate(var(--st-from-x, 0), var(--st-from-y, 0)) scale(0.3); }
@@ -1053,7 +1043,6 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .st__fire,
   .st__charge {
     animation: none;
   }

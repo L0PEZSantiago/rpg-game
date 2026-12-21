@@ -5,10 +5,11 @@
  *
  *   « Au bon moment » : le boss charge, puis son attaque part et un anneau se referme sur le héros ;
  *   on appuie quand l'anneau le touche — il esquive.
- *   « Pluie de météores » : quatre couloirs au sol, un par flèche. Le héros va là où l'on appuie,
- *   toujours. Le sol brûle partout sauf là où il se tient ; chaque météore lui tombe dessus, et un
- *   seul autre couloir s'éteint juste avant : on y bondit à l'instant de l'impact, à une marge près —
- *   ni avant (il brûle encore), ni trop tard (la roche l'a écrasé).
+ *   « Pluie de météores » : quatre couloirs au sol, un par flèche, et dans chacun sa dalle.
+ *   Chaque météore tombe du haut de la scène droit sur sa dalle, sa flèche dessus ; on appuie sur
+ *   cette flèche quand il s'y pose, à une marge près. (L'utilisateur, le 2026-12-21 : « que l'on
+ *   voie les flèches arriver, à la guitar hero […] l'ancien système avec les touches qui arrivent
+ *   d'en haut, et on doit cliquer au bon moment quand elle arrive, mais avec le visuel actuel ».)
  */
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value))
@@ -26,9 +27,9 @@ export const TIMING_TRIAL = Object.freeze({
   tailMs: 200,
 })
 
-/** Pluie de météores : la chute, la marge autour de la ligne, et ce qui compte comme « trop tôt ». */
+/** Pluie de météores : la chute, la marge autour de la dalle, et ce qui compte comme « trop tôt ». */
 export const ARROW_TRIAL = Object.freeze({
-  /** Ce que met un météore à tomber jusqu'à la ligne : tant de fois l'écart normal entre deux, borné. */
+  /** Ce que met un météore à tomber du haut de la scène jusqu'à sa dalle : tant de fois l'écart normal entre deux, borné. */
   travelBeats: 1.9,
   travelMinMs: 800,
   travelMaxMs: 1300,
@@ -93,7 +94,7 @@ export function arrowPlan({ arrows = [], times = null, beat = 760, lead = 1800 }
 /**
  * Un appui sur `dir` à l'instant `time` : le météore qu'il concerne et ce qu'il vaut. Il va au premier
  * météore pas encore joué dont la marge n'est pas passée.
- *   — dans sa marge : esquivé si c'est la bonne flèche, touché sinon ;
+ *   — dans sa marge : brisé si c'est la bonne flèche, il touche sinon ;
  *   — avant sa marge mais déjà proche (`early`) : trop tôt, il touche (marteler les touches ne sert à rien) ;
  *   — plus tôt encore : l'appui ne compte pas (null). De même juste après un météore qu'on vient de
  *     laisser passer : c'était son appui, en retard — il n'entame pas le suivant.
@@ -114,62 +115,18 @@ export function missedArrows(plan, played, time) {
   return plan.arrows.filter((arrow) => played[arrow.index] === undefined && time > arrow.at + plan.window).map((arrow) => arrow.index)
 }
 
-/** La pluie dans la scène : quand le sol s'embrase (ms), et ce que le feu met à retomber une fois la pluie finie. */
-export const RAIN_STAGE = Object.freeze({ igniteMs: 520, coolMs: 420 })
-
 /**
- * Ce que la pluie fait au sol de la scène, pour un déroulé `plan` (voir arrowPlan). Le héros part du
- * couloir `start` ; à chaque météore `i`, le feu du couloir `safe` retombe à `openAt` (début de la
- * marge), la roche touche le sol à `landAt` — le milieu de la marge : appuyer « quand elle tombe »,
- * c'est appuyer juste — et celui qui n'a pas bougé est touché à `hitAt` (fin de la marge). Elle
- * tombe sur le couloir `struck`, celui où se tient un héros qui a tout esquivé jusque-là, et ce
- * couloir s'embrase (null si le héros n'a pas à bouger — une pluie d'avant).
- *   burns : couloir → les intervalles [début, fin] pendant lesquels il brûle.
+ * Où en est le météore `arrow` dans sa chute à l'instant `time` : 0 quand il entre par le haut de la
+ * scène (une chute — `plan.travel` — avant son instant), 1 quand il est sur sa dalle, un peu plus s'il
+ * la dépasse (jusqu'à la fin de sa marge) ; null tant qu'il n'est pas apparu. Il tombe à vitesse
+ * constante : ce que l'on voit se lit comme une distance, et c'est sur la dalle que l'appui est juste.
  */
-export function rainStage(plan) {
-  const first = plan.arrows[0]?.dir
-  const start = first === 'down' ? 'up' : 'down'
-  const waves = plan.arrows.map((arrow, index) => {
-    const before = index ? plan.arrows[index - 1].dir : start
-    return { index, safe: arrow.dir, openAt: arrow.at - plan.window, landAt: arrow.at, hitAt: arrow.at + plan.window, struck: before === arrow.dir ? null : before }
-  })
-  const endAt = (waves.at(-1)?.hitAt ?? RAIN_STAGE.igniteMs) + RAIN_STAGE.coolMs
-  const burns = {}
-  for (const lane of ARROW_LANES) {
-    const spans = []
-    let since = lane === start ? null : RAIN_STAGE.igniteMs
-    for (const wave of waves) {
-      if (wave.safe === lane && since !== null) {
-        if (wave.openAt > since) spans.push([since, wave.openAt])
-        since = null
-      }
-      if (wave.struck === lane && since === null) since = wave.landAt
-    }
-    if (since !== null && endAt > since) spans.push([since, endAt])
-    burns[lane] = spans
-  }
-  return { start, waves, burns, endAt }
+export function noteProgress(plan, arrow, time) {
+  const shown = arrow.at - plan.travel
+  return time < shown ? null : (time - shown) / plan.travel
 }
 
-/** Le couloir `lane` brûle-t-il à l'instant `time` ? */
-export function laneBurning(stage, lane, time) {
-  return (stage.burns[lane] ?? []).some(([from, to]) => time >= from && time < to)
-}
-
-/**
- * Le héros, qui se tient dans le couloir `from`, va dans le couloir `dir` à l'instant `time` : il y va
- * toujours (on se déplace là où l'on appuie), et voici ce que ce bond vaut.
- *   — jugé par judgeArrow quand un météore l'attend : { index, ok } (esquivé, ou touché : mauvais
- *     couloir, ou le bon mais trop tôt — il brûlait encore) ;
- *   — hors de toute marge, dans un couloir en feu : il se brûle, c'est le prochain météore qui est
- *     perdu ({ index, ok: false, burn: true }) — sauter partout ne sert à rien ;
- *   — sinon le bond est libre (null) : revenir en retard sur le couloir éteint, bouger avant que le
- *     sol s'embrase, ou une fois la pluie finie.
- */
-export function judgeHop(plan, stage, played, from, dir, time) {
-  const judged = judgeArrow(plan, played, dir, time)
-  if (judged) return judged
-  if (dir === from || !laneBurning(stage, dir, time)) return null
-  const next = plan.arrows.find((arrow) => played[arrow.index] === undefined)
-  return next ? { index: next.index, ok: false, burn: true } : null
+/** Jusqu'où va un météore qu'on laisse passer : sa place à la fin de sa marge (un peu plus que 1). */
+export function noteOvershoot(plan) {
+  return (plan.travel + plan.window) / plan.travel
 }

@@ -1,8 +1,8 @@
 /**
  * Les images des épreuves de réflexes jouées dans la scène du combat (Cerbère), dessinées case par
- * case puis écrites en planches SVG pixel-art : le météore et sa traîne, les flammes d'un couloir
- * embrasé, l'éclat d'un impact, l'ombre qui grandit, la dalle et sa flèche, l'anneau qui se referme,
- * l'étincelle d'une esquive, la vague de feu, la gueule ardente, la poussière d'une ruée.
+ * case puis écrites en planches SVG pixel-art : le météore qui tombe sur sa dalle (une roche en feu,
+ * à plat comme la dalle, sa traîne au-dessus d'elle), l'éclat d'un impact, la dalle et sa flèche, l'anneau
+ * qui se referme, l'étincelle d'une esquive, la vague de feu, la gueule ardente, la poussière d'une ruée.
  *
  *   node scripts/gen-trial-assets.mjs      (ou : npm run gen:trials)
  *
@@ -105,43 +105,39 @@ function outlined(grid, letter = 'k') {
   return next
 }
 
-/* ── le météore : une roche chauffée à blanc par-dessous, une traîne de feu au-dessus ── */
-function meteor(frame) {
-  const grid = blank(18, 34)
-  const roll = dice(11 + frame * 7)
-  // la traîne : large près de la roche, effilée vers le haut, qui danse d'une image à l'autre
-  for (let y = 2; y < 24; y += 1) {
-    const depth = (y - 2) / 22
-    const half = 0.6 + depth * 5.2
-    const sway = Math.sin(y * 0.7 + frame * 2.1) * (1 - depth) * 1.6
-    for (let x = 0; x < 18; x += 1) {
-      const off = Math.abs(x - 8.5 - sway)
-      if (off > half + (roll() < 0.3 ? 0.8 : 0)) continue
-      const core = off / Math.max(0.6, half)
-      dot(grid, x, y, core < 0.3 && depth > 0.45 ? 'w' : core < 0.55 && depth > 0.25 ? 'y' : core < 0.85 ? 'o' : 'e')
+/*
+ * ── le météore qui tombe sur une dalle : une roche en feu vue de dessus, à plat comme la dalle (même
+ * empreinte, 30 × 14), cerclée de blanc, sombre au milieu pour que la flèche que l'écran pose dessus se
+ * lise ; au-dessus d'elle, sa traîne. Le centre de la roche est en (14,5 ; 19).
+ */
+function note(frame) {
+  const grid = blank(30, 26)
+  const roll = dice(23 + frame * 9)
+  // la traîne : large contre la roche, effilée vers le haut, qui danse d'une image à l'autre
+  for (let y = 1; y < 18; y += 1) {
+    const depth = (y - 1) / 17
+    const half = 0.8 + depth * 10.5
+    const sway = Math.sin(y * 0.6 + frame * 2.1) * (1 - depth) * 2
+    for (let x = 0; x < 30; x += 1) {
+      const off = Math.abs(x - 14.5 - sway)
+      if (off > half + (roll() < 0.3 ? 0.9 : 0)) continue
+      const core = off / Math.max(0.8, half)
+      dot(grid, x, y, core < 0.3 && depth > 0.5 ? 'w' : core < 0.55 && depth > 0.3 ? 'y' : core < 0.85 ? 'o' : 'e')
     }
   }
   // des braises qui s'en détachent
-  for (let n = 0; n < 4; n += 1) dot(grid, 3 + roll() * 12, roll() * 10, roll() < 0.5 ? 'o' : 'e')
-  // la roche
-  ellipse(grid, 8.5, 25.5, 6.4, 6.4, 'r')
-  ellipse(grid, 7.5, 24, 4, 3.6, 's')
-  dot(grid, 6, 22, 't')
-  dot(grid, 7, 22, 't')
-  dot(grid, 5, 23, 't')
-  // ses fissures de lave, puis son ventre chauffé à blanc
-  for (const [x, y] of [[9, 23], [10, 24], [10, 25], [11, 26], [6, 26], [7, 27], [8, 26]]) dot(grid, x, y, frame % 2 ? 'y' : 'o')
-  for (let x = 4; x <= 13; x += 1) {
-    const edge = Math.sqrt(Math.max(0, 1 - ((x - 8.5) / 6.4) ** 2)) * 6.4
-    dot(grid, x, 25.5 + edge, 'y')
-    if (edge > 3) dot(grid, x, 24.5 + edge, 'o')
-  }
-  dot(grid, 8, 31, 'w')
-  dot(grid, 9, 31, 'w')
-  return outlined(grid)
+  for (let n = 0; n < 4; n += 1) dot(grid, 6 + roll() * 18, roll() * 7, roll() < 0.5 ? 'o' : 'e')
+  // la roche : un liseré noir, un bord chauffé à blanc qui palpite, une face sombre
+  ellipse(grid, 14.5, 19, 14.5, 6.5, 'k')
+  ellipse(grid, 14.5, 18.6, 13.4, 5.5, frame === 1 ? 'y' : 'w')
+  ellipse(grid, 14.5, 18.8, 12.2, 4.7, 'o')
+  ellipse(grid, 14.5, 19, 11.2, 4.1, 'r')
+  // (ses fissures de lave restent au bord : le milieu est à la flèche)
+  for (const [x, y] of [[4, 19], [5, 20], [24, 18], [25, 19], [7, 16], [22, 22], [8, 22]]) dot(grid, x, y, (x + frame) % 2 ? 'e' : 'o')
+  return grid
 }
 
-/* ── les flammes d'un couloir embrasé : des langues qui dansent, sans liseré ── */
+/* ── des flammes : des langues qui dansent, sans liseré (la vague de feu en est faite) ── */
 function flames(frame, { w = 24, h = 18, tall = 1, lean = 0 } = {}) {
   const grid = blank(w, h)
   const roll = dice(41 + frame * 13)
@@ -193,14 +189,6 @@ function burst(frame) {
     const far = radius * (0.7 + roll() * 0.6)
     dot(grid, cx + Math.cos(angle) * far, cy + Math.sin(angle) * far * 0.9, frame >= 3 ? 'm' : 'r')
   }
-  return grid
-}
-
-/* ── l'ombre d'un météore sur le sol ── */
-function shadow() {
-  const grid = blank(26, 10)
-  ellipse(grid, 12.5, 4.5, 12.5, 4.5, 'z')
-  ellipse(grid, 12.5, 4.5, 10, 3.4, 'x')
   return grid
 }
 
@@ -342,10 +330,8 @@ function dust(frame) {
 }
 
 const written = [
-  writeSheet('meteor', [0, 1, 2].map(meteor)),
-  writeSheet('flames', [0, 1, 2, 3].map((frame) => flames(frame))),
+  writeSheet('note', [0, 1, 2].map(note)),
   writeSheet('burst', [0, 1, 2, 3, 4].map(burst)),
-  writeSheet('shadow', [shadow()]),
   writeSheet('slab', ['cold', 'hot', 'safe'].map(slab)),
   writeSheet('arrow', [arrow()]),
   writeSheet('closing', [closing()]),
