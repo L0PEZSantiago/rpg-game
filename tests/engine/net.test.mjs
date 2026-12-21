@@ -1114,6 +1114,8 @@ test('télékinésie chez un invité : le mage choisit sa cible, l’hôte la d�
     const cx = x + dx * n
     state.tiles[y] = state.tiles[y].slice(0, cx) + '.' + state.tiles[y].slice(cx + 1)
     if (!state.discovered.includes(`${cx},${y}`)) state.discovered.push(`${cx},${y}`)
+    // (l'invité arrive parfois au pied d'un portail : rien ne doit tenir ces trois cases)
+    for (const portal of [state.exit, state.secretPortal, state.backPortal, state.campPortal]) if (portal?.x === cx && portal.y === y) Object.assign(portal, { x: -40, y: -40 })
   }
   for (const other of holder.run.playerOrder) if (other !== 'p2') holder.run.players[other].position = { x: x - dx, y: y + 1 }
   const chest = { id: 'chest_tk', x: x + dx * 3, y, opened: false, rarityBias: 'rare', reward: true }
