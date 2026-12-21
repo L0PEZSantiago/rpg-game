@@ -103,7 +103,6 @@ export const GUEST_ACTIONS = new Set([
   'getWanderingMerchantStock',
   'selectCombatTarget',
   'selectHealTarget',
-  'cookRation',
   'resurrectAlly',
   'giveUpAfterDeath',
   'takeFromLootBag',
@@ -145,7 +144,6 @@ function resolveArgs(engine, run, pid, name, args) {
     args[0] = String(args[0] ?? '').slice(0, 80)
     args.length = 1
   }
-  if (name === 'cookRation') args.length = 0
   if (name === 'identifySpiritStone') {
     // la pierre, et la façon de la lire : contre de l'expérience (chez le PNJ) ou avec une loupe
     args[0] = String(args[0] ?? '').slice(0, 80)

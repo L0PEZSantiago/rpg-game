@@ -666,12 +666,16 @@ const recipes = [
  * Les rations de route (l'utilisateur, le 2026-12-16 : « fabriquer des rations qui régénèrent de la vie et
  * de la mana (échangeables), uniquement utilisables dans l'étage dans lequel on les a créées. Une fois passé
  * le portail pour la prochaine map ou une map secrète, les rations disparaissent de l'inventaire. Possible de
- * fabriquer 4 rations »). On les prépare sur la carte, hors combat, `perFloor` au plus par joueur et par étage ;
- * elles rendent une part de la vie et du mana (en combat : 2 PA, comme une potion). Coût et soins proposés par Claude.
+ * fabriquer 4 rations »). Elles rendent une part de la vie et du mana (en combat : 2 PA, comme une potion ;
+ * soins proposés par Claude).
+ *
+ * Depuis le 2026-12-21, seul l'archer les prépare : c'est son sort de terrain (FIELD_SKILLS.archer), à la
+ * place du Tir d'embuscade. L'utilisateur : « je veux que ce soit l'archer qui puisse les faire
+ * (gratuitement), 4 par niveau. Ça ne reset pas dans un niveau dans lequel on a déjà été ». Elles ne
+ * coûtent rien ; `perFloor` par archer et par étage, une fois pour toutes.
  */
 export const RATIONS = Object.freeze({
   perFloor: 4,
-  materials: Object.freeze({ herb: 2, wood: 1 }),
   hp: 0.3,
   mana: 0.3,
   name: 'Ration de route',

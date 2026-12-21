@@ -1,20 +1,24 @@
+import { RATIONS } from './economy'
+
 /*
  * Les sorts de terrain : un par classe, qui se lance hors combat, sur la carte (voir useFieldSkill
  * dans le moteur). Une fois lancé, il se recharge après un combat, à l'arrivée au campement ou en
- * gagnant un niveau — sauf la furtivité de l'assassin, qu'une fuite ne recharge pas, et la résurrection
- * du guérisseur : une par étage (voir REVIVE_RECHARGE_TEXT).
+ * gagnant un niveau — sauf la furtivité de l'assassin, qu'une fuite ne recharge pas, la résurrection
+ * du guérisseur : une par étage (voir REVIVE_RECHARGE_TEXT), et les rations de l'archer : une fois par
+ * étage, jamais sur un étage où il les a déjà préparées (voir RATIONS_RECHARGE_TEXT).
  *
  *   kind : ce que fait le sort —
  *     'telekinesis' (mage)      saisit à distance un objet léger et le déplace (levier, coffre, tonneau, monstre…)
  *     'summon'   (nécromancien, druide) appelle un compagnon qui se bat à ses côtés (un seul à la fois)
  *     'revive'   (guérisseur)   relève un allié tombé ; personne à relever : une seconde vie pour le prochain combat
  *     'stealth'  (assassin)     furtif pendant quelques pas ; attaquer ainsi donne l'initiative et un coup critique
- *     'sleep'    (archer)       blesse et cloue au sol un ennemi à distance : il ne remarque plus personne, un temps
+ *     'rations'  (archer)       prépare les rations de route de l'étage (voir RATIONS, data/economy.js)
  *     'shield'   (guerrier)     un bouclier en plus de la vie à chaque combat tant qu'on reste sur la carte, lui et ses alliés proches
  *     'anthem'   (barde)        rapidité et mana à chaque combat tant qu'on reste sur la carte, lui et ses alliés proches
  *
  *   summary : le sort en une phrase, pour choisir sa classe (écran-titre)
  *   text    : l'explication complète — ce qu'il fait, sur qui, combien de temps (fiche du sort, compétences)
+ *   recharge : quand il redevient prêt, s'il ne suit pas la règle commune (FIELD_RECHARGE_TEXT)
  */
 
 const icon = (classId) => `/assets/Icons/skills/field/${classId}.png`
@@ -40,14 +44,11 @@ export const FIELD_RULES = Object.freeze({
   /** Furtivité : le nombre de pas (12 jusqu'au 2026-12-10 ; l'utilisateur : « le réduire à 6 pas »). */
   stealthSteps: 6,
   /**
-   * Tir d'embuscade (archer) : la portée (en cases), la durée où le monstre reste cloué au sol (ms) et la
-   * part de sa vie que la flèche lui enlève — sans jamais l'achever. (Jusqu'au 2026-12-16, la Flèche
-   * soporifique : 4 cases, sommeil seulement ; l'utilisateur : « trouver une autre compétence de terrain qui
-   * serait plus forte ». Portée et blessure proposées par Claude.)
+   * Le temps qu'un monstre restait cloué au sol par le Tir d'embuscade, l'ancien sort de terrain de l'archer
+   * (remplacé par les rations le 2026-12-21) : ne sert plus qu'à réveiller ceux qu'une partie en cours a
+   * gardés endormis.
    */
-  sleepRange: 5,
   sleepMs: 15000,
-  ambushWound: 0.3,
   /** Seconde vie du guérisseur : la part de vie avec laquelle il se relève. */
   wardHp: 0.5,
   /**
@@ -85,6 +86,9 @@ export const FIELD_RECHARGE_TEXT = 'Il se recharge après un combat, en arrivant
  * par étage, ou bien cela reset après être un tour au camp, ou après avoir tué un boss »).
  */
 export const REVIVE_RECHARGE_TEXT = 'Une par étage : elle revient sur une nouvelle carte, au campement ou à la mort d’un boss.'
+
+/** Les rations de l'archer : une fois par étage, pour de bon. */
+export const RATIONS_RECHARGE_TEXT = 'Une fois par étage, pour de bon : y revenir plus tard ne les redonne pas.'
 
 /** L'explication d'un compagnon : ce qu'il vaut par rapport à son maître. */
 const summonText = (kind, lead) =>
@@ -129,14 +133,16 @@ export const FIELD_SKILLS = Object.freeze({
     summary: `Furtif ${FIELD_RULES.stealthSteps} pas : attaque par surprise, premier coup critique.`,
     text: `Tu deviens furtif pendant ${FIELD_RULES.stealthSteps} pas : les monstres ne te remarquent plus. Marche sur l’un d’eux pour l’attaquer par surprise : tu joues le premier et ton premier coup est critique. Fuir ce combat ne la recharge pas.`,
   }),
+  // (jusqu'au 2026-12-21, le Tir d'embuscade : l'utilisateur l'a remplacé par les rations, que lui seul prépare)
   archer: Object.freeze({
-    id: 'field_sleep',
+    id: 'field_rations',
     classId: 'archer',
-    kind: 'sleep',
-    name: 'Tir d’embuscade',
+    kind: 'rations',
+    name: 'Rations de route',
     icon: icon('archer'),
-    summary: `Blesse un monstre à distance et le cloue au sol ${FIELD_RULES.sleepMs / 1000} secondes.`,
-    text: `Tire sur le monstre le plus proche, jusqu’à ${FIELD_RULES.sleepRange} cases : il perd ${pct(FIELD_RULES.ambushWound)} de sa vie (sans en mourir) et reste cloué au sol ${FIELD_RULES.sleepMs / 1000} secondes — il ne bouge plus et ne remarque personne. L’attaquer pendant ce temps le prend par surprise : tu joues le premier et ton premier coup est critique. Sans effet sur un boss.`,
+    summary: `Prépare ${RATIONS.perFloor} rations par étage, à manger ou à donner : vie et mana.`,
+    recharge: RATIONS_RECHARGE_TEXT,
+    text: `Prépare d’un coup les ${RATIONS.perFloor} rations de route de l’étage, sans rien dépenser. Chacune rend ${pct(RATIONS.hp)} de la vie et ${pct(RATIONS.mana)} du mana, et se donne à un allié. Elles ne valent que sur l’étage où tu les as préparées et disparaissent quand tu le quittes.`,
   }),
   warrior: Object.freeze({
     id: 'field_shield',

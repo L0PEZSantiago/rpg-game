@@ -1,7 +1,7 @@
 /**
  * Les sorts de terrain : un par classe, lancé hors combat, sur la carte. Lancé, le sort attend un
  * combat, le campement ou un niveau. La télékinésie du mage, les invocations du nécromancien et du druide,
- * la résurrection du guérisseur, la furtivité de l'assassin, la flèche soporifique de l'archer, le
+ * la résurrection du guérisseur, la furtivité de l'assassin, les rations de l'archer (une fois par étage), le
  * rempart du guerrier (pour le prochain combat) et l'hymne du barde (pour chaque combat tant qu'on reste sur la
  * carte), alliés proches compris, jamais cumulés.
  */
@@ -113,7 +113,7 @@ test('un sort de terrain par classe, avec son icône ; les compagnons ont leur i
   const { data } = game
   assert.deepEqual(Object.keys(data.FIELD_SKILLS).sort(), [...CLASSES].sort())
   const kinds = Object.fromEntries(CLASSES.map((classId) => [classId, data.FIELD_SKILLS[classId].kind]))
-  assert.deepEqual(kinds, { warrior: 'shield', assassin: 'stealth', archer: 'sleep', mage: 'telekinesis', druid: 'summon', necromancer: 'summon', bard: 'anthem', healer: 'revive' })
+  assert.deepEqual(kinds, { warrior: 'shield', assassin: 'stealth', archer: 'rations', mage: 'telekinesis', druid: 'summon', necromancer: 'summon', bard: 'anthem', healer: 'revive' })
   const ids = new Set()
   for (const classId of CLASSES) {
     const skill = data.FIELD_SKILLS[classId]
@@ -136,7 +136,6 @@ test('un sort de terrain par classe, avec son icône ; les compagnons ont leur i
   assert.ok(data.SUMMONS.skeleton.attack > data.SUMMONS.treant.attack)
   assert.ok(data.SUMMONS.treant.hp > data.SUMMONS.skeleton.hp && data.SUMMONS.treant.guard > data.SUMMONS.skeleton.guard)
   const rules = data.FIELD_RULES
-  assert.deepEqual([rules.sleepRange, rules.sleepMs, rules.ambushWound], [5, 15000, 0.3], 'le tir d’embuscade : cinq cases, quinze secondes, 30 % de la vie')
   // furtivité : « le réduire à 6 pas plutot que 12 » (2026-12-10)
   assert.equal(rules.stealthSteps, 6)
   assert.ok(rules.shieldSelf > rules.shieldAlly && rules.allyRange >= 2)
@@ -151,7 +150,7 @@ test('chaque sort de terrain s’explique : une phrase pour choisir sa classe, u
     warrior: [pct(rules.shieldSelf), pct(rules.shieldAlly), `${rules.allyRange} cases`],
     bard: [`+${rules.anthemSpeed}`, `+${rules.anthemMana}`, `${rules.allyRange} cases`],
     assassin: [`${rules.stealthSteps} pas`],
-    archer: [`${rules.sleepRange} cases`, `${rules.sleepMs / 1000} secondes`],
+    archer: [`${data.RATIONS.perFloor} rations`, pct(data.RATIONS.hp), pct(data.RATIONS.mana)],
     healer: [pct(rules.wardHp)],
     necromancer: [pct(data.SUMMONS.skeleton.hp), pct(data.SUMMONS.skeleton.attack), pct(data.SUMMONS.skeleton.guard)],
     druid: [pct(data.SUMMONS.treant.hp), pct(data.SUMMONS.treant.attack), pct(data.SUMMONS.treant.guard)],
@@ -237,7 +236,7 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
     })
     assert.equal(engine.combatOf(lab.run, 'p1'), null, `${classId} : la fuite a réussi`)
     if (data.FIELD_SKILLS[classId].kind === 'summon') assert.ok(lab.me.summon, `${classId} : le compagnon a fui avec lui`)
-    // (la télékinésie et la flèche attendent encore une cible à portée : seule compte la recharge)
+    // (la télékinésie attend encore une cible à portée : seule compte la recharge ; les rations de l'archer ne se rechargent pas, elles sont prêtes tant que l'étage n'a pas donné les siennes)
     const after = engine.fieldSkillState(lab.run, 'p1')
     if (classId === 'assassin') {
       assert.equal(after.spent, true, 'assassin : la fuite ne recharge pas sa furtivité')
@@ -249,7 +248,7 @@ test('le sort se lance hors combat, puis se recharge : après un combat, au camp
       continue
     }
     assert.equal(after.spent, false, `${classId} : rechargé après la fuite`)
-    if (!['telekinesis', 'sleep'].includes(data.FIELD_SKILLS[classId].kind)) assert.equal(after.reason, null, `${classId} : le sort est prêt après la fuite (${after.reason})`)
+    if (data.FIELD_SKILLS[classId].kind !== 'telekinesis') assert.equal(after.reason, null, `${classId} : le sort est prêt après la fuite (${after.reason})`)
   }
 
   // … à l'arrivée au campement
@@ -614,111 +613,50 @@ test('assassin — fuir le combat qu’il a ouvert par surprise ne recharge pas 
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
 })
 
-test('archer — Tir d’embuscade : à cinq cases, l’ennemi perd 30 % de sa vie et reste cloué quinze secondes sans remarquer personne', () => {
+test('archer — Rations de route : le sort prépare les quatre rations de l’étage, une fois pour toutes ; il ne tire plus de flèche', () => {
   const { engine, data } = game
   const rules = data.FIELD_RULES
-  assert.equal(data.FIELD_SKILLS.archer.name, 'Tir d’embuscade')
-  const { run, me, lane, foe, state, mapId } = field(['archer'])
-  // hors de portée (six cases) : rien ne part, le sort reste prêt
-  place(me, lane[8 - rules.sleepRange - 1])
-  const far = engine.useFieldSkill(run, 'p1')
-  assert.deepEqual([far.ok, me.fieldSpent], [false, undefined])
-  assert.match(far.reason, /portée/)
-  // à cinq cases : la flèche le blesse et le cloue au sol
-  place(me, lane[8 - rules.sleepRange])
+  // (l'utilisateur, le 2026-12-21 : les rations « uniquement possible par l'archer à la place de sa compétence » ;
+  // le détail des rations — leur étage, le retour sur un étage déjà fait — est dans rations.test.mjs)
+  assert.deepEqual([data.FIELD_SKILLS.archer.name, data.FIELD_SKILLS.archer.kind], ['Rations de route', 'rations'])
+  assert.deepEqual([rules.sleepRange, rules.ambushWound], [undefined, undefined], 'plus de Tir d’embuscade')
+  const { run, me, lane, foe, mapId } = field(['archer'])
+  const rations = () => me.inventory.filter((item) => item.effect === 'ration').reduce((sum, item) => sum + item.quantity, 0)
+  // un ennemi à cinq cases, là où l'ancien tir l'atteignait : il n'a rien
+  place(me, lane[3])
   const sheetHp = data.ENEMY_TEMPLATES[foe.templateId].maxHp
-  assert.equal(foe.currentHp, sheetHp)
-  const shot = engine.useFieldSkill(run, 'p1')
-  assert.deepEqual([shot.ok, shot.kind, shot.target], [true, 'sleep', foe.id])
-  assert.deepEqual([shot.from, shot.to], [{ ...me.position }, { x: foe.x, y: foe.y }])
-  assert.deepEqual([foe.asleep, foe.lulled, foe.pinnedBy], [true, true, 'p1'])
-  // (l'utilisateur, le 2026-12-16 : « une autre compétence de terrain qui serait plus forte, car actuellement il
-  // endort juste ») : 30 % de la vie de sa fiche en moins, d'un coup
-  assert.equal(foe.currentHp, Math.round(sheetHp - sheetHp * rules.ambushWound))
-  assert.equal(shot.wound, sheetHp - foe.currentHp)
-  assert.ok(shot.wound > 0)
-  // on passe contre lui sans le réveiller
-  place(me, lane[6])
-  assert.equal(moveTo(engine, run, 'p1', lane[7]).combat, undefined)
+  const cast = engine.useFieldSkill(run, 'p1')
+  assert.deepEqual([cast.ok, cast.kind, cast.made, cast.target], [true, 'rations', 4, undefined])
+  assert.deepEqual([foe.currentHp, Boolean(foe.asleep), foe.lulled, foe.pinnedBy], [sheetHp, false, undefined, undefined])
+  assert.deepEqual([rations(), me.fieldSpent], [4, undefined])
+  // un combat gagné recharge les autres sorts, pas celui-ci : l'étage a donné ses rations
+  assert.equal(engine.useFieldSkill(run, 'p1').ok, false)
+  place(me, lane[7])
+  engine.startCombat(run, 'p1', foe)
+  win(engine, run)
   assert.equal(engine.combatOf(run, 'p1'), null)
-  // il ne bouge pas, et se réveille au bout de quinze secondes
-  const at = { x: foe.x, y: foe.y }
-  let elapsed = 0
-  for (; elapsed < rules.sleepMs - 500; elapsed += 250) engine.tickWorld(run, 250)
-  assert.deepEqual([foe.asleep, foe.lulled, foe.x, foe.y], [true, true, at.x, at.y], 'il dort encore, sans bouger')
-  place(me, lane[0])
-  for (; elapsed < rules.sleepMs + 500; elapsed += 250) engine.tickWorld(run, 250)
-  assert.deepEqual([foe.asleep, foe.lulled], [false, undefined], 'réveillé')
+  const after = engine.fieldSkillState(run, 'p1')
+  assert.deepEqual([after.ready, after.spent], [false, false])
+  assert.match(after.reason, /déjà préparé tes 4 rations sur cet étage/)
+  assert.equal(rations(), 4)
 
-  // marcher sur un ennemi cloué par sa flèche : on le prend par surprise — l'initiative, un premier coup
-  // critique, et il entre en combat avec la vie que la flèche lui a laissée
-  const hunt = field(['archer'])
-  place(hunt.me, hunt.lane[5])
-  engine.useFieldSkill(hunt.run, 'p1')
-  place(hunt.me, hunt.lane[7])
-  withRandom(0.99, () => moveTo(engine, hunt.run, 'p1', hunt.lane[8]))
-  const battle = engine.combatOf(hunt.run, 'p1')
-  assert.equal(battle.actor, 'player')
-  assert.ok(battle.enemyEffects.some((entry) => entry.stat === 'sleep'), 'il perd son premier tour')
-  assert.deepEqual([hunt.foe.asleep, hunt.foe.lulled, hunt.foe.pinnedBy], [false, undefined, undefined])
-  assert.ok(battle.enemyHp <= Math.ceil(battle.enemyStats.maxHp * (1 - rules.ambushWound)), `il entre blessé (${battle.enemyHp} / ${battle.enemyStats.maxHp})`)
-  assert.ok(battle.enemyHp >= Math.floor(battle.enemyStats.maxHp * (1 - rules.ambushWound)) - 1)
-  assert.ok(battle.playerEffects.some((entry) => entry.stat === 'surprise'), 'son premier coup sera critique')
-  assert.ok(hunt.me.eventLog.some((line) => /cloué au sol/.test(line)))
-  battle.playerAp = 6
-  // (un tirage qui ne donnerait jamais de critique de lui-même : celui-ci vient de la surprise)
-  withRandom(0.99, () => engine.playerNormalAttack(hunt.run, 'p1'))
-  assert.ok(hunt.me.eventLog.some((line) => /critique/i.test(line)), 'le premier coup est critique')
-  assert.ok(!engine.combatOf(hunt.run, 'p1')?.playerEffects.some((entry) => entry.stat === 'surprise'), 'une seule fois')
-
-  // la flèche n'achève jamais : un ennemi presque mort garde un point de vie ; deux flèches ne tuent pas non plus
-  const weak = field(['archer'])
-  weak.foe.currentHp = 3
-  place(weak.me, weak.lane[5])
-  assert.equal(engine.useFieldSkill(weak.run, 'p1').ok, true)
-  assert.deepEqual([weak.foe.currentHp, weak.foe.alive], [1, true])
-  // un allié qui attaque l'ennemi cloué le trouve endormi et blessé, mais le coup critique n'est qu'à l'archer
-  const pair = field(['archer', 'warrior'])
-  place(pair.me, pair.lane[4])
-  engine.useFieldSkill(pair.run, 'p1')
-  place(pair.bo, pair.lane[7])
-  withRandom(0.99, () => moveTo(engine, pair.run, 'p2', pair.lane[8]))
-  const shared = engine.combatOf(pair.run, 'p2')
-  assert.ok(shared, 'Bo a engagé le combat')
-  assert.equal(shared.actor, 'player')
-  assert.ok(!shared.playerEffects.some((entry) => entry.stat === 'surprise'), 'pas de coup critique pour l’allié')
-  assert.ok(shared.enemyHp < shared.enemyStats.maxHp, 'mais l’ennemi est bien blessé')
-  // une ancienne partie : un ennemi endormi par l'ancienne flèche (sans `pinnedBy`) se réveille comme avant
+  // une partie en cours : l'ennemi que l'ancien tir avait cloué au sol se réveille à son heure, comme avant
   const older = field(['archer'])
-  Object.assign(older.foe, { asleep: true, lulled: true })
-  place(older.me, older.lane[7])
-  withRandom(0.99, () => moveTo(engine, older.run, 'p1', older.lane[8]))
-  assert.ok(!engine.combatOf(older.run, 'p1').playerEffects.some((entry) => entry.stat === 'surprise'))
-
-  // un boss ne s'endort pas ; le plus proche est visé ; une partie rechargée reprend le sommeil pour sa durée entière
-  const boss = state.enemies.find((enemy) => enemy.isBoss)
-  const guarded = field(['archer'])
-  const keeper = guarded.state.enemies.find((enemy) => enemy.isBoss)
-  guarded.foe.alive = false
-  keeper.x = guarded.lane[3].x
-  keeper.y = guarded.lane[3].y
-  place(guarded.me, guarded.lane[1])
-  assert.equal(engine.useFieldSkill(guarded.run, 'p1').ok, false)
-  assert.ok(boss)
-  const twin = field(['archer'])
-  const near = { ...twin.foe, id: 'essai_proche', x: twin.lane[3].x, y: twin.lane[3].y }
-  twin.state.enemies.push(near)
-  twin.foe.x = twin.lane[5].x
-  place(twin.me, twin.lane[1])
-  assert.equal(engine.useFieldSkill(twin.run, 'p1').target, 'essai_proche')
-  const reloaded = saved(twin.run)
-  const sleeper = reloaded.world.maps[twin.mapId].enemies.find((enemy) => enemy.id === 'essai_proche')
-  assert.equal(sleeper.lulled, true)
+  Object.assign(older.foe, { asleep: true, lulled: true, pinnedBy: 'p1' })
+  const reloaded = saved(older.run)
+  const sleeper = reloaded.world.maps[older.mapId].enemies.find((enemy) => enemy.id === older.foe.id)
   delete reloaded.clock
   for (let time = 0; time < rules.sleepMs - 500; time += 250) engine.tickWorld(reloaded, 250)
-  assert.equal(sleeper.lulled, true)
+  assert.deepEqual([sleeper.asleep, sleeper.lulled], [true, true])
   for (let time = 0; time < 1500; time += 250) engine.tickWorld(reloaded, 250)
-  assert.equal(sleeper.lulled, undefined)
+  assert.deepEqual([sleeper.asleep, sleeper.lulled], [false, undefined], 'réveillé')
+  // … et l'attaquer pendant qu'il dort encore le prend par surprise, une dernière fois
+  place(older.me, older.lane[7])
+  withRandom(0.99, () => moveTo(engine, older.run, 'p1', older.lane[8]))
+  const battle = engine.combatOf(older.run, 'p1')
+  assert.equal(battle.actor, 'player')
+  assert.ok(battle.playerEffects.some((entry) => entry.stat === 'surprise'))
+  assert.deepEqual([older.foe.lulled, older.foe.pinnedBy], [undefined, undefined])
   assert.deepEqual(campaignProblems(engine, saved(run)), [])
   assert.ok(mapId)
 })

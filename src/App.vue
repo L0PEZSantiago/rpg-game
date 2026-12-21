@@ -104,7 +104,6 @@ import {
   identifyXpCostForStone,
   healTargetOf,
   rationBlock,
-  rationState,
   progressSummary,
   questProgress,
   recipeMaterialRequirements,
@@ -4704,7 +4703,7 @@ const fieldSkillView = computed(() => (run.value && hero.value ? fieldSkillState
 const heroSummonView = computed(() => summonViewOf(hero.value, heroCombat.value?.actor === 'summon' && heroCombat.value.summonOf === heroId.value))
 /** Le camp qui a la main, pour le décor du combat : le tour d'un compagnon est encore celui des héros. */
 const combatSide = computed(() => (activeCombatView.value?.actor === 'enemy' ? 'enemy' : 'player'))
-const FIELD_SFX = { telekinesis: 'whoosh', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', sleep: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
+const FIELD_SFX = { telekinesis: 'whoosh', summon: 'rumble', revive: 'fx-aegis', stealth: 'whoosh', shield: 'fx-aegis', anthem: 'fx-charge' }
 
 /** La fiche du sort de terrain (ce qu'il fait, quand il se recharge) : ouverte par le « ? » du bouton ou un appui long. */
 const fieldSheetOpen = ref(false)
@@ -4812,7 +4811,11 @@ async function castFieldSkill(targetId) {
     playSfx('deny')
     return
   }
-  playSfx(FIELD_SFX[result.kind] ?? 'fx-charge')
+  if (result.kind === 'rations') {
+    // les rations de l'archer : elles sont dans le sac, prêtes à être mangées ou données
+    playUiSound(UI_SOUND_BANK.craft, 0.3)
+    setInfo(result.made > 1 ? `${result.made} rations de route dans ton sac : à manger ou à donner, sur cet étage.` : 'Une ration de route dans ton sac : à manger ou à donner, sur cet étage.')
+  } else playSfx(FIELD_SFX[result.kind] ?? 'fx-charge')
   if (result.kind === 'telekinesis' && result.lever) {
     // un levier tiré de loin : ce qu'il ouvre s'anime comme si on l'avait tiré soi-même
     for (const pos of result.lever.openedPositions ?? []) {
@@ -9208,38 +9211,6 @@ async function identifyWithLoupe(stoneId) {
   persistRun()
 }
 
-/** La ration de route qu'on peut préparer là où l'on est (voir RATIONS) : null au campement. */
-const rationView = computed(() => {
-  if (!run.value || !hero.value || hero.value.phase === 'hub') return null
-  const state = rationState(run.value, heroId.value)
-  return {
-    ok: state.ok,
-    made: state.made,
-    max: state.max,
-    reason: state.reason,
-    icon: RATIONS.icon,
-    costs: Object.entries(state.materials).map(([material, need]) => ({
-      key: material,
-      label: MATERIAL_LABELS[material] ?? material,
-      need,
-      have: hero.value.materials?.[material] ?? 0,
-      style: materialIconStyle(material),
-    })),
-  }
-})
-
-async function cookRationAction() {
-  const result = await act('cookRation')
-  if (!result?.ok) {
-    setInfo(result?.reason ?? '')
-    playSfx('deny')
-    return
-  }
-  playUiSound(UI_SOUND_BANK.craft, 0.3)
-  if (result.item?.id) selectInventoryItem(result.item.id)
-  persistRun()
-}
-
 const inventoryDetailView = computed(() => (inventorySelectedItem.value ? itemSheetView(inventorySelectedItem.value) : null))
 
 const lootView = computed(() => {
@@ -10719,8 +10690,6 @@ onBeforeUnmount(() => {
             @sell="sellAction"
             @sell-all="sellAllFromActiveCategory"
             @close="inventoryModalOpen = false"
-            :ration="rationView"
-            @cook="cookRationAction"
             @identify="identifyWithLoupe"
           />
         </article>
@@ -10999,7 +10968,7 @@ onBeforeUnmount(() => {
             :class-name="currentClass?.name"
             :level="hero.level"
             :skills="skillsView"
-            :field="fieldSkillView ? { skill: fieldSkillView.skill, recharge: FIELD_RECHARGE_TEXT, state: fieldSkillView } : null"
+            :field="fieldSkillView ? { skill: fieldSkillView.skill, recharge: fieldSkillView.skill.recharge ?? FIELD_RECHARGE_TEXT, state: fieldSkillView } : null"
             @close="skillsModalOpen = false"
           />
         </article>
@@ -11282,7 +11251,7 @@ onBeforeUnmount(() => {
 
     <!-- La fiche du sort de terrain : en exploration (« ? » du bouton, appui long) comme au campement (fiche de personnage) -->
     <RpgModal :open="fieldSheetOpen && Boolean(fieldSkillView)" title="Sort de terrain" width="520px" @close="fieldSheetOpen = false">
-      <FieldSkillCard v-if="fieldSkillView" :skill="fieldSkillView.skill" :recharge="FIELD_RECHARGE_TEXT" :state="fieldSkillView" />
+      <FieldSkillCard v-if="fieldSkillView" :skill="fieldSkillView.skill" :recharge="fieldSkillView.skill.recharge ?? FIELD_RECHARGE_TEXT" :state="fieldSkillView" />
     </RpgModal>
 
     <!-- Jouer à plusieurs, depuis l'écran-titre -->

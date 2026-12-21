@@ -271,11 +271,26 @@ export const archer = {
     aim(s,'gold')
     s.disc('red',12,12,3).disc('spark',12,12,1)
   }),
+  // les rations de route (depuis le 2026-12-21, à la place du Tir d'embuscade) : une miche, un fromage, une gourde
   'field/archer': paint(s => {
-    s.thin('bone',7,3,4,17).thin('bone',4,17,19,16)
-    s.line('gold',6,3,14,6,3).line('gold',14,6,18,11,3).line('wood',18,11,19,17,3)
-    s.thin('spark',6,2,13,5)
-  },s => arrow(s,'teal')),
+    // le linge où elles sont posées
+    polygon(s,'cloth',2,18, 6,14, 19,14, 22,18, 20,21, 4,21)
+    s.thin('paper',4,19,20,19)
+  },s => {
+    // la gourde, derrière
+    s.rect('leather',15,5,5,9).disc('leather',17.5,13,3)
+    s.rect('wood',16,2,3,3).thin('spark',16,7,16,11)
+  },s => {
+    // la miche, dorée, entaillée
+    s.ellipse('amber',9,12,7,5)
+    s.thin('bronze',5,11,7,9).thin('bronze',8,12,10,9).thin('bronze',11,12,13,10)
+    s.thin('spark',4,10,6,8)
+  },s => {
+    // le coin de fromage, devant
+    polygon(s,'sun',12,19, 20,19, 20,15)
+    s.set(17,18,'hole')
+    s.set(19,17,'hole')
+  }),
 }
 
 function skull(s, x, y, eyes) {

@@ -249,14 +249,14 @@ test('l’invité agit par l’hôte, pour son seul personnage, et voit le résu
   host.close()
 })
 
-test('l’invité prépare ses rations, lit une pierre à la loupe, donne une partie de ce qu’il a et choisit qui il soigne', async () => {
+test('l’invité archer prépare ses rations, lit une pierre à la loupe, donne une partie de ce qu’il a et choisit qui il soigne', async () => {
   await modules()
   const { engine, data } = game
   // (ce que l'invité demande passe par l'hôte : chaque nouvelle action du 2026-12-16 doit y être admise, avec
   // des arguments nettoyés)
   const run = engine.createRun({ name: 'Ana', classId: 'warrior', difficulty: 'normal' })
   const { host, code, network, holder } = await hostWith(run)
-  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo', choose: { create: { name: 'Bo', classId: 'druid' } } })
+  const { guest, mirror } = await guestJoin(network, code, { device: 'appareil-bo', choose: { create: { name: 'Bo', classId: 'archer' } } })
   await until(() => mirror.run, 'arrivée')
   const bo = () => holder.run.players.p2
   const ana = () => holder.run.players.p1
@@ -271,22 +271,21 @@ test('l’invité prépare ses rations, lit une pierre à la loupe, donne une pa
   bo().xp = 0
   host.flush()
 
-  // une ration, quoi qu'il envoie avec sa demande
-  const cooked = await guest.act('cookRation', [{ free: true }, 99])
-  assert.equal(cooked.ok, true, JSON.stringify(cooked))
-  assert.deepEqual([bo().materials.herb, bo().materials.wood], [13, 8])
+  // les rations de l'étage : l'archer les prépare par son sort de terrain (depuis le 2026-12-21), sans rien
+  // dépenser, quoi qu'il envoie avec sa demande
+  const cooked = await guest.act('useFieldSkill', [{ free: true }, 99])
+  assert.deepEqual([cooked.ok, cooked.kind, cooked.made], [true, 'rations', 4], JSON.stringify(cooked))
+  assert.deepEqual([bo().materials.herb, bo().materials.wood], [15, 9], 'gratuites')
   const ration = bo().inventory.find((item) => item.effect === 'ration')
-  assert.deepEqual([ration.quantity, ration.floorMapId], [1, bo().mapId])
-  for (let n = 0; n < 3; n += 1) assert.equal((await guest.act('cookRation', [])).ok, true)
-  assert.equal((await guest.act('cookRation', [])).ok, false, 'quatre par étage, pour l’invité aussi')
-  assert.equal(mirror.run.players.p2.inventory.find((item) => item.effect === 'ration').quantity, 4, 'sa copie est à jour')
+  assert.deepEqual([ration.quantity, ration.floorMapId], [4, bo().mapId])
+  assert.equal((await guest.act('useFieldSkill', [''])).ok, false, 'quatre par étage, pour l’invité aussi')
+  await until(() => mirror.run.players.p2.inventory.find((item) => item.effect === 'ration')?.quantity === 4, 'sa copie est à jour')
 
-  // il en donne deux sur quatre à l'hôte, et trois des sept herbes qui lui restent
-  assert.equal(bo().materials.herb, 7)
+  // il en donne deux sur quatre à l'hôte, et trois de ses quinze herbes
   assert.equal((await guest.act('giveToAlly', ['p1', { itemId: ration.id, quantity: 2 }])).ok, true)
   assert.deepEqual([bo().inventory.find((item) => item.effect === 'ration').quantity, ana().inventory.find((item) => item.effect === 'ration').quantity], [2, 2])
   assert.equal((await guest.act('giveToAlly', ['p1', { material: 'herb', quantity: 3 }])).ok, true)
-  assert.deepEqual([bo().materials.herb, ana().materials.herb], [4, 3])
+  assert.deepEqual([bo().materials.herb, ana().materials.herb], [12, 3])
 
   // la loupe : « loupe », ou à défaut la voie de l'expérience (qu'il n'a pas) — jamais autre chose
   const byXp = await guest.act('identifySpiritStone', [stone.id, { how: 'loupe' }])

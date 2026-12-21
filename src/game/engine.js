@@ -12973,11 +12973,12 @@ export function useConsumable(run, pid, itemId) {
 }
 
 /*
- * Les rations de route (voir RATIONS, data/economy.js). On les prépare sur la carte, hors combat ; chacune
- * retient son étage (`floorMapId`) et ne se mange que là. `player.rationsMade` : { carte: nombre } — ce
- * qu'il a déjà préparé sur chaque carte (RATIONS.perFloor au plus ; le compte ne repart pas si l'on y revient
- * après une zone secrète). Elles se donnent comme tout objet du sac, et disparaissent à l'arrivée sur une
- * autre carte (arriveOnFloor) ou au campement, l'étage fini (enterHub).
+ * Les rations de route (voir RATIONS, data/economy.js). Seul l'archer les prépare : c'est son sort de
+ * terrain (useFieldSkill), qui donne d'un coup celles de l'étage, sans rien coûter. Chacune retient son
+ * étage (`floorMapId`) et ne se mange que là. `player.rationsMade` : { carte: nombre } — ce qu'il a déjà
+ * préparé sur chaque carte (RATIONS.perFloor au plus ; le compte ne repart jamais : revenir sur un étage
+ * après une zone secrète ou le campement n'en redonne pas). Elles se donnent comme tout objet du sac, et
+ * disparaissent à l'arrivée sur une autre carte (arriveOnFloor) ou au campement, l'étage fini (enterHub).
  */
 
 /** Pourquoi `pid` ne peut pas manger la ration `item` là où il est — '' s'il le peut. */
@@ -12989,54 +12990,33 @@ export function rationBlock(run, pid, item) {
   return ''
 }
 
-/** Combien de rations `pid` a déjà préparées sur l'étage où il est. */
-function rationsMadeHere(me) {
-  return me.rationsMade?.[me.mapId] ?? 0
+/** Combien de rations `me` peut encore préparer sur l'étage où il est. */
+function rationsLeftHere(me) {
+  return Math.max(0, RATIONS.perFloor - (me.rationsMade?.[me.mapId] ?? 0))
 }
 
-/** Ce que `pid` peut préparer là où il est : { ok, made, max, left, materials: { matériau: quantité }, reason }. */
-export function rationState(run, pid) {
+/**
+ * L'archer `pid` prépare les rations de l'étage où il est : toutes celles qui lui restent, d'un coup, sans
+ * rien dépenser (voir useFieldSkill, qui a déjà vérifié qu'il le peut). Rend { made, item } — la pile du sac.
+ */
+function cookRations(run, pid) {
   const me = playerOf(run, pid)
-  const made = rationsMadeHere(me)
-  const state = { ok: false, made, max: RATIONS.perFloor, left: Math.max(0, RATIONS.perFloor - made), materials: { ...RATIONS.materials }, reason: '' }
-  if (run.gameOver) state.reason = 'Partie terminée.'
-  else if (me.dead) state.reason = 'Tu es à terre.'
-  else if (me.phase === 'hub') state.reason = 'Une ration se prépare sur un étage, pas au campement.'
-  else if (combatOf(run, pid)) state.reason = 'Pas en plein combat.'
-  else if (state.left <= 0) state.reason = `Tu as déjà préparé tes ${RATIONS.perFloor} rations sur cet étage.`
-  else {
-    const missing = Object.entries(RATIONS.materials).find(([material, quantity]) => (me.materials[material] ?? 0) < quantity)
-    if (missing) state.reason = `Il te manque : ${MATERIAL_LABELS[missing[0]] ?? missing[0]} (${missing[1]}).`
-  }
-  state.ok = !state.reason
-  return state
-}
-
-/** `pid` prépare une ration sur l'étage où il est. Rend { ok, item, made, left } — ou { ok: false, reason }. */
-export function cookRation(run, pid) {
-  const state = rationState(run, pid)
-  if (!state.ok) {
-    return { ok: false, reason: state.reason }
-  }
-  const me = playerOf(run, pid)
-  for (const [material, quantity] of Object.entries(RATIONS.materials)) {
-    me.materials[material] -= quantity
-  }
-  me.rationsMade = { ...(me.rationsMade ?? {}), [me.mapId]: state.made + 1 }
+  const made = rationsLeftHere(me)
+  me.rationsMade = { ...(me.rationsMade ?? {}), [me.mapId]: RATIONS.perFloor }
   addInventoryItem(run, pid, {
     id: uid('ration'),
     kind: 'consumable',
     name: RATIONS.name,
     effect: 'ration',
     rarity: 'common',
-    quantity: 1,
+    quantity: made,
     value: RATIONS.value,
     icon: RATIONS.icon,
     floorMapId: me.mapId,
   })
   const item = me.inventory.find((entry) => entry.effect === 'ration' && entry.floorMapId === me.mapId)
-  appendLog(run, pid, `Ration de route préparée (${state.made + 1}/${RATIONS.perFloor} sur cet étage).`)
-  return { ok: true, item, made: state.made + 1, left: state.left - 1 }
+  appendLog(run, pid, made > 1 ? `Tu prépares ${made} rations de route pour cet étage.` : 'Tu prépares une ration de route pour cet étage.')
+  return { made, item }
 }
 
 export function buyConsumable(run, pid, shopId) {
@@ -14493,7 +14473,9 @@ export function buyWanderingItem(run, pid, npcId, itemId) {
  *   player.stealth       { steps } — furtif encore tant de pas (assassin)
  *   player.summon        { kind, name, hp, maxHp, attack, defense, guard } — un seul compagnon à la fois (relancé, le sort
  *                        le remplace, plein de forces) ; en combat il joue son propre tour
- *   enemy.lulled         endormi par une flèche : il ne remarque personne et se réveille à son heure
+ *   player.rationsMade   { carte: nombre } — les rations que l'archer a déjà préparées sur chaque carte
+ *   enemy.lulled         cloué au sol par l'ancien Tir d'embuscade de l'archer (jusqu'au 2026-12-21) : il ne
+ *                        remarque personne et se réveille à son heure — pour les parties en cours seulement
  *   mapState.campPortal  { x, y, mage: pid, away: [pid…] } — le portail d'un mage (se referme au dernier retour)
  */
 
@@ -14516,16 +14498,6 @@ function fallenAllies(run, pid) {
   return playerList(run)
     .filter((other) => other.id !== pid && other.dead && !other.away && other.phase !== 'hub' && other.mapId === me.mapId && !combatOf(run, other.id))
     .sort((a, b) => manhattan(a.position, me.position) - manhattan(b.position, me.position))
-}
-
-/** Les ennemis que la flèche soporifique de `pid` peut atteindre, le plus proche d'abord. Un boss ne s'endort pas. */
-function sleepTargets(run, pid) {
-  const me = playerOf(run, pid)
-  return currentMapState(run, pid)
-    .enemies.filter((enemy) => enemy.alive && !enemy.isBoss && !enemy.leader && !enemy.wave && !enemy.asleep && !enemy.stealth && !enemyInCombat(run, me.mapId, enemy.id))
-    .map((enemy) => ({ enemy, far: manhattan(enemy, me.position) }))
-    .filter((entry) => entry.far <= FIELD_RULES.sleepRange)
-    .sort((a, b) => a.far - b.far)
 }
 
 /*
@@ -14753,10 +14725,11 @@ function fieldSkillBlock(run, pid) {
   if (me.phase === 'hub') return 'Pas au campement.'
   if (combatOf(run, pid)) return 'Pas en plein combat.'
   if (me.snared) return 'Tu es pris au piège.'
+  // (les rations de l'archer ne se rechargent pas : celles de l'étage, une fois pour toutes)
+  if (skill.kind === 'rations') return rationsLeftHere(me) > 0 ? null : `Tu as déjà préparé tes ${RATIONS.perFloor} rations sur cet étage.`
   if (me.fieldSpent) return skill.kind === 'revive' ? REVIVE_RECHARGE_TEXT : 'Il se recharge : après un combat, au campement ou en gagnant un niveau.'
   if (skill.kind === 'telekinesis' && !telekinesisTargets(run, pid).length) return `Rien de léger à saisir à ${FIELD_RULES.telekinesisRange} cases, en ligne de vue.`
   if (skill.kind === 'stealth' && me.stealth) return 'Tu es déjà furtif.'
-  if (skill.kind === 'sleep' && !sleepTargets(run, pid).length) return 'Aucun ennemi à portée de flèche.'
   if (skill.kind === 'revive' && !fallenAllies(run, pid).length && me.fieldBuffs?.ward) return 'Ta seconde vie est déjà prête.'
   return null
 }
@@ -14767,7 +14740,8 @@ export function fieldSkillState(run, pid) {
   const skill = FIELD_SKILLS[me?.classId] ?? null
   if (!skill) return null
   const reason = fieldSkillBlock(run, pid)
-  const state = { skill, ready: !reason, spent: Boolean(me.fieldSpent), reason }
+  // (`spent` : en recharge — jamais vrai pour les rations, qui ne reviennent pas sur cet étage)
+  const state = { skill, ready: !reason, spent: skill.kind !== 'rations' && Boolean(me.fieldSpent), reason }
   // (la télékinésie : ce qu'elle peut saisir, pour que l'écran le montre et laisse choisir)
   if (skill.kind === 'telekinesis' && !reason) state.targets = telekinesisTargets(run, pid).map(({ entity, ...target }) => target)
   return state
@@ -14785,7 +14759,7 @@ function giveFieldBuff(player, key, value) {
 
 /**
  * `pid` lance le sort de terrain de sa classe. Rend { ok, kind, … } — ou { ok: false, reason }.
- * Le sort attend ensuite un combat, le campement ou un niveau. `targetId` : pour la télékinésie, ce
+ * Le sort attend ensuite un combat, le campement ou un niveau (les rations de l'archer : un autre étage). `targetId` : pour la télékinésie, ce
  * qu'il saisit (un `id` de fieldSkillState().targets) ; sans lui, la cible la plus proche.
  */
 export function useFieldSkill(run, pid, targetId = '') {
@@ -14830,20 +14804,10 @@ export function useFieldSkill(run, pid, targetId = '') {
   } else if (skill.kind === 'stealth') {
     me.stealth = { steps: FIELD_RULES.stealthSteps }
     appendLog(run, pid, `Tu te fonds dans l’ombre pour ${FIELD_RULES.stealthSteps} pas.`)
-  } else if (skill.kind === 'sleep') {
-    // Tir d'embuscade : la flèche blesse (sans achever) et cloue au sol ; l'attaquer ainsi, c'est le prendre par surprise
-    const { enemy } = sleepTargets(run, pid)[0]
-    const sheetHp = enemyById(enemy.templateId)?.maxHp ?? 1
-    const before = enemy.currentHp ?? sheetHp
-    enemy.currentHp = Math.max(1, Math.round(before - sheetHp * FIELD_RULES.ambushWound))
-    enemy.asleep = true
-    enemy.lulled = true
-    enemy.pinnedBy = pid
-    const mapClock = mapClockOf(run, me.mapId)
-    mapClock.lulled ??= {}
-    mapClock.lulled[enemy.id] = clockOf(run).t + FIELD_RULES.sleepMs
-    Object.assign(result, { target: enemy.id, from: { ...me.position }, to: { x: enemy.x, y: enemy.y }, wound: before - enemy.currentHp })
-    appendLog(run, pid, `Ta flèche blesse ${enemyById(enemy.templateId)?.name ?? 'l’ennemi'} et le cloue au sol.`)
+  } else if (skill.kind === 'rations') {
+    // les rations de l'étage, d'un coup : rien à recharger, le compte de l'étage est fait (voir cookRations)
+    const cooked = cookRations(run, pid)
+    return { ...result, made: cooked.made, item: cooked.item?.id ?? null }
   } else if (skill.kind === 'shield' || skill.kind === 'anthem') {
     const allies = nearbyAllies(run, pid, FIELD_RULES.allyRange)
     const shield = skill.kind === 'shield'
