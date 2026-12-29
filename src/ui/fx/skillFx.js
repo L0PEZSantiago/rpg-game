@@ -1367,6 +1367,42 @@ for (const [id,score] of Object.entries(MONSTER_SCORES)){
  table[id]=Object.freeze({fx:key,sound:key,aim:self?'self':'foe',stance:attack?'attack':'cast'})
 }
 
+// Une exécution reprend le geste de la classe et brise le cercle de posture à l'impact.
+const finishers = {
+  warrior: ['heavySlash', '#ffc56b', 'fx-slash'],
+  assassin: ['shadowStab', '#ff5681', 'fx-stab'],
+  archer: ['piercingShot', '#c4eb6b', 'fx-arrow'],
+  mage: ['arcBolt', '#8ccaff', 'fx-zap'],
+  druid: ['thornShot', '#73e588', 'fx-thorn'],
+  necromancer: ['boneSpikes', '#bf91ff', 'fx-bones'],
+  bard: ['sharpNote', '#ff89da', 'fx-note'],
+  healer: ['smite', '#ffe795', 'fx-smite'],
+}
+for (const [id, [gesture, color]] of Object.entries(finishers)) {
+  FX['finish_' + id] = {
+    ms: 760,
+    draw(ctx, k, g, s) {
+      FX[gesture].draw(ctx, k, g, s)
+      for (const box of g.to) {
+        const p = chest(box)
+        ring(ctx, g, k, 0, .48, p, { rx:box.h*.12, ry:box.h*.12, from:4, color, size:2 })
+        flash(ctx, g, k, .37, .65, p, [255, 223, 173], .7)
+        burst(ctx, g, s, k, .4, 1, p, { n:28, colors:['#fff9ce',color,'#f9a144'], reach:.88, size:2, gravity:.46 })
+      }
+    },
+  }
+}
+
+export function tacticFx(choice, classId) {
+  if (choice === 'execute' && finishers[classId]) return { fx:'finish_' + classId, sound:finishers[classId][2] }
+  const effects = {
+    barrel: ['fireball', 'fx-fire'], pillar: ['iceSlam', 'slam'], crystal: ['arcBolt', 'fx-zap'],
+    heal: ['mend','fx-mend'], guard: ['bulwark','fx-clang'],
+  }
+  const [fx, sound] = effects[choice] ?? ['heavySlash','fx-slash']
+  return { fx, sound }
+}
+
 export const FX_NAMES = Object.keys(FX)
 export const fxDuration = (name) => FX[name]?.ms ?? 0
 

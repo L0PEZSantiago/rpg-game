@@ -48,7 +48,9 @@ import FieldSkillCard from './ui/components/FieldSkillCard.vue'
 import { auraKindsOf } from './ui/fx/statusAuras'
 import { biomeFor } from './ui/cave/biomes'
 import { trialResult } from './game/data/bossTrials'
-import { fxForSkill } from './ui/fx/skillFx'
+import { tacticsFor } from './game/tactics'
+import { woundMask, woundedSprite } from './ui/heroes/woundedSprite'
+import { fxForSkill, tacticFx } from './ui/fx/skillFx'
 import HubScreen from './ui/screens/HubScreen.vue'
 import CampScene from './ui/screens/CampScene.vue'
 import QuestJournal from './ui/screens/QuestJournal.vue'
@@ -2799,6 +2801,11 @@ function showFeedEntry(entry) {
     }
   }
 
+  if (entry.kind === 'support') {
+    markOf(actingKey).pose = 'cast'
+    emitCombatFx(tacticFx(entry.label === 'Secours' ? 'heal' : 'guard'), actingKey, entry.targets.map(id => 'foe:' + id))
+    return
+  }
   // une compétence : son animation sur ceux qu'elle touche, et son bruitage
   if (entry.kind === 'skill' && playFeedSkillFx(view, entry)) return
 
@@ -2965,6 +2972,9 @@ const combatGroupView = computed(() => {
       iceGolem: art?.id === 'crystal_golem',
       largeBoss: art?.boss && !template.giant,
       charging: Boolean(foe.enemyCharge),
+      staggered: foe.openUntil != null,
+      wounds: foe.brokenParts,
+      woundStyle: woundMask(foe.enemyTemplateId, foe.brokenParts),
       id: foe.enemyRefId,
       name: foe.enemyName,
       rank: foeRanks[foe.enemyRefId] ?? 0,
@@ -4311,6 +4321,7 @@ function startCombatOutro(previousBattle, result) {
   }
   const last = hero.value?.lastCombatHit
   if (last?.combatId === previousBattle.id && (result === 'victory') === (last.on === 'foe')) {
+    if (last.tactic) showTactic(last.tactic, null)
     pushCombatPopup(last.on === 'foe' ? 'enemy' : 'player', last.amount, 'damage', last.critical)
   }
   if (result === 'victory') {
@@ -7805,6 +7816,31 @@ async function useSkillAction(skillId) {
   persistRun()
 }
 
+const combatTactics = computed(() => tacticsFor(heroCombat.value))
+
+function showTactic(fx, view) {
+  const spec = tacticFx(fx.choice, run.value.players[fx.pid]?.classId)
+  const all = fx.choice === 'barrel' || fx.choice === 'crystal'
+  if (view?.group) {
+    const targets = all ? view.foes.map(foe => 'foe:' + foe.enemyRefId) : ['foe:' + fx.refId]
+    emitCombatFx(spec, 'member:' + fx.pid, targets)
+  } else {
+    setActorState('player', 'attack', 380)
+    emitCombatFx(spec, 'player', ['enemy'])
+  }
+}
+
+watch(() => heroCombat.value?.tacticFx, (fx, old) => {
+  if (fx && fx.seq !== old?.seq && !combatIntroActive.value) showTactic(fx, heroCombat.value)
+})
+
+async function useTactic(refId, choice) {
+  if (!normalAttackReady()) return
+  const result = await act('playerTactic', refId, choice)
+  if (!result.ok) setInfo(result.reason)
+  persistRun()
+}
+
 async function useNormalAttack() {
   if (!run.value || combatFeedHold.value) {
     return
@@ -10626,6 +10662,8 @@ onBeforeUnmount(() => {
           :player="combatPlayerView"
           :enemy="combatEnemyView"
           :attack="combatAttackView"
+          :tactics="combatTactics"
+          @tactic="useTactic"
           :skills="combatSkillsView"
           :flee="{ rate: fleeRate, apCost: 2 }"
           :emphasize-end="shouldEmphasizeEndTurn"
@@ -10674,8 +10712,8 @@ onBeforeUnmount(() => {
           <template #enemy>
             <div :key="`foe-${combatEnemyEntrance}`" class="battle-actor enemy" :class="{ 'is-cerberus': combatEnemyVisual?.giant, 'is-arriving': combatEnemyEntrance > 0, 'is-charging': heroCombat?.enemyCharge }" :data-state="combatEnemyState" :data-auras="combatEnemyView.auras.join(' ')">
               <div class="battle-sprite-frame" :style="[battleSpriteViewportStyle('enemy'), battleSpriteTransformStyle('enemy')]">
-                <img class="battle-sprite-strip" :src="combatSpriteMeta.enemy.src || (combatEnemyVisual?.asset ?? '')" alt=""
-                  :style="[battleSpriteStripStyle('enemy'), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
+                <img class="battle-sprite-strip" :src="woundedSprite(combatSpriteMeta.enemy.src || combatEnemyVisual?.asset, combatTactics?.broken)" alt=""
+                  :style="[battleSpriteStripStyle('enemy'), woundMask(combatTactics?.template, combatTactics?.broken), combatEnemyVisual?.spriteFilter ? { filter: combatEnemyVisual.spriteFilter } : {}]" />
               </div>
               <div class="battle-aura-frame" :style="battleSpriteViewportStyle('enemy')">
                 <div class="battle-aura-box" data-fx="enemy" :style="battleAuraBoxStyle('enemy')">

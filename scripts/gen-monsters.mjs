@@ -1,4 +1,6 @@
 // node scripts/gen-monsters.mjs — dessin en pixels, sans navigateur
+import { Buffer } from 'node:buffer'
+import process from 'node:process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { encodePng } from './pixel-png.mjs'
 import {
@@ -115,7 +117,7 @@ function stone(x, y, w, h) {
   line(3, x + 2, y - h + 3, x + w - 1, y - h + 3)
 }
 
-function golem(mode, i) {
+function golem(mode, i, damage = 0) {
   const front = mode.startsWith('map'),
     walk = mode === 'map-walk',
     dead = mode === 'death'
@@ -140,6 +142,7 @@ function golem(mode, i) {
   if (dead) y += [0, -2, -1, 1, 4, 7, 10, 12, 14, 16][i]
   origin(32, 45)
   for (let s of [-1, 1]) {
+    if ((damage & 2) && s === 1) continue
     let k = Math.min(0, s * step)
     stone(s * 5, k - 4, 4, 5)
     stone(s * 6, k, 5, 5)
@@ -147,7 +150,7 @@ function golem(mode, i) {
   }
   if (!dead || i < 7) {
     origin(x, y)
-    for (let s of [-1, 1]) {
+    if (!(damage & 4)) for (let s of [-1, 1]) {
       shard(s * 8, 0, s * 6, 14, 4)
       shard(s * 6, -2, s * 2, 15, 4)
     }
@@ -171,9 +174,14 @@ function golem(mode, i) {
     poly(10, a, -2, a + 2, 0, a, 3, a - 2, 0)
     box(11, a - 1, 0, 3, 2)
     box(7, a, 0)
-    if (i === 2 || lift > 5) spark(a, 0)
+    if (damage & 4) {
+      line(11, a, 2, a + 3, 5)
+      line(9, a + 3, 5, a + 1, 8)
+      spark(a, 0, 3 + i % 3)
+    } else if (i === 2 || lift > 5) spark(a, 0)
   }
   for (let s of [1, -1]) {
+    if ((damage & 1) && s === -1) continue
     let fall = dead ? Math.max(0, i - 3) : 0
     origin(x + s * (11 + fall), Math.min(y, 39))
     if (fall < 4) {
@@ -1506,7 +1514,23 @@ const cohortIds = new Set([
   'crypt_revenant',
   'broodmother_spider',
 ])
-for (const set of [...Object.values(MONSTER_SPRITES), UNMASKED_CHAMPION]) {
+// Les planches alternatives gardent le cadrage d'origine, y compris au moment de frapper.
+for (let damage = 1; damage < 8; damage++) {
+  const dir = new URL('../assets/sprites/monsters/crystal_golem/damage-' + damage + '/', import.meta.url)
+  mkdirSync(dir, { recursive: true })
+  for (const mode of ['idle', 'attack', 'cast', 'hit']) {
+    offset = { x: 0, width: 64 * frames[mode] }
+    pixels = Buffer.alloc(offset.width * 64 * 4)
+    mirror = true
+    for (let i = 0; i < frames[mode]; i++) {
+      offset.x = i * 64
+      golem(mode, i, damage)
+    }
+    writeFileSync(new URL(mode + '.png', dir), encodePng(offset.width, 64, pixels))
+  }
+}
+
+if (!process.argv.includes('--wounds')) for (const set of [...Object.values(MONSTER_SPRITES), UNMASKED_CHAMPION]) {
   const { id } = set
   const dir = new URL('../assets/sprites/monsters/' + id + '/', import.meta.url)
   mkdirSync(dir, { recursive: true })

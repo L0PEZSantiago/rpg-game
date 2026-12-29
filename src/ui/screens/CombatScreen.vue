@@ -5,6 +5,9 @@ import RpgBar from '../components/RpgBar.vue'
 import RpgButton from '../components/RpgButton.vue'
 import StageTrial from '../components/StageTrial.vue'
 import StatusAuras from '../components/StatusAuras.vue'
+import TacticIcon from '../components/TacticIcon.vue'
+import CombatTactics from '../components/CombatTactics.vue'
+import { woundedSprite } from '../heroes/woundedSprite'
 import SummonBadge from '../components/SummonBadge.vue'
 import { playSfx } from '../audio/sfx'
 import { ARROW_LANES } from '../fx/reflexTrial'
@@ -44,6 +47,7 @@ const props = defineProps({
   player: { type: Object, required: true },
   enemy: { type: Object, required: true },
   attack: { type: Object, required: true },
+  tactics: Object,
   skills: { type: Array, default: () => [] },
   flee: { type: Object, required: true },
   emphasizeEnd: { type: Boolean, default: false },
@@ -91,7 +95,7 @@ const props = defineProps({
   spriteFit: { type: Function, default: () => ({}) },
 })
 
-const emit = defineEmits(['attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'target', 'revive', 'heal-target', 'trial-answer'])
+const emit = defineEmits(['tactic', 'attack', 'skill', 'end-turn', 'flee', 'use-item', 'item-seen', 'target', 'revive', 'heal-target', 'trial-answer'])
 
 /** Druide, barde : on touche un allié debout pour que les soins aillent à lui (voir group.healPick). */
 function pickHeal(fighter) {
@@ -215,6 +219,7 @@ const bagOpen = ref(false)
 const logOpen = ref(false)
 /** L'épreuve en cours dans la scène : ses touches (à la place de la barre d'actions) lui parlent par là. */
 const trialStage = ref(null)
+const tacticPanel = ref(null)
 const PAD_ROTATION = { up: 0, right: 90, down: 180, left: 270 }
 const PAD_LABEL = { up: 'Haut', left: 'Gauche', right: 'Droite', down: 'Bas' }
 watch(
@@ -434,8 +439,12 @@ watch(itemCount, (count) => {
       <!-- duel : deux acteurs animés par le parent -->
       <div v-if="!group" class="cb__actors">
         <slot name="fx" />
+        <button v-if="tactics?.decor && !trial && !bagOpen && !logOpen" type="button" class="cb__prop"
+          :aria-label="tactics.decor.name" @click="tacticPanel?.open()">
+          <TacticIcon :kind="tactics.decor.id" />
+        </button>
         <div class="cb__side cb__side--player"><slot name="player" /></div>
-        <div class="cb__side cb__side--enemy"><slot name="enemy" /></div>
+        <div class="cb__side cb__side--enemy" :class="{ 'is-staggered': tactics?.open }"><slot name="enemy" /></div>
       </div>
 
       <!-- à plusieurs : tout le monde est dans la scène, le groupe à gauche, les ennemis à droite -->
@@ -500,7 +509,7 @@ watch(itemCount, (count) => {
             type="button"
             role="radio"
             class="ps__actor ps__actor--foe"
-            :class="{ 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-giant': foe.giant, 'is-charging': foe.charging, 'is-golem': foe.iceGolem, 'is-striking': foe.striking, 'is-large': foe.largeBoss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
+            :class="{ 'is-staggered': foe.staggered, 'is-selected': foe.selected, 'is-boss': foe.boss, 'is-giant': foe.giant, 'is-charging': foe.charging, 'is-golem': foe.iceGolem, 'is-striking': foe.striking, 'is-large': foe.largeBoss, 'is-acting': foe.acting, 'is-hit': foe.flash === 'hit', 'is-healed': foe.flash === 'heal' }"
             :aria-checked="foe.selected"
             :aria-label="foe.selected ? `${foe.name}${foe.rank ? ` ${foe.rank}` : ''}, ta cible` : `Viser ${foe.name}${foe.rank ? ` ${foe.rank}` : ''}`"
             v-tip="foe.selected ? 'Ta cible' : 'Viser cet ennemi'"
@@ -512,8 +521,8 @@ watch(itemCount, (count) => {
             </span>
             <span class="ps__sprite-box" :data-fx="`foe:${foe.id}`" :data-auras="(foe.auras ?? []).join(' ')">
               <span class="ps__sprite" :style="spriteFit(foe.framing || foe.sprite, true)">
-                <img v-if="foe.action" :key="'pose-' + foe.poseKey" :src="foe.action" alt="" class="ps__pose" :class="{ 'ps__pose--hit': foe.flash === 'hit' && !foe.acting }" />
-                <img v-else :src="foe.sprite" alt="" :style="[spriteStrip(foe.sprite), foe.filter ? { filter: foe.filter } : null]" />
+                <img v-if="foe.action" :key="'pose-' + foe.poseKey" :style="foe.woundStyle" :src="woundedSprite(foe.action, foe.wounds)" alt="" class="ps__pose" :class="{ 'ps__pose--hit': foe.flash === 'hit' && !foe.acting }" />
+                <img v-else :src="woundedSprite(foe.sprite, foe.wounds)" alt="" :style="[spriteStrip(foe.sprite), foe.woundStyle, foe.filter ? { filter: foe.filter } : null]" />
               </span>
               <StatusAuras :kinds="foe.auras ?? []" facing="left" />
             </span>
@@ -553,6 +562,8 @@ watch(itemCount, (count) => {
         <b :class="[popup.kind, { 'is-critical': popup.critical }]">{{ popup.label }}</b>
       </span>
 
+      <CombatTactics ref="tacticPanel" v-if="tactics && !trial && !bagOpen && !logOpen" :model="tactics" :warning="!!warning"
+        :ready="canAct && attack.ready" :can-act="canAct" :cost="attack.apCost" @choose="(id, choice) => emit('tactic', id, choice)" />
       <p v-if="warning" class="cb__signal" role="status">{{ warning }}</p>
 
       <button
@@ -2259,6 +2270,30 @@ watch(itemCount, (count) => {
 .cb .log-status { color: #d8a0ff; }
 .cb .log-buff { color: #90d0ff; }
 
+.cb .cb__prop {
+  position:absolute;
+  bottom:3%;
+  left:50%;
+  translate:-50% 0;
+  display:grid;
+  place-items:center;
+  z-index:2;
+  width:clamp(36px, 13cqw, 74px);
+  aspect-ratio:1;
+  background:radial-gradient(ellipse 52% 12% at 50% 88%,#0d0710 20%,transparent);
+  box-shadow:none;
+  padding:0;
+  border:none;
+  filter:drop-shadow(0 0 5px #ffae4744);
+}
+.cb .cb__prop svg {width:100%;height:auto}
+.cb .cb__prop:hover {filter:brightness(1.25) drop-shadow(0 0 4px #ffad52)}
+.cb__side.is-staggered .battle-sprite-frame, .ps__actor.is-staggered .ps__sprite {
+  scale: 1 .78;
+  rotate: -9deg;
+  transform-origin: 50% 93%;
+  filter: sepia(.5) drop-shadow(0 0 5px #ff9a37);
+}
 .cb .cb__log-btn {
   grid-area: say;
   place-self: center end;
