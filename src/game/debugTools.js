@@ -208,15 +208,8 @@ export function testTools(engine) {
       tools: [
         { id: 'zone:boss_bone_emperor', label: 'Empereur des os', hint: 'Recrée les Catacombes. Le Chœur des damnés ouvre le combat.' },
         { id: 'zone:boss_crypt_warden', label: 'Gardien des cryptes', hint: 'Recrée les Cryptes. Le Dernier glas ouvre le combat.' },
+        { id: 'support', label: 'Ennemis solidaires', hint: 'Un garde et un mage défendent un golem blessé.' },
         { id: 'ice-golem', label: 'Golem de glace', hint: 'Recrée les Abysses de cristal et dévoile la carte avec un Golem de glace.' },
-      ],
-    },
-    {
-      title: 'Combat tactique',
-      tools: [
-        { id: 'tactic:crystal', label: 'Briser la posture', hint: 'Un cristal et un golem à faire vaciller.' },
-        { id: 'tactic:pillar', label: 'Cibler le golem', hint: 'Brise sa carapace ou fais tomber le pilier.' },
-        { id: 'tactic:barrel', label: 'Ennemis solidaires', hint: 'Un garde et un mage défendent le golem près du tonneau.' },
       ],
     },
   ]
@@ -276,7 +269,7 @@ export function runTestTool(ctx, id) {
     return ok('Le boss prépare son attaque de zone dès le premier tour.')
   }
 
-  if (family === 'tactic' && ['crystal', 'pillar', 'barrel'].includes(name)) {
+  if (id === 'support') {
     const floor = rerollFloor(ctx, MAP_ORDER[7], state => state.enemies.filter(e => !e.isBoss && e.alive).length >= 3)
     if (!floor) return fail('Aucune salle disponible.')
     const [target, guard, mage] = floor.enemies.filter(e => !e.isBoss && e.alive)
@@ -286,14 +279,10 @@ export function runTestTool(ctx, id) {
     engine.startCombat(run, pid, target)
     const battle = engine.combatOf(run, pid)
     if (!battle) return fail('Combat indisponible.')
-    battle.scenery = name
-    if (name === 'crystal') battle.posture = 2
-    if (name === 'barrel') {
-      battle.enemyHp = Math.ceil(battle.enemyHp * 0.55)
-      for (const [other, templateId] of [[guard, 'bone_guard'], [mage, 'crypt_mage']]) {
-        other.templateId = templateId
-        engine.addFoe(run, pid, battle, other)
-      }
+    battle.enemyHp = Math.ceil(battle.enemyHp * 0.55)
+    for (const [other, templateId] of [[guard, 'bone_guard'], [mage, 'crypt_mage']]) {
+      other.templateId = templateId
+      engine.addFoe(run, pid, battle, other)
     }
     return ok('Le golem entre en scène.')
   }

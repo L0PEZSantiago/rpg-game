@@ -151,11 +151,10 @@ test('chaque outil fait ce qu’il annonce, en solo comme à plusieurs', async (
           if (name === 'mats') assert.deepEqual([me.materials.ether_drop >= 30, me.materials.saltpeter >= 30, me.materials.boss_shard >= 3], [true, true, true], label)
           if (name === 'stones') assert.deepEqual(data.REFORGE_RULES.rarities.map((rarity) => me.materials[data.reforgeStoneKey(rarity)]), [3, 3, 3, 3], label)
           if (name === 'trunk') assert.equal(engine.campStorageOf(run).used, 3, label)
-        } else if (family === 'tactic') {
+        } else if (tool.id === 'support') {
           const battle = engine.combatOf(run, me.id)
-          assert.equal(battle.scenery, name)
           assert.equal(battle.enemyTemplateId, 'crystal_golem')
-          assert.equal(engine.combatFoes(battle).length, name === 'barrel' ? 3 : 1)
+          assert.equal(engine.combatFoes(battle).length, 3)
         } else if (family === 'zone') {
           const boss = state.enemies.find(e => e.alive && e.templateId === name)
           const template = data.ENEMY_TEMPLATES[name]

@@ -1,4 +1,3 @@
-import { isBroken, restorePosture, sceneryFor, stagger, supportTarget, tacticsFor } from './tactics'
 import { trialResult } from './data/bossTrials.js'
 import {
   BOSS_DROP_SHARD_CHANCE,
@@ -661,7 +660,7 @@ const FOE_FIELDS = [
   'enraged',
   'enrageDelay',
   'foeSlot',
-  'posture', 'openUntil', 'brokenParts', 'supportReady',
+  'supportReady',
   // boss adaptatif : le tour et la vie au début de la phase en cours (voir remeasureAdaptiveFoes)
   'phaseMark',
 ]
@@ -786,24 +785,18 @@ function observeCombatAction(run, pid, side, kind, label, action, targets = null
   function impact(victim, critical, amount) {
     if (amount <= 0) return
     const on = side === 'enemy' ? 'member' : 'foe'
-    if (side === 'player' && kind !== 'scenery') stagger(combat, combat.turn, critical ? 2 : 1)
     hits.push({ on, id: on === 'member' ? victim : combat.enemyRefId, critical, amount })
   }
   const group = isGroupCombat(combat)
   const participants = [...combat.participants]
   function perform() {
-    const previousFx = combat.tacticFx
     const result = action(impact)
     if (!hits.length) return result
     if (!run.combats.includes(combat)) {
       // La dernière frappe doit aussi atteindre les invités après le retrait du combat.
       for (const id of participants) {
         const last = hits.find(hit => hit.on === 'foe' || hit.id === id)
-        if (last && run.players[id]) {
-          const hit = { ...last, combatId: combat.id }
-          if (combat.tacticFx && previousFx !== combat.tacticFx) hit.tactic = { ...combat.tacticFx }
-          run.players[id].lastCombatHit = hit
-        }
+        if (last && run.players[id]) run.players[id].lastCombatHit = { ...last, combatId: combat.id }
       }
     } else if (!group) {
       combat.duelHit = { ...hits[0], seq: (combat.duelHit?.seq ?? 0) + 1 }
@@ -5300,10 +5293,19 @@ export function hydrateRun(rawSnapshot) {
     if (player.snared && typeof player.snared.trapId !== 'string') delete player.snared
     if (player.pendingReforge && !soundPendingReforge(player.pendingReforge)) delete player.pendingReforge
     ensurePlayerState(player)
+    if (player.lastCombatHit) delete player.lastCombatHit.tactic
   }
   seatStrandedArtisans(run)
   for (const combat of run.combats) {
     combat.mapId ??= playerOf(run, combat.participants[0]).mapId
+    // Campagnes du protocole 8 : reprendre le combat sans réactiver les actions retirées.
+    delete combat.scenery
+    delete combat.tacticFx
+    for (const foe of [combat, ...(combat.reinforcements ?? [])]) {
+      delete foe.posture
+      delete foe.openUntil
+      delete foe.brokenParts
+    }
   }
   // un départ en groupe ne survit pas à un rechargement
   delete run.travel
@@ -5315,6 +5317,7 @@ export function hydrateRun(rawSnapshot) {
     if (!map) continue
     const state = run.world.maps[mapId]
     state.tiles ??= [...map.tiles]
+    for (const enemy of state.enemies ?? []) delete enemy.scenerySpent
     // Carte en plusieurs parties (deux à quatre) : la largeur enregistrée ne vaut que si les cases la confirment.
     if (state.width != null) {
       const rows = Array.isArray(state.tiles) ? state.tiles : []
@@ -11007,8 +11010,7 @@ function startTurnNow(run, pid) {
     return
   }
 
-  if (battle.openUntil != null && battle.turn > battle.openUntil) restorePosture(battle)
-  battle.enemyAp = Math.max(0, battle.enemyStats.ap - (isBroken(battle, 'leg') ? 1 : 0))
+  battle.enemyAp = battle.enemyStats.ap
   consumeCooldowns(battle.enemyCooldowns)
 
   const enemyApPenalty = Math.floor(
@@ -11113,10 +11115,6 @@ function applySkill(run, pid, side, skill) {
   return observeCombatAction(run, pid, side, 'skill', skill?.name ?? 'Compétence', impact => withSummon(run, pid, side, skill, () => applySkillNow(run, pid, side, skill, impact)))
 }
 
-function foeAttack(battle, buff, debuff) {
-  return Math.floor(battle.enemyStats.attack * statMultiplier(buff, debuff) * (isBroken(battle, 'arm') ? 0.8 : 1))
-}
-
 function applySkillNow(run, pid, side, skill, impact) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
@@ -11165,7 +11163,7 @@ function applySkillNow(run, pid, side, skill, impact) {
       }
       : {
         ...battle.enemyStats,
-        attack: foeAttack(battle, enemyBuffAtk, enemyDebuffAtk),
+        attack: Math.floor(battle.enemyStats.attack * statMultiplier(enemyBuffAtk, enemyDebuffAtk)),
         defense: Math.floor(battle.enemyStats.defense * statMultiplier(enemyBuffDef, enemyDebuffDef)),
         critChance: clamp((battle.enemyStats.critChance ?? 0.08) + enemyBuffCrit - enemyDebuffCrit, 0, 0.9),
         critDamage: clamp(
@@ -11622,7 +11620,7 @@ function normalAttackResult(run, pid, side) {
   return observeCombatAction(run, pid, side, 'attack', 'Attaque', impact => withSummon(run, pid, side, null, () => normalAttackNow(run, pid, side, impact)))
 }
 
-function normalAttackNow(run, pid, side, impact, aim = null) {
+function normalAttackNow(run, pid, side, impact) {
   const me = playerOf(run, pid)
   const battle = combatOf(run, pid)
   const playerStats = derivedStats(run, pid)
@@ -11650,7 +11648,7 @@ function normalAttackNow(run, pid, side, impact, aim = null) {
         maxHp: playerStats.maxHp,
       }
       : {
-        attack: foeAttack(battle, enemyBuffAtk, enemyDebuffAtk),
+        attack: Math.floor(battle.enemyStats.attack * statMultiplier(enemyBuffAtk, enemyDebuffAtk)),
         defense: Math.floor(battle.enemyStats.defense * statMultiplier(enemyBuffDef, enemyDebuffDef)),
         critChance: battle.enemyStats.critChance ?? 0.06,
         critDamage: battle.enemyStats.critDamage ?? 0.42,
@@ -11676,7 +11674,7 @@ function normalAttackNow(run, pid, side, impact, aim = null) {
       }
 
   const attackerEffects = side === 'player' ? battle.playerEffects : battle.enemyEffects
-  const disorientMissChance = aim === 'execute' ? 0 : consumeNextAttackMissChance(attackerEffects)
+  const disorientMissChance = consumeNextAttackMissChance(attackerEffects)
   if (disorientMissChance > 0 && chance(disorientMissChance)) {
     if (side === 'player') {
       battle.playerAp = Math.max(0, battle.playerAp - playerStats.normalAttackCost)
@@ -11693,17 +11691,10 @@ function normalAttackNow(run, pid, side, impact, aim = null) {
   const damage = computeDamage(attacker, defender, 1, bonusPercent)
   const currentHp = side === 'player' ? battle.enemyHp : me.hp
   const targetEffects = side === 'player' ? battle.enemyEffects : battle.playerEffects
-  const execution = aim === 'execute'
-  const factor = execution ? 2.5 : aim ? 0.7 : side === 'player' && isBroken(battle, 'shell') ? 1.5 : 1
-  const result = takeDamage(currentHp, targetEffects, Math.max(1, Math.round(damage.damage * factor)), defender, { ignoreAvoidance: execution })
+  const result = takeDamage(currentHp, targetEffects, damage.damage, defender)
   impact(pid, damage.crit, currentHp - result.hp)
 
   if (side === 'player') {
-    if (execution) restorePosture(battle)
-    else if (aim && currentHp > result.hp) {
-      battle.brokenParts ??= {}
-      battle.brokenParts[aim] = (battle.brokenParts[aim] ?? 0) + 1
-    }
     battle.enemyHp = result.hp
     battle.playerAp = Math.max(0, battle.playerAp - playerStats.normalAttackCost)
     const lifeStealHealed = !result.dodged ? applyPassiveLifeSteal(run, pid, battle, side, attacker, result.damage) : 0
@@ -12140,7 +12131,6 @@ export function startCombat(run, pid, enemy) {
 
   const ambush = !sneak && Boolean(enemy.stealth) && !enemy.asleep && !enemy.shaken && (playerOf(run, pid).visionBoostSteps ?? 0) <= 0
   openCombat(run, pid, {
-    ...(!enemy.scenerySpent && !enemy.templateId.startsWith('tutorial_') ? { scenery: sceneryFor(enemy) } : {}),
     enemyRefId: enemy.id,
     enemyTemplateId: enemy.templateId,
     enemyName: enemy.elite ? `${template.name} d’élite` : template.name,
@@ -12343,68 +12333,6 @@ function groupCleanse(run, pid, skill) {
   return { ok: true, finished: false, cleansed: total }
 }
 
-/** Action immédiate. La référence empêche un clic tardif de frapper la cible suivante. */
-export function playerTactic(run, pid, refId, choice) {
-  const view = combatViewOf(run, pid)
-  if (!view || view.actor !== 'player' || view.enemyRefId !== refId || (view.cinematic && !view.cinematic.done)) {
-    return { ok: false, reason: 'Cette cible n’est plus disponible.' }
-  }
-  const option = tacticsFor(view)?.options.find(o => o.id === choice && !o.disabled)
-  if (!option) return { ok: false, reason: 'Action indisponible.' }
-  const blocked = groupTurnBlock(run, pid)
-  if (blocked) return blocked
-  const battle = combatOf(run, pid)
-  const cost = derivedStats(run, pid).normalAttackCost
-  if (battle.playerAp < cost) return { ok: false, reason: 'PA insuffisants.' }
-  const decor = choice === battle.scenery
-  recordReply(battle, pid, decor ? 'scenery' : 'attack', cost)
-  return withThreat(run, pid, () => observeCombatAction(run, pid, 'player', decor ? 'scenery' : 'attack', option.name, impact => {
-    battle.tacticFx = { seq: (battle.tacticFx?.seq ?? 0) + 1, pid, refId, choice }
-    if (!decor) return normalAttackNow(run, pid, 'player', impact, choice)
-    battle.playerAp -= cost
-    delete battle.scenery
-    // Le décor ne se reconstitue pas si l'on fuit ce groupe.
-    const foes = foeRefs(battle)
-    for (const enemy of run.world.maps[battle.mapId].enemies) {
-      if (foes.includes(enemy.id)) enemy.scenerySpent = true
-    }
-    if (choice === 'pillar') {
-      battle.enemyEffects.push({ id: uid('topple'), type: 'debuff', stat: 'enemyApPenalty', value: 2, turns: 1 })
-    } else if (choice === 'crystal') {
-      for (const foe of [battle, ...(battle.reinforcements ?? [])]) stagger(foe, battle.turn, 2)
-    } else {
-      // Instantané du groupe initial : les vagues suivantes ne subissent pas l'explosion.
-      for (const id of foes) {
-        if (!bringFoeForward(battle, id)) continue
-        const loss = Math.max(1, Math.floor(battle.enemyStats.maxHp * 0.12))
-        const hit = takeDamage(battle.enemyHp, battle.enemyEffects, loss, battle.enemyStats, { ignoreAvoidance: true })
-        impact(pid, false, battle.enemyHp - hit.hp)
-        battle.enemyHp = hit.hp
-        if (enemyDown(run, pid)) finishCombatVictory(run, pid)
-        if (!run.combats.includes(battle)) return { ok: true, finished: true }
-      }
-      bringFoeForward(battle, refId)
-    }
-    return { ok: true, finished: false }
-  }))
-}
-
-// Un protecteur ou un soigneur dépense deux de ses propres PA, au plus une fois tous les deux tours.
-function assistAlly(run, pid, battle) {
-  const help = supportTarget(battle)
-  if (!help) return
-  const { target, role } = help
-  const heal = role === 'heal'
-  const label = heal ? 'Secours' : 'Protection'
-  observeCombatAction(run, pid, 'enemy', 'support', label, () => {
-    battle.enemyAp -= 2
-    battle.supportReady = battle.turn + 4
-    const amount = Math.max(1, Math.round(target.enemyStats.maxHp * (heal ? 0.08 : 0.1)))
-    if (heal) target.enemyHp = Math.min(target.enemyStats.maxHp, target.enemyHp + amount)
-    else target.enemyEffects.push({ id: uid('shield'), type: 'shield', value: amount, turns: 2 })
-  }, [target.enemyRefId])
-}
-
 export function playerNormalAttack(run, pid) {
   const blocked = groupTurnBlock(run, pid)
   if (blocked) {
@@ -12517,8 +12445,6 @@ function gateBossPhase(run, pid) {
   }
   const next = phase + 1
   battle.patternPhase = next
-  restorePosture(battle)
-  delete battle.brokenParts
   battle.patternStep = 0
   battle.enemyCharge = null
   battle.enemyCooldowns = {}
@@ -12609,14 +12535,7 @@ function patternEnemyAction(run, pid, template) {
     const skill = template.skills.find((entry) => entry.id === rotation[(start + n) % rotation.length])
     // Si les PA restants ne permettent plus l'annonce, le boss termine par des coups
     // simples et garde sa vague en tête de rotation pour le prochain tour.
-    if (n === 0 && skill?.area && !battle.enemyCooldowns[skill.id] && battle.enemyAp < skill.apCost) {
-      // Une blessure permanente ne doit pas bloquer toute la rotation sur une vague à 5 PA.
-      if (skill.manaCost === 0 && isBroken(battle, 'leg') && skill.apCost === battle.enemyStats.ap && battle.enemyAp === battle.enemyStats.ap - 1) {
-        battle.patternStep = (start + 1) % rotation.length
-        return { skill }
-      }
-      return { skill: null }
-    }
+    if (n === 0 && skill?.area && !battle.enemyCooldowns[skill.id] && battle.enemyAp < skill.apCost) return { skill: null }
     if (skill && skillCanBeUsed('enemy', skill, battle.enemyAp, battle.enemyMana, battle.enemyCooldowns)) {
       battle.patternStep = (start + n + 1) % rotation.length
       return { skill }
@@ -12793,14 +12712,44 @@ function recordReply(battle, pid, action, cost = 0, mana) {
       replies.push(reply)
     }
     if (action) {
-      // Le décor dépense des PA (les fils de soie), mais ne compte ni comme attaque ni comme sort.
-      if (action !== 'scenery') reply.actions.push(action)
+      reply.actions.push(action)
       reply.spent += cost
     } else {
       reply.left = battle.playerAp
       reply.mana = mana
     }
   }
+}
+
+const supportRoles = {
+  bone_guard: 'guard', rune_sentinel: 'guard', shrouded_orc: 'guard', crystal_golem: 'guard',
+  crypt_mage: 'heal', webspun_revenant: 'heal', broodmother_spider: 'heal', void_wraith: 'heal',
+}
+
+function supportTarget(battle) {
+  const role = supportRoles[battle.enemyTemplateId]
+  if (!role || battle.enemyIsBoss || battle.enemyAp < 2 || battle.enemyCharge || battle.turn < (battle.supportReady ?? 0)) return null
+  const ratio = ally => ally.enemyHp / ally.enemyStats.maxHp
+  const target = battle.reinforcements?.filter(ally => ally.enemyHp > 0 &&
+    (role === 'heal' ? ratio(ally) < 0.65 : ratio(ally) < 0.9 && !ally.enemyEffects.some(e => e.type === 'shield' && e.value > 0)))
+    .sort((a, b) => ratio(a) - ratio(b))[0]
+  return target ? { target, role } : null
+}
+
+// Un protecteur ou un soigneur dépense deux de ses propres PA, au plus une fois tous les deux tours.
+function assistAlly(run, pid, battle) {
+  const help = supportTarget(battle)
+  if (!help) return
+  const { target, role } = help
+  const heal = role === 'heal'
+  const label = heal ? 'Secours' : 'Protection'
+  observeCombatAction(run, pid, 'enemy', 'support', label, () => {
+    battle.enemyAp -= 2
+    battle.supportReady = battle.turn + 4
+    const amount = Math.max(1, Math.round(target.enemyStats.maxHp * (heal ? 0.08 : 0.1)))
+    if (heal) target.enemyHp = Math.min(target.enemyStats.maxHp, target.enemyHp + amount)
+    else target.enemyEffects.push({ id: uid('shield'), type: 'shield', value: amount, turns: 2 })
+  }, [target.enemyRefId])
 }
 
 /**
@@ -15217,7 +15166,7 @@ function summonGuards(run, pid, skill) {
   const summon = me.summon
   if (!summon || !battle || skill?.telegraph || skill?.qte || !chance(summon.guard)) return null
   const mitigation = 100 / (100 + (summon.defense ?? 0) * 5)
-  const raw = Math.max(1, Math.round(foeAttack(battle, 0, 0) * (skill?.power ?? 1) * mitigation))
+  const raw = Math.max(1, Math.round(battle.enemyStats.attack * (skill?.power ?? 1) * mitigation))
   summon.hp = Math.max(0, summon.hp - raw)
   summon.guards = (summon.guards ?? 0) + 1
   summon.lastTaken = raw
